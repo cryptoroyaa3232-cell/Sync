@@ -22,11 +22,16 @@ jobs:
           distribution: temurin
           java-version: '17'
 
-      - name: Install Android 37 platform
+      - name: Install Android 36 platform
         run: |
           SDKMANAGER="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
           yes | "$SDKMANAGER" --licenses
-          "$SDKMANAGER" "platforms;android-37"
+          "$SDKMANAGER" "platforms;android-36"
+
+      - name: Adapt compile SDK for available platform
+        run: |
+          sed -i 's/release(37)/release(36)/' app/build.gradle.kts
+          sed -i 's/targetSdk = 37/targetSdk = 36/' app/build.gradle.kts
 
       - name: Build debug APK
         run: bash ./gradlew --no-daemon assembleDebug
