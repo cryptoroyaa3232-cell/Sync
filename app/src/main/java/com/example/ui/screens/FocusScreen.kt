@@ -746,7 +746,7 @@ fun FocusScreen(
                         value = reason,
                         onValueChange = { reason = it },
                         label = { Text(strings.overrideReasonLabel) },
-                        shape = RoundedCornerShape(FocusRadius.md),
+                        shape = RoundedCornerShape(FocusRadius.pill),
                         modifier = Modifier.fillMaxWidth()
                     )
                 }

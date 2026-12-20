@@ -174,7 +174,7 @@ fun AnalyticsScreen(
                 title = strings.analyticsTitle,
                 trailing = {
                     Surface(
-                        shape = RoundedCornerShape(FocusRadius.sm),
+                        shape = RoundedCornerShape(FocusRadius.pill),
                         color = MaterialTheme.colorScheme.surfaceContainerLow,
                         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
                     ) {

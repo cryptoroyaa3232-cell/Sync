@@ -28,17 +28,17 @@ object FocusSpacing {
 
 object FocusRadius {
     /** Nested badges, compact chips, icon boxes, progress tracks. */
-    val sm = 10.dp
-    /** Unified Apple-curved controls: buttons, inputs, segmented items, KPI tiles. */
-    val md = 14.dp
+    val sm = 14.dp
+    /** Capsule controls: buttons, inputs, segmented items. */
+    val md = 24.dp
     /** Intermediate grouped surfaces and list rows. */
-    val lg = 16.dp
+    val lg = 24.dp
     /** Standard cards and content blocks. */
-    val xl = 20.dp
-    /** Sheets, dialogs, floating nav bar, and modal containers. */
-    val hero = 24.dp
-    /** Semantic alias mapping legacy pill usages to the unified Apple button/chip curve. */
-    val pill = 14.dp
+    val xl = 28.dp
+    /** Sheets, dialogs, hero cards, and modal containers. */
+    val hero = 28.dp
+    /** True full-capsule pill radius for buttons, chips, badges, nav bar, and tracks. */
+    val pill = 999.dp
 }
 
 object FocusElevation {
@@ -50,37 +50,38 @@ object FocusElevation {
 }
 
 object FocusBlur {
-    val subtle = 10.dp
-    val medium = 18.dp
-    val strong = 28.dp
+    val subtle = 8.dp
+    val medium = 12.dp
+    val strong = 14.dp
 }
 
 object FocusMotion {
-    const val FAST_MS = 180
-    const val STANDARD_MS = 280
-    const val CAPSULE_MS = 290
-    const val EMPHASIZED_MS = 360
-    const val SHIMMER_MS = 1200
-    const val PRESS_SCALE = 0.985f
+    const val FAST_MS = 120
+    const val STANDARD_MS = 190
+    const val CAPSULE_MS = 180
+    const val EMPHASIZED_MS = 240
+    const val SHIMMER_MS = 1000
+    const val PRESS_SCALE = 0.975f
 
-    /** Matches cubic-bezier(0.22, 1, 0.36, 1) tactile spring curve. */
-    val liquidEase = CubicBezierEasing(0.22f, 1f, 0.36f, 1f)
+    /** Crisp ease-out curve for quick opacity & color transitions at 120Hz. */
+    val liquidEase = CubicBezierEasing(0.20f, 0.95f, 0.30f, 1f)
 
+    /** True high-stiffness spring tuned for zero-jank 120fps settling. */
     fun <T> standardSpring(reduceMotion: Boolean): FiniteAnimationSpec<T> =
         if (reduceMotion) snap()
-        else tween(durationMillis = STANDARD_MS, easing = liquidEase)
+        else spring(dampingRatio = 0.88f, stiffness = 700f)
 
     fun <T> expressiveSpring(reduceMotion: Boolean): FiniteAnimationSpec<T> =
         if (reduceMotion) snap()
-        else spring(dampingRatio = Spring.DampingRatioLowBouncy, stiffness = Spring.StiffnessMediumLow)
+        else spring(dampingRatio = 0.78f, stiffness = 560f)
 
     fun <T> pressSpring(reduceMotion: Boolean): FiniteAnimationSpec<T> =
         if (reduceMotion) snap()
-        else tween(durationMillis = FAST_MS, easing = liquidEase)
+        else spring(dampingRatio = 0.90f, stiffness = 1100f)
 
     fun <T> capsuleSlide(reduceMotion: Boolean): FiniteAnimationSpec<T> =
         if (reduceMotion) snap()
-        else tween(durationMillis = CAPSULE_MS, easing = liquidEase)
+        else spring(dampingRatio = 0.86f, stiffness = 760f)
 
     fun <T> fastTween(reduceMotion: Boolean): FiniteAnimationSpec<T> =
         if (reduceMotion) snap()

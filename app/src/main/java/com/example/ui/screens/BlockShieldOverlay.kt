@@ -45,19 +45,42 @@ import com.example.ui.theme.GlassTier
 import com.example.ui.theme.LocalAppStrings
 import com.example.ui.theme.LocalGlassTokens
 
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.material.icons.rounded.Home
+import androidx.compose.material.icons.rounded.MoreTime
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Surface
+import com.example.data.model.AppLanguage
+import com.example.data.model.ExtensionQuotaManager
+import com.example.data.model.ExtensionQuotaState
+import com.example.data.model.ExtensionTier
+import com.example.ui.theme.LocalAppLanguage
+
 /**
- * Glassmorphic Block Shield overlay styled with Tier 3 strong frosted glass,
- * specular highlight rim, and clear danger accent semantics.
+ * In-app Block Shield preview / request dialog using the same capsule pills,
+ * 28dp card radius, and 5-tier weekly extension quota controls as BlockShieldActivity.
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun BlockShieldDialog(
     policy: AppPolicy,
+    quotaState: ExtensionQuotaState = ExtensionQuotaState(),
     onDismiss: () -> Unit,
     onRequestOverride: (packageId: String, minutes: Long, reason: String) -> Unit
 ) {
     val tokens = LocalGlassTokens.current
     val strings = LocalAppStrings.current
+    val isFa = LocalAppLanguage.current == AppLanguage.FA
+    val nowMs = System.currentTimeMillis()
+    val weekKey = ExtensionQuotaManager.currentWeekKey(nowMs)
+    val dateKey = ExtensionQuotaManager.currentDateKey(nowMs)
+    val alreadyExtendedToday = quotaState.hasUsedToday(policy.packageId, dateKey)
+
     var showReason by remember { mutableStateOf(false) }
+    var selectedTier by remember { mutableStateOf(ExtensionTier.MIN_5) }
     var reason by remember { mutableStateOf("") }
 
     Dialog(
@@ -68,7 +91,7 @@ fun BlockShieldDialog(
             modifier = Modifier
                 .fillMaxSize()
                 .background(Color.Black.copy(alpha = if (tokens.isDark) 0.56f else 0.34f))
-                .padding(24.dp),
+                .padding(20.dp),
             contentAlignment = Alignment.Center
         ) {
             GlassCardSurface(
@@ -83,7 +106,7 @@ fun BlockShieldDialog(
                 Column(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(14.dp)
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
                     Box(
                         modifier = Modifier
@@ -113,42 +136,99 @@ fun BlockShieldDialog(
                         textAlign = TextAlign.Center
                     )
                     if (showReason) {
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            ExtensionTier.entries.forEach { tier ->
+                                val remaining = quotaState.remainingFor(tier, weekKey)
+                                val limit = quotaState.config.limitFor(tier)
+                                val enabled = remaining > 0
+                                val selected = selectedTier == tier
+                                Surface(
+                                    shape = CircleShape,
+                                    color = when {
+                                        selected && enabled -> tokens.primary
+                                        enabled -> MaterialTheme.colorScheme.surfaceContainerLow
+                                        else -> MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.5f)
+                                    },
+                                    border = if (selected && enabled) null else BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                                    modifier = Modifier
+                                        .clip(CircleShape)
+                                        .clickable(enabled = enabled) { selectedTier = tier }
+                                ) {
+                                    Text(
+                                        text = "${tier.label(isFa)} ($remaining/$limit)",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = when {
+                                            selected && enabled -> MaterialTheme.colorScheme.onPrimary
+                                            enabled -> tokens.textPrimary
+                                            else -> tokens.textMuted
+                                        },
+                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+                                    )
+                                }
+                            }
+                        }
                         OutlinedTextField(
                             value = reason,
                             onValueChange = { reason = it },
                             label = { Text(strings.overrideReasonLabel) },
-                            shape = RoundedCornerShape(FocusRadius.md),
+                            singleLine = true,
+                            shape = RoundedCornerShape(FocusRadius.pill),
                             modifier = Modifier.fillMaxWidth()
                         )
                     }
                     Row(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.End),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        if (!showReason) {
+                        if (!showReason && !policy.strictLocked) {
                             OutlinedButton(
                                 onClick = { showReason = true },
-                                shape = RoundedCornerShape(FocusRadius.pill)
+                                enabled = !alreadyExtendedToday,
+                                shape = RoundedCornerShape(FocusRadius.pill),
+                                modifier = Modifier.weight(1f)
                             ) {
                                 Icon(
-                                    Icons.Rounded.Warning,
+                                    if (alreadyExtendedToday) Icons.Rounded.Warning else Icons.Rounded.MoreTime,
                                     contentDescription = null,
                                     tint = tokens.warning,
                                     modifier = Modifier.size(16.dp)
                                 )
                                 Spacer(modifier = Modifier.width(6.dp))
-                                Text(strings.emergencyOverride, color = tokens.warning)
+                                Text(
+                                    text = if (alreadyExtendedToday) {
+                                        if (isFa) "استفاده شده" else "Used today"
+                                    } else {
+                                        if (isFa) "تمدید یک‌باره" else "Extend"
+                                    },
+                                    color = tokens.warning,
+                                    maxLines = 1
+                                )
                             }
                         }
                         Button(
                             onClick = {
                                 if (!showReason) onDismiss()
-                                else onRequestOverride(policy.packageId, 5L, reason.ifBlank { "Emergency need" })
+                                else onRequestOverride(
+                                    policy.packageId,
+                                    selectedTier.durationMinutes,
+                                    reason.ifBlank { selectedTier.labelEn }
+                                )
                             },
-                            shape = RoundedCornerShape(FocusRadius.pill)
+                            enabled = !showReason || quotaState.remainingFor(selectedTier, weekKey) > 0,
+                            shape = RoundedCornerShape(FocusRadius.pill),
+                            colors = if (showReason) ButtonDefaults.buttonColors(containerColor = tokens.warning) else ButtonDefaults.buttonColors(),
+                            modifier = Modifier.weight(1f)
                         ) {
-                            Text(if (showReason) strings.confirm else strings.backToSafety)
+                            if (!showReason) {
+                                Icon(Icons.Rounded.Home, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(modifier = Modifier.width(6.dp))
+                            }
+                            Text(if (showReason) strings.confirm else strings.backToSafety, maxLines = 1)
                         }
                     }
                 }

@@ -1,0 +1,1118 @@
+package com.example.data.remote
+
+import android.content.Context
+import android.os.Build
+import com.example.R
+import com.example.data.local.FocusSyncDatabase
+import com.example.data.model.AppCategory
+import com.example.data.model.AppPolicy
+import com.example.data.model.CommandStatus
+import com.example.data.model.CommandType
+import com.example.data.model.CrossDeviceEngine
+import com.example.data.model.DeviceGroup
+import com.example.data.model.DevicePlatform
+import com.example.data.model.DeviceRecord
+import com.example.data.model.DeviceRole
+import com.example.data.model.DeviceStatus
+import com.example.data.model.FocusSession
+import com.example.data.model.FocusSessionStatus
+import com.example.data.model.HouseholdRecord
+import com.example.data.model.InstalledAppInfo
+import com.example.data.model.PairingTokenRecord
+import com.example.data.model.PolicyListType
+import com.example.data.model.RemoteCommand
+import com.example.data.model.SharedQuota
+import com.example.data.model.SyncedDeviceApp
+import com.example.data.model.TamperEvent
+import com.example.data.model.TamperEventType
+import com.example.data.model.TamperSeverity
+import com.example.data.model.TokenValidationResult
+import com.google.firebase.Firebase
+import com.google.firebase.auth.FirebaseAuth
+import com.google.firebase.auth.auth
+import com.google.firebase.firestore.DocumentSnapshot
+import com.google.firebase.firestore.FieldValue
+import com.google.firebase.firestore.FirebaseFirestore
+import com.google.firebase.firestore.FirebaseFirestoreException
+import com.google.firebase.firestore.SetOptions
+import com.google.firebase.firestore.snapshots
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.emitAll
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.tasks.await
+import java.security.MessageDigest
+import java.security.SecureRandom
+import java.util.Locale
+import java.util.UUID
+
+data class HouseholdBootstrapResult(
+    val householdId: String,
+    val householdName: String,
+    val deviceRole: String,
+    val locked: Boolean,
+    val lockSourceRole: String,
+    val revoked: Boolean
+)
+
+data class JoinedHouseholdResult(
+    val householdId: String,
+    val householdName: String,
+    val assignedRole: String
+)
+
+/**
+ * Hub-and-Spoke Firestore cross-device sync layer supporting both same-account devices
+ * and separate Google accounts (Manager/Parent ↔ Member/Child) via expiring QR / 6-digit tokens.
+ */
+class HouseholdSyncService(
+    private val db: FirebaseFirestore?,
+    private val auth: FirebaseAuth? = null
+) {
+    constructor(context: Context) : this(
+        db = runCatching {
+            FirebaseFirestore.getInstance(
+                context.applicationContext.getString(R.string.firestore_database_id)
+            )
+        }.getOrNull(),
+        auth = runCatching { Firebase.auth }.getOrNull()
+    )
+
+    private val secureRandom = SecureRandom()
+
+    private fun requireDb(): FirebaseFirestore =
+        db ?: throw IllegalStateException("Firebase is not configured.")
+
+    private fun requireUserId(): String =
+        auth?.currentUser?.uid?.takeIf { it.isNotBlank() }
+            ?: throw IllegalStateException("User must be signed in with Google.")
+
+    private fun householdDoc(hid: String) = requireDb().collection("households").document(hid)
+    private fun tokenDoc(code: String) = requireDb().collection("pairingTokens").document(code)
+    private fun legacyUserDoc(uid: String) = requireDb().collection("users").document(uid)
+
+    private fun generateSixDigitCode(): String =
+        (100000 + secureRandom.nextInt(900000)).toString()
+
+    private fun generateSecret(): String {
+        val bytes = ByteArray(12)
+        secureRandom.nextBytes(bytes)
+        return bytes.joinToString("") { "%02x".format(it) }
+    }
+
+    private fun sha256(input: String): String {
+        val md = MessageDigest.getInstance("SHA-256")
+        return md.digest(input.toByteArray()).joinToString("") { "%02x".format(it) }.take(64)
+    }
+
+    private fun <T> observeHouseholdSub(
+        householdId: String,
+        subcollection: String,
+        mapper: (List<DocumentSnapshot>) -> List<T>
+    ): Flow<List<T>> = flow {
+        if (householdId.isBlank()) {
+            emit(emptyList())
+            return@flow
+        }
+        val path = "households/$householdId/$subcollection"
+        emitAll(
+            householdDoc(householdId).collection(subcollection)
+                .snapshots()
+                .map { snapshot -> mapper(snapshot.documents) }
+                .catch { error ->
+                    val fsError = generateSequence(error) { it.cause }
+                        .filterIsInstance<FirebaseFirestoreException>()
+                        .firstOrNull()
+                    if (fsError == null && error is CancellationException) throw error
+                    val toLog = fsError ?: (error as? Exception)
+                    if (toLog != null && auth?.currentUser != null) {
+                        handleFirestoreError(toLog, OperationType.LIST, path)
+                    }
+                    throw error
+                }
+        )
+    }
+
+    fun observeHousehold(householdId: String): Flow<HouseholdRecord?> = flow {
+        if (householdId.isBlank()) {
+            emit(null)
+            return@flow
+        }
+        emitAll(
+            householdDoc(householdId)
+                .snapshots()
+                .map { it.toObject(HouseholdRecord::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE) }
+                .catch { error ->
+                    val fsError = generateSequence(error) { it.cause }
+                        .filterIsInstance<FirebaseFirestoreException>()
+                        .firstOrNull()
+                    if (fsError == null && error is CancellationException) throw error
+                    throw error
+                }
+        )
+    }
+
+    fun observeDevices(householdId: String): Flow<List<DeviceRecord>> =
+        observeHouseholdSub(householdId, "devices") { docs ->
+            docs.mapNotNull { it.toObject(DeviceRecord::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE) }
+                .sortedWith(
+                    compareByDescending<DeviceRecord> { CrossDeviceEngine.isManagerRole(it.role) }
+                        .thenByDescending { it.lastSeenAt?.toDate()?.time ?: it.lastSyncEpochMs }
+                )
+        }
+
+    fun observeGroups(householdId: String): Flow<List<DeviceGroup>> =
+        observeHouseholdSub(householdId, "deviceGroups") { docs ->
+            docs.mapNotNull { it.toObject(DeviceGroup::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE) }
+        }
+
+    fun observePolicies(householdId: String): Flow<List<AppPolicy>> =
+        observeHouseholdSub(householdId, "policies") { docs ->
+            docs.mapNotNull { it.toObject(AppPolicy::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE) }
+                .sortedBy { it.appLabel.lowercase(Locale.ROOT) }
+        }
+
+    fun observeSharedQuotas(householdId: String): Flow<List<SharedQuota>> = flow {
+        if (householdId.isBlank()) {
+            emit(emptyList())
+            return@flow
+        }
+        val minDate = FocusSyncRepository.dateKeyDaysAgo(6)
+        emitAll(
+            householdDoc(householdId).collection("sharedQuotas")
+                .whereGreaterThanOrEqualTo("dateKey", minDate)
+                .snapshots()
+                .map { snap ->
+                    snap.documents.mapNotNull {
+                        it.toObject(SharedQuota::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                    }
+                }
+                .catch { error ->
+                    val fsError = generateSequence(error) { it.cause }
+                        .filterIsInstance<FirebaseFirestoreException>()
+                        .firstOrNull()
+                    if (fsError == null && error is CancellationException) throw error
+                    throw error
+                }
+        )
+    }
+
+    fun observeCommands(householdId: String): Flow<List<RemoteCommand>> =
+        observeHouseholdSub(householdId, "commands") { docs ->
+            docs.mapNotNull { it.toObject(RemoteCommand::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE) }
+                .sortedByDescending { it.createdAt?.seconds ?: 0L }
+        }
+
+    fun observeCommandsForDevice(householdId: String, deviceId: String): Flow<List<RemoteCommand>> = flow {
+        if (householdId.isBlank() || deviceId.isBlank()) {
+            emit(emptyList())
+            return@flow
+        }
+        emitAll(
+            householdDoc(householdId).collection("commands")
+                .whereEqualTo("targetDeviceId", deviceId)
+                .snapshots()
+                .map { snap ->
+                    snap.documents.mapNotNull {
+                        it.toObject(RemoteCommand::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                    }
+                }
+                .catch { error ->
+                    val fsError = generateSequence(error) { it.cause }
+                        .filterIsInstance<FirebaseFirestoreException>()
+                        .firstOrNull()
+                    if (fsError == null && error is CancellationException) throw error
+                    throw error
+                }
+        )
+    }
+
+    fun observeDeviceApps(householdId: String, deviceId: String): Flow<List<SyncedDeviceApp>> = flow {
+        if (householdId.isBlank() || deviceId.isBlank()) {
+            emit(emptyList())
+            return@flow
+        }
+        emitAll(
+            householdDoc(householdId).collection("devices")
+                .document(deviceId)
+                .collection("apps")
+                .snapshots()
+                .map { snap ->
+                    snap.documents.mapNotNull {
+                        it.toObject(SyncedDeviceApp::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                    }.sortedWith(
+                        compareByDescending<SyncedDeviceApp> { it.isBlocked }
+                            .thenByDescending { it.todayMinutes }
+                            .thenBy { it.appLabel.lowercase(Locale.ROOT) }
+                    )
+                }
+                .catch { error ->
+                    val fsError = generateSequence(error) { it.cause }
+                        .filterIsInstance<FirebaseFirestoreException>()
+                        .firstOrNull()
+                    if (fsError == null && error is CancellationException) throw error
+                    throw error
+                }
+        )
+    }
+
+    fun observeFocusSessions(householdId: String): Flow<List<FocusSession>> =
+        observeHouseholdSub(householdId, "focusSessions") { docs ->
+            docs.mapNotNull { it.toObject(FocusSession::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE) }
+                .sortedByDescending { it.startedAtEpochMs }
+        }
+
+    fun observeTamperEvents(householdId: String): Flow<List<TamperEvent>> =
+        observeHouseholdSub(householdId, "tamperEvents") { docs ->
+            docs.mapNotNull { it.toObject(TamperEvent::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE) }
+                .sortedByDescending { it.createdAt?.seconds ?: 0L }
+        }
+
+    suspend fun bootstrapHouseholdAndDevice(
+        deviceId: String,
+        preferredHouseholdId: String,
+        displayName: String,
+        email: String?,
+        batteryPct: Int,
+        isCharging: Boolean,
+        shouldMigrateLegacy: Boolean
+    ): Result<HouseholdBootstrapResult> {
+        return try {
+            val uid = requireUserId()
+            val userRef = legacyUserDoc(uid)
+            val userSnap = runCatching { userRef.get().await() }.getOrNull()
+            val remoteHouseholdId = userSnap?.getString("activeHouseholdId").orEmpty()
+            var hid = preferredHouseholdId.ifBlank { remoteHouseholdId }
+                .ifBlank { CrossDeviceEngine.defaultHouseholdIdFor(uid) }
+
+            val hhSnap = runCatching { householdDoc(hid).get().await() }.getOrNull()
+            val isMemberOfPreferred = hhSnap?.exists() == true &&
+                (hhSnap.get("memberUids") as? List<*>)?.contains(uid) == true
+
+            if (!isMemberOfPreferred) {
+                hid = CrossDeviceEngine.defaultHouseholdIdFor(uid)
+            }
+
+            val defaultName = displayName.ifBlank { email?.substringBefore('@') ?: "My Devices" }.take(60)
+            val targetHhRef = householdDoc(hid)
+            val targetHhSnap = targetHhRef.get().await()
+            val hhName: String
+            val isManager: Boolean
+            if (!targetHhSnap.exists()) {
+                hhName = defaultName
+                isManager = true
+                targetHhRef.set(
+                    mapOf(
+                        "name" to hhName,
+                        "ownerUid" to uid,
+                        "memberUids" to listOf(uid),
+                        "managerUids" to listOf(uid),
+                        "createdAt" to FieldValue.serverTimestamp(),
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
+                seedDefaultGroupsIfEmpty(hid)
+            } else {
+                hhName = targetHhSnap.getString("name").orEmpty().ifBlank { defaultName }
+                val managers = (targetHhSnap.get("managerUids") as? List<*>).orEmpty()
+                isManager = managers.contains(uid)
+            }
+
+            // Remember active household on user profile for cross-reinstall recovery
+            if (userSnap?.exists() == true && remoteHouseholdId != hid) {
+                runCatching {
+                    userRef.update(
+                        mapOf(
+                            "activeHouseholdId" to hid,
+                            "updatedAt" to FieldValue.serverTimestamp()
+                        )
+                    ).await()
+                }
+            }
+
+            // One-time non-destructive migration of legacy /users/{uid}/... data into personal household
+            if (shouldMigrateLegacy && hid == CrossDeviceEngine.defaultHouseholdIdFor(uid)) {
+                runCatching { migrateLegacyUserDataToHousehold(uid, hid) }
+            }
+
+            // Register or update current real device
+            val devRef = targetHhRef.collection("devices").document(deviceId)
+            val devSnap = devRef.get().await()
+            val modelName = "${Build.MANUFACTURER} ${Build.MODEL}".trim().ifBlank { "Android Device" }.take(80)
+            val nowMs = System.currentTimeMillis()
+            val role: String
+            val locked: Boolean
+            val lockSourceRole: String
+            val revoked: Boolean
+
+            if (!devSnap.exists()) {
+                role = if (isManager) DeviceRole.MANAGER.name else DeviceRole.MEMBER.name
+                locked = false
+                lockSourceRole = ""
+                revoked = false
+                devRef.set(
+                    mapOf(
+                        "ownerUid" to uid,
+                        "deviceName" to modelName,
+                        "model" to modelName,
+                        "platform" to DevicePlatform.ANDROID.name,
+                        "appVersion" to "2.0.0",
+                        "role" to role,
+                        "status" to DeviceStatus.ONLINE.name,
+                        "todayUsageMinutes" to 0L,
+                        "batteryPct" to batteryPct,
+                        "isCharging" to isCharging,
+                        "policyVersion" to 1L,
+                        "locked" to false,
+                        "lockSourceRole" to "",
+                        "revoked" to false,
+                        "lastSyncEpochMs" to nowMs,
+                        "lastExecutedCommandId" to "",
+                        "lastSeenAt" to FieldValue.serverTimestamp(),
+                        "createdAt" to FieldValue.serverTimestamp(),
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
+            } else {
+                role = devSnap.getString("role").orEmpty().ifBlank {
+                    if (isManager) DeviceRole.MANAGER.name else DeviceRole.MEMBER.name
+                }
+                locked = devSnap.getBoolean("locked") ?: false
+                lockSourceRole = devSnap.getString("lockSourceRole").orEmpty()
+                revoked = devSnap.getBoolean("revoked") ?: false
+                devRef.update(
+                    mapOf(
+                        "status" to if (revoked) DeviceStatus.REVOKED.name else DeviceStatus.ONLINE.name,
+                        "batteryPct" to batteryPct,
+                        "isCharging" to isCharging,
+                        "lastSyncEpochMs" to nowMs,
+                        "lastSeenAt" to FieldValue.serverTimestamp(),
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
+            }
+
+            Result.success(
+                HouseholdBootstrapResult(
+                    householdId = hid,
+                    householdName = hhName,
+                    deviceRole = role,
+                    locked = locked,
+                    lockSourceRole = lockSourceRole,
+                    revoked = revoked
+                )
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, "households")
+            Result.failure(e)
+        }
+    }
+
+    private suspend fun migrateLegacyUserDataToHousehold(uid: String, hid: String) {
+        val collectionsToCopy = listOf("policies", "sharedQuotas", "deviceGroups", "focusSessions", "tamperEvents")
+        for (name in collectionsToCopy) {
+            val targetCol = householdDoc(hid).collection(name)
+            if (!targetCol.limit(1).get().await().isEmpty && name != "deviceGroups") continue
+            val legacyDocs = legacyUserDoc(uid).collection(name).limit(50).get().await()
+            for (doc in legacyDocs.documents) {
+                val data = doc.data ?: continue
+                targetCol.document(doc.id).set(data, SetOptions.merge()).await()
+            }
+        }
+    }
+
+    private suspend fun seedDefaultGroupsIfEmpty(hid: String) {
+        val groupsCol = householdDoc(hid).collection("deviceGroups")
+        if (groupsCol.limit(1).get().await().isEmpty) {
+            val defaults = listOf(
+                Triple("grp_personal", "Personal", "smartphone"),
+                Triple("grp_work", "Work", "work"),
+                Triple("grp_family", "Family", "groups")
+            )
+            for ((id, name, icon) in defaults) {
+                groupsCol.document(id).set(
+                    mapOf(
+                        "name" to name,
+                        "iconKey" to icon,
+                        "createdAt" to FieldValue.serverTimestamp(),
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
+            }
+        }
+    }
+
+    /**
+     * Generates a real single-use 6-digit pairing token with 5-minute TTL on Firestore.
+     */
+    suspend fun createPairingToken(
+        householdId: String,
+        householdName: String,
+        defaultRole: DeviceRole
+    ): Result<PairingTokenRecord> {
+        return try {
+            val uid = requireUserId()
+            if (householdId.isBlank()) return Result.failure(IllegalStateException("Household not ready."))
+            val normalizedRole = if (defaultRole == DeviceRole.MEMBER) DeviceRole.MEMBER else DeviceRole.MANAGER
+            val secret = generateSecret()
+            val expiresAt = System.currentTimeMillis() + CrossDeviceEngine.PAIRING_TTL_MS
+
+            var chosenCode = generateSixDigitCode()
+            // Best-effort collision avoidance (no list allowed by design)
+            repeat(3) {
+                val snap = runCatching { tokenDoc(chosenCode).get().await() }.getOrNull()
+                if (snap?.exists() == true && snap.getBoolean("used") == false &&
+                    (snap.getLong("expiresAtEpochMs") ?: 0L) > System.currentTimeMillis()
+                ) {
+                    chosenCode = generateSixDigitCode()
+                }
+            }
+
+            tokenDoc(chosenCode).set(
+                mapOf(
+                    "householdId" to householdId,
+                    "householdName" to householdName.ifBlank { "Focus Group" }.take(80),
+                    "createdByUid" to uid,
+                    "defaultRole" to normalizedRole.name,
+                    "tokenSecret" to secret,
+                    "expiresAtEpochMs" to expiresAt,
+                    "used" to false,
+                    "usedByUid" to "",
+                    "usedByDeviceId" to "",
+                    "createdAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+
+            Result.success(
+                PairingTokenRecord(
+                    code = chosenCode,
+                    householdId = householdId,
+                    householdName = householdName.ifBlank { "Focus Group" },
+                    createdByUid = uid,
+                    defaultRole = normalizedRole.name,
+                    tokenSecret = secret,
+                    expiresAtEpochMs = expiresAt,
+                    used = false
+                )
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.CREATE, "pairingTokens")
+            Result.failure(e)
+        }
+    }
+
+    suspend fun revokePairingToken(code: String): Result<Unit> {
+        return try {
+            val clean = code.filter { it.isDigit() }
+            if (clean.length != 6) return Result.success(Unit)
+            tokenDoc(clean).delete().await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    /**
+     * Real atomic pairing handshake: validates token (QR URI or 6-digit code), marks token used,
+     * joins household atomically, registers this real device, and persists activeHouseholdId.
+     */
+    suspend fun redeemPairingTokenAndJoin(
+        rawInput: String,
+        deviceId: String,
+        deviceName: String,
+        batteryPct: Int,
+        isCharging: Boolean
+    ): Result<JoinedHouseholdResult> {
+        return try {
+            val uid = requireUserId()
+            val parsed = CrossDeviceEngine.parsePairingInput(rawInput)
+                ?: return Result.failure(IllegalArgumentException("INVALID_CODE"))
+
+            val tRef = tokenDoc(parsed.code)
+            val tSnap = tRef.get().await()
+            if (!tSnap.exists()) {
+                return Result.failure(IllegalArgumentException("INVALID_CODE"))
+            }
+            val token = tSnap.toObject(PairingTokenRecord::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                ?: return Result.failure(IllegalArgumentException("INVALID_CODE"))
+
+            val now = System.currentTimeMillis()
+            val validation = CrossDeviceEngine.validateTokenRedemption(token, parsed.secret, now)
+            if (validation != TokenValidationResult.VALID) {
+                return Result.failure(IllegalStateException(validation.name))
+            }
+
+            val targetHid = token.householdId
+            val hhRef = householdDoc(targetHid)
+
+            // Step 1: Atomic WriteBatch — claim token + add uid to household memberUids (and managerUids if MANAGER)
+            // Note: Security rules verify getAfter(pairingTokens/{code}).used == true && usedByUid == uid!
+            // Build updated member lists using a pre-read if already member; otherwise we read safely or rely on token claim.
+            val currentHhSnap = runCatching { hhRef.get().await() }.getOrNull()
+            val existingMembers = (currentHhSnap?.get("memberUids") as? List<*>)
+                ?.filterIsInstance<String>()
+                ?.toMutableList()
+                ?: mutableListOf()
+            val existingManagers = (currentHhSnap?.get("managerUids") as? List<*>)
+                ?.filterIsInstance<String>()
+                ?.toMutableList()
+                ?: mutableListOf()
+
+            if (!existingMembers.contains(uid)) existingMembers.add(uid)
+            val assignedRole = if (token.defaultRole == DeviceRole.MANAGER.name) {
+                if (!existingManagers.contains(uid)) existingManagers.add(uid)
+                DeviceRole.MANAGER.name
+            } else {
+                DeviceRole.MEMBER.name
+            }
+
+            val batch = requireDb().batch()
+            batch.update(
+                tRef,
+                mapOf(
+                    "used" to true,
+                    "usedByUid" to uid,
+                    "usedByDeviceId" to deviceId
+                )
+            )
+            // Use arrayUnion so joining works even when caller isn't yet in memberUids (cannot pre-read household doc)!
+            val hhUpdates = mutableMapOf<String, Any>(
+                "memberUids" to FieldValue.arrayUnion(uid),
+                "lastJoinTokenCode" to parsed.code,
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+            if (token.defaultRole == DeviceRole.MANAGER.name) {
+                hhUpdates["managerUids"] = FieldValue.arrayUnion(uid)
+            }
+            batch.update(hhRef, hhUpdates)
+            batch.commit().await()
+
+            // Step 2: Now caller IS a verified member of targetHid -> create real device document!
+            val modelName = "${Build.MANUFACTURER} ${Build.MODEL}".trim().ifBlank { "Android Device" }.take(80)
+            val resolvedName = deviceName.trim().ifBlank { modelName }.take(80)
+            hhRef.collection("devices").document(deviceId).set(
+                mapOf(
+                    "ownerUid" to uid,
+                    "deviceName" to resolvedName,
+                    "model" to modelName,
+                    "platform" to DevicePlatform.ANDROID.name,
+                    "appVersion" to "2.0.0",
+                    "role" to assignedRole,
+                    "status" to DeviceStatus.ONLINE.name,
+                    "todayUsageMinutes" to 0L,
+                    "batteryPct" to batteryPct,
+                    "isCharging" to isCharging,
+                    "policyVersion" to 1L,
+                    "locked" to false,
+                    "lockSourceRole" to "",
+                    "revoked" to false,
+                    "lastSyncEpochMs" to now,
+                    "lastExecutedCommandId" to "",
+                    "lastSeenAt" to FieldValue.serverTimestamp(),
+                    "createdAt" to FieldValue.serverTimestamp(),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+
+            // Persist activeHouseholdId on user profile
+            runCatching {
+                legacyUserDoc(uid).update(
+                    mapOf(
+                        "activeHouseholdId" to targetHid,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
+            }
+
+            Result.success(
+                JoinedHouseholdResult(
+                    householdId = targetHid,
+                    householdName = token.householdName.ifBlank { "Focus Group" },
+                    assignedRole = assignedRole
+                )
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, "pairingTokens")
+            Result.failure(e)
+        }
+    }
+
+    suspend fun sendHeartbeat(
+        householdId: String,
+        deviceId: String,
+        batteryPct: Int,
+        isCharging: Boolean,
+        todayUsageMinutes: Long,
+        policyVersion: Long
+    ): Result<Unit> {
+        if (householdId.isBlank() || deviceId.isBlank()) return Result.success(Unit)
+        return try {
+            requireUserId()
+            householdDoc(householdId).collection("devices").document(deviceId).update(
+                mapOf(
+                    "status" to DeviceStatus.ONLINE.name,
+                    "batteryPct" to batteryPct.coerceIn(-1, 100),
+                    "isCharging" to isCharging,
+                    "todayUsageMinutes" to todayUsageMinutes.coerceIn(0L, 1440L),
+                    "policyVersion" to policyVersion.coerceAtLeast(0L),
+                    "lastSyncEpochMs" to System.currentTimeMillis(),
+                    "lastSeenAt" to FieldValue.serverTimestamp(),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    /**
+     * Uploads launchable app catalog so Managers see a real searchable app picker instead of raw package IDs.
+     */
+    suspend fun syncInstalledAppsCatalog(
+        householdId: String,
+        deviceId: String,
+        apps: List<InstalledAppInfo>,
+        blockedPackages: Set<String>
+    ): Result<String> {
+        if (householdId.isBlank() || deviceId.isBlank()) return Result.success("")
+        return try {
+            requireUserId()
+            val trimmed = apps
+                .sortedWith(compareByDescending<InstalledAppInfo> { it.todayMinutes }.thenBy { it.label })
+                .take(100)
+            val hashInput = trimmed.joinToString("|") {
+                "${it.packageId}:${it.todayMinutes}:${it.packageId in blockedPackages}"
+            }
+            val newHash = sha256(hashInput)
+
+            val appsCol = householdDoc(householdId)
+                .collection("devices")
+                .document(deviceId)
+                .collection("apps")
+
+            val batch = requireDb().batch()
+            for (app in trimmed) {
+                val docId = FocusSyncRepository.sanitizeDocId(app.packageId)
+                batch.set(
+                    appsCol.document(docId),
+                    mapOf(
+                        "packageId" to app.packageId.take(150),
+                        "appLabel" to app.label.ifBlank { app.packageId }.take(100),
+                        "category" to app.category.name,
+                        "todayMinutes" to app.todayMinutes.coerceIn(0L, 1440L),
+                        "isBlocked" to (app.packageId in blockedPackages),
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                )
+            }
+            batch.commit().await()
+            Result.success(newHash)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, "households/$householdId/devices/$deviceId/apps")
+            Result.failure(e)
+        }
+    }
+
+    suspend fun updateDeviceMetadata(
+        householdId: String,
+        deviceId: String,
+        deviceName: String? = null,
+        groupId: String? = null,
+        role: DeviceRole? = null,
+        revoked: Boolean? = null
+    ): Result<Unit> {
+        return try {
+            requireUserId()
+            val updates = mutableMapOf<String, Any>("updatedAt" to FieldValue.serverTimestamp())
+            if (!deviceName.isNullOrBlank()) updates["deviceName"] = deviceName.trim().take(80)
+            if (groupId != null) updates["groupId"] = groupId.take(64)
+            if (role != null) updates["role"] = role.name
+            if (revoked != null) {
+                updates["revoked"] = revoked
+                if (revoked) updates["status"] = DeviceStatus.REVOKED.name
+            }
+            householdDoc(householdId).collection("devices").document(deviceId).update(updates).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, "households/$householdId/devices/$deviceId")
+            Result.failure(e)
+        }
+    }
+
+    /**
+     * Real command queue writer — NEVER cheats by toggling `locked` from the sender side!
+     * Target device executes the command in background and transitions PENDING → DELIVERED → EXECUTED/FAILED.
+     */
+    suspend fun sendCommand(
+        householdId: String,
+        targetDeviceId: String,
+        issuerRole: String,
+        commandType: CommandType,
+        payload: String,
+        targetGroupId: String = "",
+        policyVersion: Long = 1L,
+        ttlMinutes: Long = 60L
+    ): Result<String> {
+        val cmdId = "cmd_${UUID.randomUUID().toString().replace("-", "").take(12)}"
+        return try {
+            val uid = requireUserId()
+            val expiresAt = System.currentTimeMillis() + ttlMinutes * 60_000L
+            val cleanIssuerRole = if (CrossDeviceEngine.isManagerRole(issuerRole)) DeviceRole.MANAGER.name else DeviceRole.MEMBER.name
+            val sig = sha256("$householdId|$uid|$cleanIssuerRole|$targetDeviceId|${commandType.name}|$payload|$expiresAt")
+            val data = mutableMapOf<String, Any>(
+                "issuerUid" to uid,
+                "issuerRole" to cleanIssuerRole,
+                "targetDeviceId" to targetDeviceId.take(128),
+                "commandType" to commandType.name,
+                "payload" to payload.take(500),
+                "policyVersion" to policyVersion.coerceAtLeast(0L),
+                "status" to CommandStatus.PENDING.name,
+                "failureReason" to "",
+                "executedAtEpochMs" to 0L,
+                "signatureHash" to sig,
+                "expiresAtEpochMs" to expiresAt,
+                "createdAt" to FieldValue.serverTimestamp(),
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+            if (targetGroupId.isNotBlank()) data["targetGroupId"] = targetGroupId.take(64)
+            householdDoc(householdId).collection("commands").document(cmdId).set(data).await()
+            Result.success(cmdId)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.CREATE, "households/$householdId/commands")
+            Result.failure(e)
+        }
+    }
+
+    suspend fun updateCommandStatus(
+        householdId: String,
+        commandId: String,
+        status: CommandStatus,
+        failureReason: String = ""
+    ): Result<Unit> {
+        return try {
+            requireUserId()
+            val updates = mutableMapOf<String, Any>(
+                "status" to status.name,
+                "failureReason" to failureReason.take(300),
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+            if (status == CommandStatus.EXECUTED || status == CommandStatus.FAILED || status == CommandStatus.EXPIRED) {
+                updates["executedAtEpochMs"] = System.currentTimeMillis()
+            }
+            householdDoc(householdId).collection("commands").document(commandId).update(updates).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    /**
+     * Called by the TARGET device ONLY after real lock/unlock enforcement succeeded.
+     */
+    suspend fun applyDeviceLockStateFromCommand(
+        householdId: String,
+        deviceId: String,
+        commandId: String,
+        locked: Boolean,
+        lockSourceRole: String
+    ): Result<Unit> {
+        return try {
+            requireUserId()
+            householdDoc(householdId).collection("devices").document(deviceId).update(
+                mapOf(
+                    "locked" to locked,
+                    "lockSourceRole" to if (locked) lockSourceRole else "",
+                    "lastExecutedCommandId" to commandId,
+                    "lastSeenAt" to FieldValue.serverTimestamp(),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, "households/$householdId/devices/$deviceId")
+            Result.failure(e)
+        }
+    }
+
+    suspend fun revokeAndRemoveDevice(householdId: String, deviceId: String): Result<Unit> {
+        return try {
+            requireUserId()
+            val hhRef = householdDoc(householdId)
+            val devRef = hhRef.collection("devices").document(deviceId)
+            val devSnap = devRef.get().await()
+            val ownerUid = devSnap.getString("ownerUid").orEmpty()
+
+            // First mark revoked & enqueue REVOKE_DEVICE command so online device responds immediately
+            devRef.update(
+                mapOf(
+                    "revoked" to true,
+                    "status" to DeviceStatus.REVOKED.name,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+            logTamperEvent(householdId, TamperEventType.DEVICE_REVOKED, deviceId, "Device revoked by manager", TamperSeverity.WARNING)
+            sendCommand(householdId, deviceId, DeviceRole.MANAGER.name, CommandType.REVOKE_DEVICE, "Revoked")
+
+            // If another account owns this device and has no other active devices, remove from memberUids
+            if (ownerUid.isNotBlank() && ownerUid != auth?.currentUser?.uid) {
+                val others = hhRef.collection("devices")
+                    .whereEqualTo("ownerUid", ownerUid)
+                    .get().await()
+                    .documents
+                    .count { it.id != deviceId && it.getBoolean("revoked") != true }
+                if (others == 0) {
+                    hhRef.update(
+                        mapOf(
+                            "memberUids" to FieldValue.arrayRemove(ownerUid),
+                            "managerUids" to FieldValue.arrayRemove(ownerUid),
+                            "updatedAt" to FieldValue.serverTimestamp()
+                        )
+                    ).await()
+                }
+            }
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, "households/$householdId/devices/$deviceId")
+            Result.failure(e)
+        }
+    }
+
+    suspend fun createGroup(householdId: String, name: String, iconKey: String = "devices"): Result<Unit> {
+        val groupId = "grp_${UUID.randomUUID().toString().replace("-", "").take(10)}"
+        return try {
+            requireUserId()
+            householdDoc(householdId).collection("deviceGroups").document(groupId).set(
+                mapOf(
+                    "name" to name.trim().ifBlank { "Group" }.take(60),
+                    "iconKey" to iconKey.take(32),
+                    "createdAt" to FieldValue.serverTimestamp(),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.CREATE, "households/$householdId/deviceGroups")
+            Result.failure(e)
+        }
+    }
+
+    suspend fun upsertPolicy(householdId: String, policy: AppPolicy): Result<Unit> {
+        val docId = policy.id.ifBlank { FocusSyncRepository.sanitizeDocId(policy.packageId) }
+        return try {
+            requireUserId()
+            val ref = householdDoc(householdId).collection("policies").document(docId)
+            val snap = ref.get().await()
+            val nextVer = ((snap.getLong("version") ?: policy.version) + 1L).coerceAtMost(1_000_000L)
+            val base = mutableMapOf<String, Any>(
+                "packageId" to policy.packageId.take(150),
+                "appLabel" to policy.appLabel.ifBlank { policy.packageId }.take(100),
+                "category" to AppCategory.fromRaw(policy.category).name,
+                "listType" to PolicyListType.fromRaw(policy.listType).name,
+                "dailyLimitMinutes" to policy.dailyLimitMinutes.coerceIn(0L, 1440L),
+                "weeklyLimitMinutes" to policy.weeklyLimitMinutes.coerceIn(0L, 10080L),
+                "sharedQuota" to policy.sharedQuota,
+                "targetDeviceIds" to policy.targetDeviceIds.take(50),
+                "targetGroupId" to policy.targetGroupId.take(64),
+                "maxLaunchesPerDay" to policy.maxLaunchesPerDay.coerceIn(0L, 500L),
+                "minCooldownMinutes" to policy.minCooldownMinutes.coerceIn(0L, 180L),
+                "breakIntervalMinutes" to policy.breakIntervalMinutes.coerceIn(0L, 240L),
+                "breakDurationMinutes" to policy.breakDurationMinutes.coerceIn(0L, 60L),
+                "scheduleStartMin" to policy.scheduleStartMin.coerceIn(0L, 1439L),
+                "scheduleEndMin" to policy.scheduleEndMin.coerceIn(0L, 1439L),
+                "scheduleDaysMask" to policy.scheduleDaysMask.coerceIn(0L, 127L),
+                "holidayExempt" to policy.holidayExempt,
+                "strictLocked" to policy.strictLocked,
+                "enabled" to policy.enabled,
+                "version" to nextVer,
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+            if (!snap.exists()) {
+                base["createdAt"] = FieldValue.serverTimestamp()
+                ref.set(base).await()
+            } else {
+                ref.update(base).await()
+            }
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, "households/$householdId/policies")
+            Result.failure(e)
+        }
+    }
+
+    suspend fun deletePolicy(householdId: String, policyId: String): Result<Unit> {
+        return try {
+            requireUserId()
+            householdDoc(householdId).collection("policies").document(policyId).delete().await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    /**
+     * Race-free atomic delta usage sync across multiple devices into household sharedQuotas.
+     * Each device only adds its own NEW delta for the day into `deviceUsageMap[deviceId]`,
+     * and `consumedMinutes` is ALWAYS computed as sum(deviceUsageMap.values).
+     */
+    suspend fun syncPerAppDeltaUsage(
+        householdId: String,
+        deviceId: String,
+        dateKey: String,
+        perAppTotalMinutesToday: Map<String, Long>,
+        previousUploadedToday: Map<String, Long>
+    ): Result<Unit> {
+        if (householdId.isBlank() || deviceId.isBlank()) return Result.success(Unit)
+        val changed = perAppTotalMinutesToday.filter { (pkg, mins) ->
+            mins > 0L && mins != (previousUploadedToday[pkg] ?: 0L)
+        }
+        if (changed.isEmpty()) return Result.success(Unit)
+
+        return try {
+            requireUserId()
+            val hhRef = householdDoc(householdId)
+            for ((pkg, totalMins) in changed.entries.take(25)) {
+                val safeTotal = totalMins.coerceIn(0L, 1440L)
+                val qRef = hhRef.collection("sharedQuotas").document(FocusSyncRepository.quotaDocId(dateKey, pkg))
+                requireDb().runTransaction { tx ->
+                    val snap = tx.get(qRef)
+                    val nextMap = mutableMapOf<String, Long>()
+                    if (snap.exists()) {
+                        val raw = snap.get("deviceUsageMap") as? Map<*, *>
+                        raw?.forEach { (k, v) ->
+                            if (k is String && v is Number) nextMap[k] = v.toLong().coerceAtLeast(0L)
+                        }
+                    }
+                    nextMap[deviceId] = safeTotal
+                    val globalTotal = CrossDeviceEngine.aggregateSharedQuota(nextMap).coerceAtMost(10000L)
+                    if (!snap.exists()) {
+                        tx.set(
+                            qRef,
+                            mapOf(
+                                "dateKey" to dateKey,
+                                "packageId" to pkg.take(150),
+                                "consumedMinutes" to globalTotal,
+                                "consumedLaunches" to 0L,
+                                "deviceUsageMap" to nextMap,
+                                "createdAt" to FieldValue.serverTimestamp(),
+                                "updatedAt" to FieldValue.serverTimestamp()
+                            )
+                        )
+                    } else {
+                        tx.update(
+                            qRef,
+                            mapOf(
+                                "consumedMinutes" to globalTotal,
+                                "deviceUsageMap" to nextMap,
+                                "updatedAt" to FieldValue.serverTimestamp()
+                            )
+                        )
+                    }
+                }.await()
+            }
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, "households/$householdId/sharedQuotas")
+            Result.failure(e)
+        }
+    }
+
+    suspend fun startFocusSession(
+        householdId: String,
+        title: String,
+        durationMinutes: Long,
+        blockedPackages: List<String>,
+        allowedEssentials: List<String>,
+        strictMode: Boolean,
+        crossDevice: Boolean,
+        deviceIds: List<String>
+    ): Result<String> {
+        val sid = "focus_${UUID.randomUUID().toString().replace("-", "").take(12)}"
+        val now = System.currentTimeMillis()
+        val safeDur = durationMinutes.coerceIn(1L, 480L)
+        return try {
+            requireUserId()
+            householdDoc(householdId).collection("focusSessions").document(sid).set(
+                mapOf(
+                    "title" to title.trim().ifBlank { "Deep Focus" }.take(80),
+                    "durationMinutes" to safeDur,
+                    "remainingSeconds" to safeDur * 60L,
+                    "status" to FocusSessionStatus.ACTIVE.name,
+                    "blockedPackages" to blockedPackages.take(100),
+                    "allowedEssentials" to allowedEssentials.take(50),
+                    "strictMode" to strictMode,
+                    "crossDevice" to crossDevice,
+                    "participatingDeviceIds" to deviceIds.take(50),
+                    "startedAtEpochMs" to now,
+                    "endsAtEpochMs" to now + safeDur * 60_000L,
+                    "createdAt" to FieldValue.serverTimestamp(),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+            Result.success(sid)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    suspend fun logTamperEvent(
+        householdId: String,
+        eventType: TamperEventType,
+        deviceId: String,
+        detail: String,
+        severity: TamperSeverity
+    ): Result<Unit> {
+        val id = "tmp_${UUID.randomUUID().toString().replace("-", "").take(12)}"
+        return try {
+            requireUserId()
+            householdDoc(householdId).collection("tamperEvents").document(id).set(
+                mapOf(
+                    "eventType" to eventType.name,
+                    "deviceId" to deviceId.ifBlank { "unknown" }.take(128),
+                    "detail" to detail.ifBlank { eventType.name }.take(300),
+                    "severity" to severity.name,
+                    "createdAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+}

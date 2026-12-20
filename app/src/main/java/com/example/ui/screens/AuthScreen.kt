@@ -75,6 +75,7 @@ import com.google.android.libraries.identity.googleid.GetSignInWithGoogleOption
 import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential
 import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential.Companion.TYPE_GOOGLE_ID_TOKEN_CREDENTIAL
 import com.google.firebase.Firebase
+import com.google.firebase.FirebaseApp
 import com.google.firebase.auth.GoogleAuthProvider
 import com.google.firebase.auth.auth
 import kotlinx.coroutines.CancellationException
@@ -90,6 +91,9 @@ tailrec fun Context?.findActivity(): Activity? = when (this) {
     else -> null
 }
 
+private fun resolveWebClientId(context: Context): String =
+    runCatching { context.getString(R.string.default_web_client_id) }.getOrDefault("")
+
 fun attemptAutoSignIn(
     context: Context,
     credentialManager: CredentialManager,
@@ -97,6 +101,10 @@ fun attemptAutoSignIn(
     onAuthSuccess: () -> Unit,
     onUnauthenticated: () -> Unit
 ) {
+    if (FirebaseApp.getApps(context).isEmpty()) {
+        onUnauthenticated()
+        return
+    }
     if (Firebase.auth.currentUser != null) {
         onAuthSuccess()
         return
@@ -105,12 +113,7 @@ fun attemptAutoSignIn(
         onUnauthenticated()
         return
     }
-    val clientId = try {
-        context.getString(R.string.default_web_client_id)
-    } catch (_: Exception) {
-        onUnauthenticated()
-        return
-    }
+    val clientId = resolveWebClientId(context)
     if (clientId.isBlank()) {
         onUnauthenticated()
         return
@@ -155,14 +158,13 @@ fun onGoogleSignInClicked(
         onAuthError("Unable to launch Google Sign-In without an Activity context")
         return
     }
-    val clientId = try {
-        context.getString(R.string.default_web_client_id)
-    } catch (_: Exception) {
-        onAuthError("Google Sign-In configuration missing: default_web_client_id not found")
+    if (FirebaseApp.getApps(context).isEmpty()) {
+        onAuthError("Firebase is not configured (missing google-services.json). Continue offline or add google-services.json to enable Google Sign-In.")
         return
     }
+    val clientId = resolveWebClientId(context)
     if (clientId.isBlank()) {
-        onAuthError("Google Sign-In is not configured: add the Firebase Web OAuth client ID.")
+        onAuthError("Google Sign-In is not configured: add google-services.json or the Firebase Web OAuth client ID.")
         return
     }
     val signInOption = GetSignInWithGoogleOption.Builder(serverClientId = clientId)
@@ -191,7 +193,16 @@ fun onGoogleSignInClicked(
             throw e
         } catch (e: Exception) {
             Log.e("Auth", "Google Sign-In failed", e)
-            onAuthError(e.localizedMessage ?: "Sign in failed")
+            val rawMsg = e.localizedMessage ?: e.message.orEmpty()
+            val formatted = when {
+                rawMsg.contains("Error 403", ignoreCase = true) ||
+                    rawMsg.contains("Json conversion failed", ignoreCase = true) ||
+                    rawMsg.contains("<!DOCTYPE html", ignoreCase = true) -> {
+                    "AUTH_HTTP_403_HTML"
+                }
+                else -> rawMsg.ifBlank { "Sign in failed" }
+            }
+            onAuthError(formatted)
         }
     }
 }
@@ -208,7 +219,7 @@ fun signOutUser(
             } catch (e: Exception) {
                 Log.w("Auth", "Failed to clear credential state: ${e.message}")
             } finally {
-                Firebase.auth.signOut()
+                runCatching { Firebase.auth.signOut() }
                 onSignOutComplete()
             }
         }
@@ -365,7 +376,15 @@ fun AuthScreen(
                                     },
                                     onAuthError = { msg ->
                                         isLoading = false
-                                        errorText = msg
+                                        errorText = if (msg == "AUTH_HTTP_403_HTML") {
+                                            if (isFa) {
+                                                "سرویس ورود گوگل پاسخ 403 (محدودیت شبکه/IP) برگرداند. تنظیمات Firebase پروژه سالم است؛ لطفاً با یک VPN معتبر (خارج از ایران) و بدون DNS تغییریافته دوباره تلاش کنید یا روی «ادامه در حالت آفلاین» بزنید."
+                                            } else {
+                                                "Google Auth returned HTTP 403 (network/region restriction). Firebase configuration is valid; please try a clean network or VPN, or tap Continue Offline."
+                                            }
+                                        } else {
+                                            msg
+                                        }
                                     },
                                     onAuthCancelled = {
                                         isLoading = false
@@ -374,7 +393,7 @@ fun AuthScreen(
                                 )
                             },
                             enabled = !isLoading,
-                            shape = RoundedCornerShape(FocusRadius.md),
+                            shape = RoundedCornerShape(FocusRadius.pill),
                             colors = ButtonDefaults.buttonColors(
                                 containerColor = tokens.primary,
                                 contentColor = MaterialTheme.colorScheme.onPrimary
@@ -402,7 +421,7 @@ fun AuthScreen(
                         OutlinedButton(
                             onClick = onContinueOffline,
                             enabled = !isLoading,
-                            shape = RoundedCornerShape(FocusRadius.md),
+                            shape = RoundedCornerShape(FocusRadius.pill),
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .height(50.dp)

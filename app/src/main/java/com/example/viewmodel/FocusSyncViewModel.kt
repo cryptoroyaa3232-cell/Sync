@@ -1,5 +1,6 @@
 package com.example.viewmodel
 
+import android.content.Context
 import android.os.Build
 import android.os.SystemClock
 import android.util.Log
@@ -8,6 +9,7 @@ import androidx.lifecycle.viewModelScope
 import com.example.data.local.AppPreferences
 import com.example.data.local.BatteryProfile
 import com.example.data.local.CachedQuotaEntity
+import com.example.data.local.ExtensionQuotaStore
 import com.example.data.local.LocalPreferencesStore
 import com.example.data.local.LimitTimersStore
 import com.example.data.model.AppCategory
@@ -18,10 +20,13 @@ import com.example.data.model.CommandType
 import com.example.data.model.DeviceGroup
 import com.example.data.model.DeviceRecord
 import com.example.data.model.DeviceRole
+import com.example.data.model.ExtensionQuotaState
+import com.example.data.model.ExtensionTier
 import com.example.data.model.FocusProfile
 import com.example.data.model.FocusSession
 import com.example.data.model.FocusSessionStatus
 import com.example.data.model.GoalRecord
+import com.example.data.model.GrantExtensionResult
 import com.example.data.model.InstalledAppInfo
 import com.example.data.model.LimitTimerRule
 import com.example.data.model.LocalAppUsageSummary
@@ -42,14 +47,26 @@ import com.example.data.model.TamperSeverity
 import com.example.data.model.ThemeMode
 import com.example.data.model.UiState
 import com.example.data.model.UsageEvent
+import com.example.data.model.CrossDeviceEngine
+import com.example.data.model.HouseholdRecord
+import com.example.data.model.PairingTokenRecord
+import com.example.data.model.SyncedDeviceApp
+import com.example.data.model.TokenValidationResult
 import com.example.data.remote.FocusSyncRepository
 import com.example.data.remote.GeminiRecommenderService
+import com.example.data.remote.HouseholdSyncService
+import com.example.enforcement.AppBlockingService
+import com.example.enforcement.DeviceTelemetryHelper
+import com.example.enforcement.DndController
+import com.example.enforcement.EnforcementScheduler
 import com.example.enforcement.NetworkMonitor
+import com.example.enforcement.NotificationHelper
 import com.example.enforcement.OfflineEnforcementEngine
 import com.example.enforcement.UsageMonitor
 import com.google.firebase.firestore.FirebaseFirestoreException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
@@ -60,11 +77,13 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import org.json.JSONObject
 import java.util.Calendar
 
 enum class FocusSyncTab {
@@ -80,7 +99,10 @@ class FocusSyncViewModel(
     val currentUserId: String,
     private val displayName: String,
     private val email: String?,
-    private val limitTimersStore: LimitTimersStore? = null
+    private val limitTimersStore: LimitTimersStore? = null,
+    private val appContext: Context? = null,
+    private val extensionQuotaStore: ExtensionQuotaStore? = null,
+    private val householdService: HouseholdSyncService? = appContext?.let { HouseholdSyncService(it) }
 ) : ViewModel() {
 
     private companion object {
@@ -92,8 +114,29 @@ class FocusSyncViewModel(
 
     private fun canSyncCloud(): Boolean = isCloudAuthenticated && networkMonitor.isCurrentlyOnline()
 
+    private val _activeHouseholdId = MutableStateFlow("")
+    val activeHouseholdId: StateFlow<String> = _activeHouseholdId.asStateFlow()
+
+    private val _activePairingToken = MutableStateFlow<PairingTokenRecord?>(null)
+    val activePairingToken: StateFlow<PairingTokenRecord?> = _activePairingToken.asStateFlow()
+
+    private val _isPairingBusy = MutableStateFlow(false)
+    val isPairingBusy: StateFlow<Boolean> = _isPairingBusy.asStateFlow()
+
+    private val _pairingError = MutableStateFlow<String?>(null)
+    val pairingError: StateFlow<String?> = _pairingError.asStateFlow()
+
+    private val _inspectedDeviceId = MutableStateFlow("")
+    val inspectedDeviceId: StateFlow<String> = _inspectedDeviceId.asStateFlow()
+
     val preferences: StateFlow<AppPreferences> = prefsStore.preferencesFlow
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS), AppPreferences())
+
+    val extensionQuotaState: StateFlow<ExtensionQuotaState> =
+        (extensionQuotaStore?.stateFlow ?: flowOf(ExtensionQuotaState()))
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS), ExtensionQuotaState())
+
+    val isProtectionActive: StateFlow<Boolean> = AppBlockingService.isRunning
 
     private val storedLimitRules: StateFlow<List<LimitTimerRule>> =
         (limitTimersStore?.rulesFlow ?: flowOf(emptyList()))
@@ -151,18 +194,73 @@ class FocusSyncViewModel(
             }
             .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS), UiState.Loading)
 
+    @OptIn(ExperimentalCoroutinesApi::class)
+    val activeHousehold: StateFlow<HouseholdRecord?> =
+        if (isCloudAuthenticated && householdService != null) {
+            _activeHouseholdId
+                .flatMapLatest { hid ->
+                    if (hid.isBlank()) flowOf(null)
+                    else householdService.observeHousehold(hid).catch { emit(null) }
+                }
+                .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS), null)
+        } else {
+            MutableStateFlow<HouseholdRecord?>(null).asStateFlow()
+        }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
     val devicesState: StateFlow<UiState<List<DeviceRecord>>> =
-        if (isCloudAuthenticated) repository.observeDevices(currentUserId).asUiState()
-        else flowOf(UiState.Success(emptyList<DeviceRecord>()) as UiState<List<DeviceRecord>>)
-            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS), UiState.Success(emptyList()))
+        if (isCloudAuthenticated && householdService != null) {
+            _activeHouseholdId
+                .flatMapLatest { hid ->
+                    if (hid.isBlank()) flowOf(emptyList())
+                    else householdService.observeDevices(hid)
+                }
+                .asUiState()
+        } else if (isCloudAuthenticated) {
+            repository.observeDevices(currentUserId).asUiState()
+        } else {
+            flowOf(UiState.Success(emptyList<DeviceRecord>()) as UiState<List<DeviceRecord>>)
+                .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS), UiState.Success(emptyList()))
+        }
 
+    @OptIn(ExperimentalCoroutinesApi::class)
     val groupsState: StateFlow<UiState<List<DeviceGroup>>> =
-        if (isCloudAuthenticated) repository.observeDeviceGroups(currentUserId).asUiState()
-        else flowOf(UiState.Success(emptyList<DeviceGroup>()) as UiState<List<DeviceGroup>>)
-            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS), UiState.Success(emptyList()))
+        if (isCloudAuthenticated && householdService != null) {
+            _activeHouseholdId
+                .flatMapLatest { hid ->
+                    if (hid.isBlank()) flowOf(emptyList())
+                    else householdService.observeGroups(hid)
+                }
+                .asUiState()
+        } else if (isCloudAuthenticated) {
+            repository.observeDeviceGroups(currentUserId).asUiState()
+        } else {
+            flowOf(UiState.Success(emptyList<DeviceGroup>()) as UiState<List<DeviceGroup>>)
+                .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS), UiState.Success(emptyList()))
+        }
 
+    @OptIn(ExperimentalCoroutinesApi::class)
+    val selectedDeviceApps: StateFlow<List<SyncedDeviceApp>> =
+        if (isCloudAuthenticated && householdService != null) {
+            combine(_activeHouseholdId, _inspectedDeviceId) { hid, devId -> hid to devId }
+                .flatMapLatest { (hid, devId) ->
+                    if (hid.isBlank() || devId.isBlank()) flowOf(emptyList())
+                    else householdService.observeDeviceApps(hid, devId).catch { emit(emptyList()) }
+                }
+                .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS), emptyList())
+        } else {
+            MutableStateFlow<List<SyncedDeviceApp>>(emptyList()).asStateFlow()
+        }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
     private val remotePoliciesFlow =
-        if (isCloudAuthenticated) {
+        if (isCloudAuthenticated && householdService != null) {
+            _activeHouseholdId
+                .flatMapLatest { hid ->
+                    if (hid.isBlank()) flowOf(null)
+                    else householdService.observePolicies(hid).map<List<AppPolicy>, List<AppPolicy>?> { it }.catch { emit(null) }
+                }
+        } else if (isCloudAuthenticated) {
             repository.observePolicies(currentUserId)
                 .map<List<AppPolicy>, List<AppPolicy>?> { it }
                 .catch { emit(null) }
@@ -192,8 +290,15 @@ class FocusSyncViewModel(
         UiState.Success(merged.values.sortedBy { it.appLabel.lowercase() }) as UiState<List<AppPolicy>>
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS), UiState.Loading)
 
+    @OptIn(ExperimentalCoroutinesApi::class)
     private val remoteQuotasFlow =
-        if (isCloudAuthenticated) {
+        if (isCloudAuthenticated && householdService != null) {
+            _activeHouseholdId
+                .flatMapLatest { hid ->
+                    if (hid.isBlank()) flowOf(null)
+                    else householdService.observeSharedQuotas(hid).map<List<SharedQuota>, List<SharedQuota>?> { it }.catch { emit(null) }
+                }
+        } else if (isCloudAuthenticated) {
             repository.observeSharedQuotas(currentUserId)
                 .map<List<SharedQuota>, List<SharedQuota>?> { it }
                 .catch { emit(null) }
@@ -257,13 +362,31 @@ class FocusSyncViewModel(
         else flowOf(UiState.Success(emptyList<UsageEvent>()) as UiState<List<UsageEvent>>)
             .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS), UiState.Success(emptyList()))
 
+    @OptIn(ExperimentalCoroutinesApi::class)
     val commandsState: StateFlow<UiState<List<RemoteCommand>>> =
-        if (isCloudAuthenticated) repository.observeCommands(currentUserId).asUiState()
-        else flowOf(UiState.Success(emptyList<RemoteCommand>()) as UiState<List<RemoteCommand>>)
-            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS), UiState.Success(emptyList()))
+        if (isCloudAuthenticated && householdService != null) {
+            _activeHouseholdId
+                .flatMapLatest { hid ->
+                    if (hid.isBlank()) flowOf(emptyList())
+                    else householdService.observeCommands(hid)
+                }
+                .asUiState()
+        } else if (isCloudAuthenticated) {
+            repository.observeCommands(currentUserId).asUiState()
+        } else {
+            flowOf(UiState.Success(emptyList<RemoteCommand>()) as UiState<List<RemoteCommand>>)
+                .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS), UiState.Success(emptyList()))
+        }
 
+    @OptIn(ExperimentalCoroutinesApi::class)
     private val remoteFocusFlow =
-        if (isCloudAuthenticated) {
+        if (isCloudAuthenticated && householdService != null) {
+            _activeHouseholdId
+                .flatMapLatest { hid ->
+                    if (hid.isBlank()) flowOf(null)
+                    else householdService.observeFocusSessions(hid).map<List<FocusSession>, List<FocusSession>?> { it }.catch { emit(null) }
+                }
+        } else if (isCloudAuthenticated) {
             repository.observeFocusSessions(currentUserId)
                 .map<List<FocusSession>, List<FocusSession>?> { it }
                 .catch { emit(null) }
@@ -293,10 +416,21 @@ class FocusSyncViewModel(
         else flowOf(UiState.Success(emptyList<GoalRecord>()) as UiState<List<GoalRecord>>)
             .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS), UiState.Success(emptyList()))
 
+    @OptIn(ExperimentalCoroutinesApi::class)
     val tamperEventsState: StateFlow<UiState<List<TamperEvent>>> =
-        if (isCloudAuthenticated) repository.observeTamperEvents(currentUserId).asUiState()
-        else flowOf(UiState.Success(emptyList<TamperEvent>()) as UiState<List<TamperEvent>>)
-            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS), UiState.Success(emptyList()))
+        if (isCloudAuthenticated && householdService != null) {
+            _activeHouseholdId
+                .flatMapLatest { hid ->
+                    if (hid.isBlank()) flowOf(emptyList())
+                    else householdService.observeTamperEvents(hid)
+                }
+                .asUiState()
+        } else if (isCloudAuthenticated) {
+            repository.observeTamperEvents(currentUserId).asUiState()
+        } else {
+            flowOf(UiState.Success(emptyList<TamperEvent>()) as UiState<List<TamperEvent>>)
+                .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS), UiState.Success(emptyList()))
+        }
 
     private val remoteOverridesFlow =
         if (isCloudAuthenticated) repository.observeOverrideLogs(currentUserId).catch { emit(emptyList()) }
@@ -365,6 +499,8 @@ class FocusSyncViewModel(
     val isSystemPowerSaveMode: StateFlow<Boolean> = _isSystemPowerSaveMode.asStateFlow()
 
     private var focusTickerJob: Job? = null
+    private var liveUsageTickerJob: Job? = null
+    private val processedCommandIds = mutableSetOf<String>()
     private var previousOnlineState: Boolean = networkMonitor.isCurrentlyOnline()
     private var isAppInForeground: Boolean = true
     private var lastUsageRefreshElapsedMs: Long = 0L
@@ -378,6 +514,9 @@ class FocusSyncViewModel(
             val deviceId = prefsStore.getOrCreateDeviceId()
             _currentDeviceId.value = deviceId
             val pref = prefsStore.preferencesFlow.first()
+            if (pref.activeHouseholdId.isNotBlank()) {
+                _activeHouseholdId.value = pref.activeHouseholdId
+            }
             if (canSyncCloud()) {
                 repository.ensureUserAndDeviceRegistered(
                     deviceId = deviceId,
@@ -387,10 +526,58 @@ class FocusSyncViewModel(
                     themeMode = pref.themeMode,
                     offlinePolicy = pref.offlinePolicy
                 )
+                if (householdService != null) {
+                    val battery = appContext?.let { DeviceTelemetryHelper.readBattery(it) }
+                    val hhRes = householdService.bootstrapHouseholdAndDevice(
+                        deviceId = deviceId,
+                        preferredHouseholdId = pref.activeHouseholdId,
+                        displayName = displayName,
+                        email = email,
+                        batteryPct = battery?.percentage ?: -1,
+                        isCharging = battery?.isCharging ?: false,
+                        shouldMigrateLegacy = !pref.migratedToHousehold
+                    )
+                    hhRes.onSuccess { info ->
+                        _activeHouseholdId.value = info.householdId
+                        prefsStore.setHouseholdState(info.householdId, info.householdName, info.deviceRole)
+                        prefsStore.setRemoteLockState(info.locked, info.lockSourceRole)
+                        if (!pref.migratedToHousehold) {
+                            prefsStore.setMigratedToHousehold(true)
+                        }
+                    }
+                }
             }
             refreshLocalUsageAndPermissions()
             checkClockTamper(deviceId, pref.lastKnownWallMs, pref.lastKnownElapsedMs)
             prefsStore.recordClockAnchor(System.currentTimeMillis(), usageMonitor.monotonicNowMs())
+            appContext?.let { ctx ->
+                AppBlockingService.startIfPermitted(ctx)
+                EnforcementScheduler.scheduleBedtimeAlarms(
+                    ctx,
+                    pref.bedtimeEnabled,
+                    pref.bedtimeStartMin,
+                    pref.bedtimeEndMin
+                )
+            }
+            startLiveUsageLoop()
+        }
+
+        // Real-time foreground fallback remote command executor (BackgroundCrossDeviceAgent handles background)
+        viewModelScope.launch {
+            commandsState.collect { state ->
+                if (state !is UiState.Success) return@collect
+                val myDevId = _currentDeviceId.value
+                if (myDevId.isBlank()) return@collect
+                val now = System.currentTimeMillis()
+                state.data
+                    .filter { cmd ->
+                        CrossDeviceEngine.shouldExecuteCommand(cmd, myDevId, processedCommandIds, now)
+                    }
+                    .forEach { cmd ->
+                        processedCommandIds.add(cmd.id)
+                        executeRemoteCommand(cmd)
+                    }
+            }
         }
 
         // Auto-reconcile when transitioning Offline -> Online (only when signed in)
@@ -543,10 +730,140 @@ class FocusSyncViewModel(
         isAppInForeground = inForeground
         if (inForeground) {
             syncFocusTicker(lastActiveFocus)
+            startLiveUsageLoop()
+            appContext?.let { AppBlockingService.startIfPermitted(it) }
         } else {
             // Stop 1-second UI countdown wakeups immediately when app leaves foreground
             focusTickerJob?.cancel()
             focusTickerJob = null
+            liveUsageTickerJob?.cancel()
+            liveUsageTickerJob = null
+        }
+    }
+
+    private fun startLiveUsageLoop() {
+        liveUsageTickerJob?.cancel()
+        if (!isAppInForeground) return
+        liveUsageTickerJob = viewModelScope.launch {
+            while (isAppInForeground) {
+                delay(20_000L)
+                if (isAppInForeground && usageMonitor.hasUsageStatsPermission()) {
+                    refreshLocalUsageAndPermissions(forceRefresh = true)
+                }
+            }
+        }
+    }
+
+    private suspend fun executeRemoteCommand(cmd: RemoteCommand) {
+        val isFa = preferences.value.language == AppLanguage.FA
+        val type = CommandType.fromRaw(cmd.commandType)
+        val hid = _activeHouseholdId.value
+        val myDevId = _currentDeviceId.value
+        val issuerRole = cmd.issuerRole.ifBlank { DeviceRole.MANAGER.name }
+        if (hid.isNotBlank() && householdService != null) {
+            householdService.updateCommandStatus(hid, cmd.id, CommandStatus.DELIVERED)
+        }
+        val result = runCatching {
+            when (type) {
+                CommandType.LOCK_DEVICE -> {
+                    prefsStore.setRemoteLockState(true, issuerRole)
+                    if (hid.isNotBlank() && myDevId.isNotBlank() && householdService != null) {
+                        householdService.applyDeviceLockStateFromCommand(hid, myDevId, cmd.id, true, issuerRole).getOrThrow()
+                    }
+                    appContext?.let {
+                        AppBlockingService.startIfPermitted(it)
+                        AppBlockingService.refreshIfRunning(it)
+                        NotificationHelper.showAlert(
+                            it,
+                            NotificationHelper.CHANNEL_CRITICAL,
+                            NotificationHelper.ID_REMOTE_COMMAND,
+                            if (isFa) "دستگاه قفل شد" else "Device locked",
+                            if (isFa) "فرمان قفل از راه دور اجرا شد." else "Remote lock command applied."
+                        )
+                    }
+                }
+                CommandType.UNLOCK_DEVICE -> {
+                    if (!CrossDeviceEngine.canOverrideManagerLock(issuerRole, preferences.value.remoteLockSourceRole)) {
+                        throw IllegalStateException("Manager lock cannot be cleared by member")
+                    }
+                    prefsStore.setRemoteLockState(false, "")
+                    if (hid.isNotBlank() && myDevId.isNotBlank() && householdService != null) {
+                        householdService.applyDeviceLockStateFromCommand(hid, myDevId, cmd.id, false, "").getOrThrow()
+                    }
+                    appContext?.let { AppBlockingService.refreshIfRunning(it) }
+                }
+                CommandType.BLOCK_APP -> {
+                    val pkg = cmd.payload.trim()
+                    if (pkg.isNotBlank()) {
+                        val existing = (policiesState.value as? UiState.Success)?.data
+                            ?.firstOrNull { it.packageId == pkg }
+                        val label = existing?.appLabel
+                            ?: _installedApps.value.firstOrNull { it.packageId == pkg }?.label
+                            ?: pkg.substringAfterLast('.')
+                        repository.upsertPolicy(
+                            (existing ?: AppPolicy(packageId = pkg, appLabel = label)).copy(
+                                listType = PolicyListType.ALWAYS_BLOCKED.name,
+                                dailyLimitMinutes = 0L,
+                                strictLocked = CrossDeviceEngine.isManagerRole(issuerRole),
+                                enabled = true
+                            ),
+                            isOnline = canSyncCloud()
+                        )
+                        appContext?.let { AppBlockingService.refreshIfRunning(it) }
+                    }
+                }
+                CommandType.UNBLOCK_APP -> {
+                    val pkg = cmd.payload.trim()
+                    val existing = (policiesState.value as? UiState.Success)?.data
+                        ?.firstOrNull { it.packageId == pkg }
+                    if (existing != null) {
+                        repository.upsertPolicy(existing.copy(enabled = false), isOnline = canSyncCloud())
+                        appContext?.let { AppBlockingService.refreshIfRunning(it) }
+                    }
+                }
+                CommandType.BLOCK_GROUP -> {
+                    val cat = AppCategory.fromRaw(cmd.payload.trim())
+                    applyGroupLimit(cat, 0L)
+                }
+                CommandType.START_FOCUS -> {
+                    val minutes = cmd.payload.trim().toLongOrNull()?.coerceIn(5L, 240L) ?: 25L
+                    startFocusSession(
+                        title = if (isFa) "تمرکز از راه دور" else "Remote Focus",
+                        durationMinutes = minutes,
+                        blockedPackages = (policiesState.value as? UiState.Success)?.data
+                            ?.filter { it.enabled }?.map { it.packageId }.orEmpty(),
+                        allowedEssentials = emptyList(),
+                        strictMode = true,
+                        crossDevice = true,
+                        participatingIds = listOfNotNull(myDevId.takeIf { it.isNotBlank() })
+                    )
+                }
+                CommandType.END_FOCUS -> {
+                    val active = (focusSessionsState.value as? UiState.Success)?.data
+                        ?.firstOrNull { it.status == FocusSessionStatus.ACTIVE.name || it.status == FocusSessionStatus.PAUSED.name }
+                    if (active != null) updateFocusStatus(active, FocusSessionStatus.COMPLETED)
+                }
+                CommandType.REVOKE_DEVICE -> {
+                    if (hid.isNotBlank() && householdService != null) {
+                        householdService.logTamperEvent(
+                            hid,
+                            TamperEventType.DEVICE_REVOKED,
+                            myDevId.ifBlank { "local" },
+                            "Remote revocation command executed.",
+                            TamperSeverity.CRITICAL
+                        )
+                    }
+                    prefsStore.setHouseholdState("", "", DeviceRole.MANAGER.name)
+                    _activeHouseholdId.value = ""
+                }
+            }
+        }
+        val finalStatus = if (result.isSuccess) CommandStatus.EXECUTED else CommandStatus.FAILED
+        val reason = result.exceptionOrNull()?.localizedMessage.orEmpty()
+        if (hid.isNotBlank() && householdService != null) {
+            householdService.updateCommandStatus(hid, cmd.id, finalStatus, reason)
+        } else {
+            repository.acknowledgeCommand(cmd.id, finalStatus)
         }
     }
 
@@ -587,22 +904,81 @@ class FocusSyncViewModel(
                 repository.saveLocalUsageSnapshot(summary)
             }
 
-            // Battery-smart cloud write: reset tracking on day rollover and sync whenever today's total changes
+            // Battery-smart cloud heartbeat + per-app delta usage + app catalog sync
             val devId = _currentDeviceId.value
+            val hid = _activeHouseholdId.value
             val todayKey = FocusSyncRepository.todayDateKey()
             if (todayKey != lastUploadedDateKey) {
                 lastUploadedUsageMinutes = -1L
                 lastUploadedDateKey = todayKey
             }
-            if (devId.isNotBlank() &&
-                statuses.usageAccess &&
-                summary.totalMinutesToday != lastUploadedUsageMinutes &&
-                canSyncCloud()
-            ) {
-                lastUploadedUsageMinutes = summary.totalMinutesToday
-                repository.updateDevice(devId, todayUsageMinutes = summary.totalMinutesToday)
+            if (devId.isNotBlank() && canSyncCloud()) {
+                if (hid.isNotBlank() && householdService != null) {
+                    val battery = appContext?.let { DeviceTelemetryHelper.readBattery(it) }
+                    val maxPolicyVer = (policiesState.value as? UiState.Success)?.data?.maxOfOrNull { it.version } ?: 1L
+                    householdService.sendHeartbeat(
+                        householdId = hid,
+                        deviceId = devId,
+                        batteryPct = battery?.percentage ?: -1,
+                        isCharging = battery?.isCharging ?: false,
+                        todayUsageMinutes = summary.totalMinutesToday,
+                        policyVersion = maxPolicyVer
+                    )
+                    // Upload per-app delta usage into household sharedQuotas
+                    if (statuses.usageAccess) {
+                        val prefNow = preferences.value
+                        val prevMap = parsePerAppJson(
+                            if (prefNow.lastUploadedPerAppDateKey == todayKey) prefNow.lastUploadedPerAppJson else ""
+                        )
+                        val deltaRes = householdService.syncPerAppDeltaUsage(
+                            householdId = hid,
+                            deviceId = devId,
+                            dateKey = todayKey,
+                            perAppTotalMinutesToday = summary.perAppMinutes,
+                            previousUploadedToday = prevMap
+                        )
+                        if (deltaRes.isSuccess) {
+                            val json = JSONObject().apply {
+                                summary.perAppMinutes.forEach { (k, v) -> if (v > 0L) put(k, v) }
+                            }.toString()
+                            prefsStore.setLastUploadedPerAppUsage(todayKey, json)
+                        }
+                    }
+                    // Upload synced installed app catalog for remote app picker (only when changed)
+                    val blockedPkgs = (policiesState.value as? UiState.Success)?.data
+                        ?.filter { it.enabled && it.listType == PolicyListType.ALWAYS_BLOCKED.name }
+                        ?.map { it.packageId }
+                        ?.toSet()
+                        .orEmpty()
+                    val catRes = householdService.syncInstalledAppsCatalog(hid, devId, apps, blockedPkgs)
+                    catRes.onSuccess { hash ->
+                        if (hash.isNotBlank() && hash != preferences.value.lastSyncedAppsHash) {
+                            prefsStore.setLastSyncedAppsHash(hash)
+                        }
+                    }
+                } else if (statuses.usageAccess && summary.totalMinutesToday != lastUploadedUsageMinutes) {
+                    lastUploadedUsageMinutes = summary.totalMinutesToday
+                    repository.updateDevice(devId, todayUsageMinutes = summary.totalMinutesToday)
+                }
+            }
+            if (statuses.usageAccess) {
+                appContext?.let { AppBlockingService.startIfPermitted(it) }
             }
         }
+    }
+
+    private fun parsePerAppJson(json: String): Map<String, Long> {
+        if (json.isBlank()) return emptyMap()
+        return runCatching {
+            val obj = JSONObject(json)
+            buildMap {
+                val keys = obj.keys()
+                while (keys.hasNext()) {
+                    val k = keys.next()
+                    put(k, obj.optLong(k, 0L))
+                }
+            }
+        }.getOrDefault(emptyMap())
     }
 
     fun openUsageAccessSettings() {
@@ -623,6 +999,10 @@ class FocusSyncViewModel(
 
     fun openDndAccessSettings() {
         usageMonitor.openDndAccessSettings()
+    }
+
+    fun openAccessibilitySettings() {
+        usageMonitor.openAccessibilitySettings()
     }
 
     fun openAppDetailsSettings() {
@@ -692,7 +1072,15 @@ class FocusSyncViewModel(
         viewModelScope.launch {
             val online = canSyncCloud()
             val res = repository.upsertPolicy(policy, isOnline = online)
+            val hid = _activeHouseholdId.value
+            if (online && hid.isNotBlank() && householdService != null) {
+                householdService.upsertPolicy(hid, policy)
+            }
             if (online) refreshOfflineReservations()
+            appContext?.let {
+                AppBlockingService.startIfPermitted(it)
+                AppBlockingService.refreshIfRunning(it)
+            }
             _bannerMessage.value = when {
                 !online && res.isSuccess -> {
                     if (preferences.value.language == AppLanguage.FA) "محدودیت به‌صورت محلی ذخیره شد و پس از اتصال همگام می‌شود."
@@ -712,46 +1100,156 @@ class FocusSyncViewModel(
 
     fun deletePolicy(policyId: String) {
         viewModelScope.launch {
-            repository.deletePolicy(policyId, isOnline = canSyncCloud())
+            val online = canSyncCloud()
+            repository.deletePolicy(policyId, isOnline = online)
+            val hid = _activeHouseholdId.value
+            if (online && hid.isNotBlank() && householdService != null) {
+                householdService.deletePolicy(hid, policyId)
+            }
         }
     }
 
-    fun pairNewDevice(name: String, model: String, groupId: String, role: DeviceRole) {
+    fun inspectDeviceApps(deviceId: String) {
+        _inspectedDeviceId.value = deviceId
+    }
+
+    fun clearPairingError() {
+        _pairingError.value = null
+    }
+
+    fun generatePairingInvite(role: DeviceRole) {
         viewModelScope.launch {
-            val res = repository.addPairedDevice(name, model.ifBlank { "${Build.MANUFACTURER} Phone" }, groupId, role)
-            _bannerMessage.value = res.fold(
-                onSuccess = { code ->
-                    if (preferences.value.language == AppLanguage.FA) "دستگاه افزوده شد. کد اتصال: $code"
-                    else "Device added. Pairing code: $code"
-                },
-                onFailure = { it.localizedMessage ?: "Failed to add device" }
+            val service = householdService ?: return@launch
+            val hid = _activeHouseholdId.value
+            val isFa = preferences.value.language == AppLanguage.FA
+            if (hid.isBlank()) {
+                _pairingError.value = if (isFa) "ابتدا وارد حساب گوگل شوید و اتصال اینترنت را بررسی کنید."
+                else "Sign in and check your connection first."
+                return@launch
+            }
+            _isPairingBusy.value = true
+            _pairingError.value = null
+            val hhName = activeHousehold.value?.name ?: preferences.value.activeHouseholdName.ifBlank { "Focus Group" }
+            val res = service.createPairingToken(hid, hhName, role)
+            _isPairingBusy.value = false
+            res.fold(
+                onSuccess = { token -> _activePairingToken.value = token },
+                onFailure = { err ->
+                    _pairingError.value = err.localizedMessage
+                        ?: if (isFa) "خطا در ساخت کد اتصال" else "Failed to create pairing code"
+                }
             )
         }
     }
 
+    fun clearPairingInvite() {
+        val prev = _activePairingToken.value
+        _activePairingToken.value = null
+        _pairingError.value = null
+        if (prev != null && householdService != null) {
+            viewModelScope.launch {
+                householdService.revokePairingToken(prev.code)
+            }
+        }
+    }
+
+    fun joinHouseholdWithCodeOrQr(rawInput: String, deviceName: String, onSuccess: () -> Unit = {}) {
+        viewModelScope.launch {
+            val service = householdService ?: return@launch
+            val isFa = preferences.value.language == AppLanguage.FA
+            val devId = _currentDeviceId.value.ifBlank { prefsStore.getOrCreateDeviceId() }
+            _isPairingBusy.value = true
+            _pairingError.value = null
+            val battery = appContext?.let { DeviceTelemetryHelper.readBattery(it) }
+            val res = service.redeemPairingTokenAndJoin(
+                rawInput = rawInput,
+                deviceId = devId,
+                deviceName = deviceName,
+                batteryPct = battery?.percentage ?: -1,
+                isCharging = battery?.isCharging ?: false
+            )
+            _isPairingBusy.value = false
+            res.fold(
+                onSuccess = { joined ->
+                    _activeHouseholdId.value = joined.householdId
+                    prefsStore.setHouseholdState(joined.householdId, joined.householdName, joined.assignedRole)
+                    _bannerMessage.value = if (isFa) {
+                        "به گروه «${joined.householdName}» متصل شدید."
+                    } else {
+                        "Joined ${joined.householdName}."
+                    }
+                    refreshLocalUsageAndPermissions(forceRefresh = true)
+                    onSuccess()
+                },
+                onFailure = { err ->
+                    val code = err.message.orEmpty()
+                    _pairingError.value = when (code) {
+                        TokenValidationResult.EXPIRED.name -> if (isFa) "کد اتصال منقضی شده است. کد جدیدی بسازید." else "Pairing code expired. Generate a new one."
+                        TokenValidationResult.ALREADY_USED.name -> if (isFa) "این کد قبلاً استفاده شده است." else "This code has already been used."
+                        TokenValidationResult.INVALID_SECRET.name -> if (isFa) "امضای QR معتبر نیست." else "Invalid QR signature."
+                        else -> if (isFa) "کد اتصال نامعتبر است یا اینترنت قطع است." else "Invalid pairing code or network error."
+                    }
+                }
+            )
+        }
+    }
+
+    fun pairNewDevice(name: String, model: String, groupId: String, role: DeviceRole) {
+        // Redirects legacy call to real expiring invite token creation
+        generatePairingInvite(role)
+    }
+
     fun renameDevice(deviceId: String, newName: String) {
         viewModelScope.launch {
-            repository.updateDevice(deviceId, deviceName = newName)
+            val hid = _activeHouseholdId.value
+            if (hid.isNotBlank() && householdService != null) {
+                householdService.updateDeviceMetadata(hid, deviceId, deviceName = newName)
+            } else {
+                repository.updateDevice(deviceId, deviceName = newName)
+            }
         }
     }
 
     fun assignDeviceGroup(deviceId: String, groupId: String) {
         viewModelScope.launch {
-            repository.updateDevice(deviceId, groupId = groupId)
+            val hid = _activeHouseholdId.value
+            if (hid.isNotBlank() && householdService != null) {
+                householdService.updateDeviceMetadata(hid, deviceId, groupId = groupId)
+            } else {
+                repository.updateDevice(deviceId, groupId = groupId)
+            }
         }
     }
 
     fun createGroup(name: String) {
         viewModelScope.launch {
-            repository.createDeviceGroup(name)
+            val hid = _activeHouseholdId.value
+            if (hid.isNotBlank() && householdService != null) {
+                householdService.createGroup(hid, name)
+            } else {
+                repository.createDeviceGroup(name)
+            }
         }
     }
 
     fun sendRemoteCommand(targetDeviceId: String, type: CommandType, payload: String) {
         viewModelScope.launch {
-            val res = repository.sendRemoteCommand(targetDeviceId, type, payload)
+            val hid = _activeHouseholdId.value
+            val isFa = preferences.value.language == AppLanguage.FA
+            val res = if (hid.isNotBlank() && householdService != null) {
+                householdService.sendCommand(
+                    householdId = hid,
+                    targetDeviceId = targetDeviceId,
+                    issuerRole = preferences.value.deviceRole,
+                    commandType = type,
+                    payload = payload
+                ).map { }
+            } else {
+                repository.sendRemoteCommand(targetDeviceId, type, payload)
+            }
             _bannerMessage.value = if (res.isSuccess) {
-                if (preferences.value.language == AppLanguage.FA) "فرمان امضاشده ارسال شد." else "Signed remote command queued."
+                if (isFa) "فرمان در صف ارسال قرار گرفت و پس از اجرای واقعی تأیید می‌شود."
+                else "Command queued. Status updates after real execution."
             } else {
                 res.exceptionOrNull()?.localizedMessage ?: "Command failed"
             }
@@ -759,14 +1257,18 @@ class FocusSyncViewModel(
     }
 
     fun acknowledgeCommand(commandId: String, status: CommandStatus) {
-        viewModelScope.launch {
-            repository.acknowledgeCommand(commandId, status)
-        }
+        // Real execution is acknowledged exclusively by the target device's background agent.
+        // Keep method signature only for compatibility.
     }
 
     fun removeDevice(deviceId: String) {
         viewModelScope.launch {
-            repository.revokeOrRemoveDevice(deviceId)
+            val hid = _activeHouseholdId.value
+            if (hid.isNotBlank() && householdService != null) {
+                householdService.revokeAndRemoveDevice(hid, deviceId)
+            } else {
+                repository.revokeOrRemoveDevice(deviceId)
+            }
         }
     }
 
@@ -813,7 +1315,13 @@ class FocusSyncViewModel(
                 isOnline = online
             )
             if (res.isSuccess) {
+                val endMs = System.currentTimeMillis() + safeDuration * 60_000L
                 _focusSecondsLeft.value = safeDuration * 60L
+                appContext?.let { ctx ->
+                    EnforcementScheduler.scheduleFocusEnd(ctx, res.getOrDefault("active_focus"), endMs)
+                    AppBlockingService.startIfPermitted(ctx)
+                    AppBlockingService.refreshIfRunning(ctx)
+                }
                 if (!online) {
                     _bannerMessage.value = if (preferences.value.language == AppLanguage.FA) {
                         "جلسه تمرکز در حالت آفلاین شروع شد و پس از اتصال همگام می‌شود."
@@ -841,6 +1349,14 @@ class FocusSyncViewModel(
                 remainingSeconds = if (newStatus == FocusSessionStatus.COMPLETED) 0L else left,
                 isOnline = canSyncCloud()
             )
+            appContext?.let { ctx ->
+                if (newStatus == FocusSessionStatus.COMPLETED || newStatus == FocusSessionStatus.CANCELLED || newStatus == FocusSessionStatus.PAUSED) {
+                    EnforcementScheduler.cancelFocusEnd(ctx)
+                } else if (newStatus == FocusSessionStatus.ACTIVE) {
+                    EnforcementScheduler.scheduleFocusEnd(ctx, session.id, System.currentTimeMillis() + left * 1000L)
+                }
+                AppBlockingService.refreshIfRunning(ctx)
+            }
             if (newStatus == FocusSessionStatus.COMPLETED) {
                 prefsStore.recordCompletedFocusMinutes(session.durationMinutes)
             }
@@ -896,22 +1412,79 @@ class FocusSyncViewModel(
         }
     }
 
-    fun logEmergencyOverride(packageId: String, durationMinutes: Long, reason: String) {
+    fun updateExtensionWeeklyQuotas(newLimits: Map<ExtensionTier, Int>) {
         viewModelScope.launch {
+            val isFa = preferences.value.language == AppLanguage.FA
+            val store = extensionQuotaStore ?: return@launch
+            val res = store.tryUpdateWeeklyQuotas(newLimits)
+            _bannerMessage.value = res.fold(
+                onSuccess = {
+                    if (isFa) "سهمیه هفتگی تمدیدها ذخیره و تا یک ماه قفل شد."
+                    else "Weekly extension quotas saved and locked for 30 days."
+                },
+                onFailure = {
+                    val days = extensionQuotaState.value.config.remainingLockDays(
+                        System.currentTimeMillis(),
+                        SystemClock.elapsedRealtime()
+                    )
+                    if (isFa) "تغییر سهمیه تا $days روز دیگر قفل است."
+                    else "Quota editing is locked for $days more days."
+                }
+            )
+        }
+    }
+
+    fun grantExtension(packageId: String, tier: ExtensionTier, reason: String) {
+        viewModelScope.launch {
+            val isFa = preferences.value.language == AppLanguage.FA
             val devId = _currentDeviceId.value.ifBlank { "local" }
             val online = canSyncCloud()
-            val res = repository.logEmergencyOverride(packageId, durationMinutes, reason, devId, isOnline = online)
+            val store = extensionQuotaStore
+            if (store != null) {
+                when (val attempt = store.tryGrantExtension(packageId, tier, reason)) {
+                    is GrantExtensionResult.Success -> {
+                        val loggedMin = if (tier.isUnlimitedForDay) 1440L else tier.durationMinutes
+                        repository.logEmergencyOverride(packageId, loggedMin, reason.ifBlank { tier.labelEn }, devId, isOnline = online)
+                        appContext?.let { ctx ->
+                            EnforcementScheduler.scheduleExtensionExpiry(ctx, packageId, attempt.extension.expiresAtEpochMs)
+                            AppBlockingService.refreshIfRunning(ctx)
+                        }
+                        _shieldApp.value = null
+                        _bannerMessage.value = if (isFa) {
+                            "تمدید ${tier.labelFa} برای امروز فعال شد."
+                        } else {
+                            "${tier.labelEn} extension granted."
+                        }
+                    }
+                    GrantExtensionResult.AlreadyUsedToday -> {
+                        _bannerMessage.value = if (isFa) {
+                            "سهمیه تمدید یک‌باره امروز برای این برنامه استفاده شده است."
+                        } else {
+                            "Today's one-time extension was already used for this app."
+                        }
+                    }
+                    GrantExtensionResult.WeeklyQuotaExhausted -> {
+                        _bannerMessage.value = if (isFa) {
+                            "سهمیه هفتگی این سطح تمدید به پایان رسیده است."
+                        } else {
+                            "Weekly quota for this extension tier is exhausted."
+                        }
+                    }
+                }
+                return@launch
+            }
+
+            // Fallback path when running unit tests without Android DataStore
+            val loggedMin = if (tier.isUnlimitedForDay) 1440L else tier.durationMinutes
+            val res = repository.logEmergencyOverride(packageId, loggedMin, reason, devId, isOnline = online)
             if (res.isSuccess) {
                 _shieldApp.value = null
-                _bannerMessage.value = if (preferences.value.language == AppLanguage.FA) {
-                    if (online) "دسترسی اضطراری برای $durationMinutes دقیقه ثبت شد."
-                    else "دسترسی اضطراری به‌صورت محلی ثبت شد و پس از اتصال ارسال می‌شود."
-                } else {
-                    if (online) "Emergency override logged for $durationMinutes min."
-                    else "Override logged locally. Will sync on reconnect."
-                }
             }
         }
+    }
+
+    fun logEmergencyOverride(packageId: String, durationMinutes: Long, reason: String) {
+        grantExtension(packageId, ExtensionTier.fromMinutes(durationMinutes), reason)
     }
 
     fun generateSmartRecommendations() {
@@ -1047,9 +1620,22 @@ class FocusSyncViewModel(
         viewModelScope.launch { prefsStore.setMindfulPauseEnabled(enabled) }
     }
 
+    fun setTamperGuardEnabled(enabled: Boolean) {
+        viewModelScope.launch { prefsStore.setTamperGuardEnabled(enabled) }
+    }
+
     fun setBedtimeConfig(enabled: Boolean, startMin: Int, endMin: Int, dndEnabled: Boolean) {
         viewModelScope.launch {
             prefsStore.setBedtimeConfig(enabled, startMin, endMin, dndEnabled)
+            appContext?.let { ctx ->
+                EnforcementScheduler.scheduleBedtimeAlarms(ctx, enabled, startMin, endMin)
+                val cal = Calendar.getInstance()
+                val minNow = cal.get(Calendar.HOUR_OF_DAY) * 60 + cal.get(Calendar.MINUTE)
+                val inBedtime = OfflineEnforcementEngine.isInBedtimeWindow(enabled, startMin, endMin, minNow)
+                DndController.syncBedtimeDnd(ctx, inBedtime)
+                AppBlockingService.startIfPermitted(ctx)
+                AppBlockingService.refreshIfRunning(ctx)
+            }
         }
     }
 
@@ -1172,6 +1758,10 @@ class FocusSyncViewModel(
                 repository.upsertPolicy(updatedPolicy, isOnline = online)
             }
             if (online) refreshOfflineReservations()
+            appContext?.let {
+                AppBlockingService.startIfPermitted(it)
+                AppBlockingService.refreshIfRunning(it)
+            }
             _bannerMessage.value = if (preferences.value.language == AppLanguage.FA) {
                 if (online) "محدودیت ذخیره و همگام شد." else "محدودیت به‌صورت محلی ذخیره شد."
             } else {
@@ -1286,6 +1876,7 @@ class FocusSyncViewModel(
     override fun onCleared() {
         super.onCleared()
         focusTickerJob?.cancel()
+        liveUsageTickerJob?.cancel()
         networkMonitor.unregister()
     }
 }

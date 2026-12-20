@@ -68,13 +68,13 @@ import com.example.ui.theme.LocalReduceMotion
  * so Light/Dark cream, stone, charcoal, and ivory tones stay cohesive across every screen.
  */
 object WellbeingPalette {
-    val selectedBlue = Color(0xFF57534E)
-    val addGreen = Color(0xFF3F7D58)
+    val selectedBlue = Color(0xFF4B5563)
+    val addGreen = Color(0xFF2E7D52)
     val segmentColors = listOf(
-        Color(0xFF24221F),
-        Color(0xFF6B655D),
-        Color(0xFF9E968A),
-        Color(0xFFC9C2B6)
+        Color(0xFF111827),
+        Color(0xFF4B5563),
+        Color(0xFF9CA3AF),
+        Color(0xFFD1D5DB)
     )
 
     @Composable
@@ -93,10 +93,10 @@ object WellbeingPalette {
         )
     } else {
         listOf(
-            Color(0xFF24221F),
-            Color(0xFF6B655D),
-            Color(0xFF9E968A),
-            Color(0xFFC9C2B6)
+            Color(0xFF111827),
+            Color(0xFF4B5563),
+            Color(0xFF9CA3AF),
+            Color(0xFFD1D5DB)
         )
     }
 

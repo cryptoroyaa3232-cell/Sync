@@ -85,6 +85,7 @@ import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
 import com.example.data.local.AppPreferences
 import com.example.data.local.BatteryProfile
+import com.example.data.local.ExtensionQuotaStore
 import com.example.data.local.FocusSyncDatabase
 import com.example.data.local.LimitTimersStore
 import com.example.data.local.LocalPreferencesStore
@@ -128,6 +129,7 @@ import com.example.ui.theme.LocalReduceMotion
 import com.example.ui.theme.rememberFocusBackdropState
 import com.example.viewmodel.FocusSyncViewModel
 import com.google.firebase.Firebase
+import com.google.firebase.FirebaseApp
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.auth
 import com.google.firebase.firestore.FirebaseFirestore
@@ -143,9 +145,34 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        requestHighRefreshRate()
         NotificationHelper.ensureChannels(this)
         setContent {
             FocusSyncAppRoot()
+        }
+    }
+
+    private fun requestHighRefreshRate() {
+        runCatching {
+            val activeDisplay = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                display
+            } else {
+                @Suppress("DEPRECATION")
+                windowManager.defaultDisplay
+            } ?: return
+            val currentMode = activeDisplay.mode
+            val bestMode = activeDisplay.supportedModes
+                .filter {
+                    it.physicalWidth == currentMode.physicalWidth &&
+                        it.physicalHeight == currentMode.physicalHeight
+                }
+                .maxByOrNull { it.refreshRate }
+                ?: return
+            if (bestMode.refreshRate > currentMode.refreshRate + 1f) {
+                val attrs = window.attributes
+                attrs.preferredDisplayModeId = bestMode.modeId
+                window.attributes = attrs
+            }
         }
     }
 }
@@ -159,11 +186,19 @@ private fun FocusSyncAppRoot() {
     val scope = rememberCoroutineScope()
     val credentialManager = remember(context) { CredentialManager.create(context) }
 
-    var currentUser by remember { mutableStateOf(Firebase.auth.currentUser) }
-    var showExplicitSignIn by rememberSaveable { mutableStateOf(false) }
-    var autoSignInChecked by rememberSaveable { mutableStateOf(Firebase.auth.currentUser != null) }
+    val firebaseReady = remember(context) {
+        runCatching { FirebaseApp.getApps(context).isNotEmpty() }.getOrDefault(false)
+    }
+    val firebaseAuth = remember(firebaseReady) {
+        if (firebaseReady) runCatching { Firebase.auth }.getOrNull() else null
+    }
 
-    DisposableEffect(Unit) {
+    var currentUser by remember { mutableStateOf(firebaseAuth?.currentUser) }
+    var showExplicitSignIn by rememberSaveable { mutableStateOf(false) }
+    var autoSignInChecked by rememberSaveable { mutableStateOf(firebaseAuth?.currentUser != null || !firebaseReady) }
+
+    DisposableEffect(firebaseAuth) {
+        if (firebaseAuth == null) return@DisposableEffect onDispose {}
         val listener = FirebaseAuth.AuthStateListener { auth ->
             currentUser = auth.currentUser
             if (auth.currentUser != null) {
@@ -171,13 +206,17 @@ private fun FocusSyncAppRoot() {
                 autoSignInChecked = true
             }
         }
-        Firebase.auth.addAuthStateListener(listener)
-        onDispose { Firebase.auth.removeAuthStateListener(listener) }
+        firebaseAuth.addAuthStateListener(listener)
+        onDispose { firebaseAuth.removeAuthStateListener(listener) }
     }
 
-    LaunchedEffect(prefsOrNull != null) {
+    LaunchedEffect(prefsOrNull != null, firebaseAuth) {
         if (prefsOrNull == null) return@LaunchedEffect
-        if (Firebase.auth.currentUser != null) {
+        if (firebaseAuth == null) {
+            autoSignInChecked = true
+            return@LaunchedEffect
+        }
+        if (firebaseAuth.currentUser != null) {
             autoSignInChecked = true
             if (!prefs.onboardingDismissed) {
                 scope.launch { prefsStore.setOnboardingDismissed(true) }
@@ -190,7 +229,7 @@ private fun FocusSyncAppRoot() {
                 credentialManager = credentialManager,
                 scope = scope,
                 onAuthSuccess = {
-                    currentUser = Firebase.auth.currentUser
+                    currentUser = firebaseAuth.currentUser
                     showExplicitSignIn = false
                     autoSignInChecked = true
                     scope.launch { prefsStore.setOnboardingDismissed(true) }
@@ -237,7 +276,7 @@ private fun FocusSyncAppRoot() {
                         scope.launch { prefsStore.setLanguage(lang) }
                     },
                     onAuthSuccess = {
-                        currentUser = Firebase.auth.currentUser
+                        currentUser = firebaseAuth?.currentUser
                         showExplicitSignIn = false
                         scope.launch { prefsStore.setOnboardingDismissed(true) }
                     },
@@ -257,10 +296,12 @@ private fun FocusSyncAppRoot() {
                             initializer {
                                 val app = checkNotNull(this[APPLICATION_KEY])
                                 val dbId = app.getString(R.string.firestore_database_id)
-                                val firestore = FirebaseFirestore.getInstance(dbId)
+                                val firestore = if (firebaseReady) {
+                                    runCatching { FirebaseFirestore.getInstance(dbId) }.getOrNull()
+                                } else null
                                 val localDb = FocusSyncDatabase.getInstance(app)
                                 FocusSyncViewModel(
-                                    repository = FocusSyncRepository(firestore, localDb),
+                                    repository = FocusSyncRepository(firestore, localDb, firebaseAuth),
                                     prefsStore = LocalPreferencesStore(app),
                                     usageMonitor = UsageMonitor(app),
                                     recommender = GeminiRecommenderService(),
@@ -268,7 +309,9 @@ private fun FocusSyncAppRoot() {
                                     currentUserId = user?.uid.orEmpty(),
                                     displayName = user?.displayName ?: strings.localOfflineAccountLabel,
                                     email = user?.email,
-                                    limitTimersStore = LimitTimersStore(app)
+                                    limitTimersStore = LimitTimersStore(app),
+                                    appContext = app,
+                                    extensionQuotaStore = ExtensionQuotaStore(app)
                                 )
                             }
                         }
@@ -317,6 +360,11 @@ private fun FocusSyncMainShell(
     val tamperState by viewModel.tamperEventsState.collectAsStateWithLifecycle()
     val overrideState by viewModel.overrideLogsState.collectAsStateWithLifecycle()
     val recsState by viewModel.recommendationsState.collectAsStateWithLifecycle()
+    val activeHousehold by viewModel.activeHousehold.collectAsStateWithLifecycle()
+    val activePairingToken by viewModel.activePairingToken.collectAsStateWithLifecycle()
+    val isPairingBusy by viewModel.isPairingBusy.collectAsStateWithLifecycle()
+    val pairingError by viewModel.pairingError.collectAsStateWithLifecycle()
+    val selectedDeviceApps by viewModel.selectedDeviceApps.collectAsStateWithLifecycle()
 
     val currentDeviceId by viewModel.currentDeviceId.collectAsStateWithLifecycle()
     val usageSummary by viewModel.usageSummary.collectAsStateWithLifecycle()
@@ -336,6 +384,8 @@ private fun FocusSyncMainShell(
     val hasNotifPerm by viewModel.hasNotifPermission.collectAsStateWithLifecycle()
     val permissionStatuses by viewModel.permissionStatuses.collectAsStateWithLifecycle()
     val isSystemPowerSave by viewModel.isSystemPowerSaveMode.collectAsStateWithLifecycle()
+    val isProtectionActive by viewModel.isProtectionActive.collectAsStateWithLifecycle()
+    val extensionQuotaState by viewModel.extensionQuotaState.collectAsStateWithLifecycle()
 
     val effectiveBlurEnabled = prefs.blurEnabled &&
         prefs.batteryProfile != BatteryProfile.ULTRA &&
@@ -423,7 +473,9 @@ private fun FocusSyncMainShell(
 
         val showCapsule = !useSidebar && secondaryRoute == SecondaryRoute.NONE && !(pagerState.currentPage == 1 && inLimitsSubScreen)
         val showDockedSettingsBar = !useSidebar && secondaryRoute == SecondaryRoute.SETTINGS
-        val shouldCaptureBackdrop = effectiveBlurEnabled && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && showCapsule
+        val shouldCaptureBackdrop = effectiveBlurEnabled &&
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+            showCapsule
 
         LaunchedEffect(shouldCaptureBackdrop) {
             if (!shouldCaptureBackdrop) {
@@ -454,9 +506,9 @@ private fun FocusSyncMainShell(
                         )
                     ) { data ->
                         Surface(
-                            shape = RoundedCornerShape(FocusRadius.md),
+                            shape = RoundedCornerShape(FocusRadius.pill),
                             color = if (tokens.isDark) Color(0xFF2B2924).copy(alpha = 0.96f)
-                            else Color(0xFF24221F).copy(alpha = 0.95f),
+                            else Color(0xFF111827).copy(alpha = 0.95f),
                             border = BorderStroke(1.dp, tokens.glassBorder.copy(alpha = if (tokens.isDark) 0.7f else 0.16f)),
                             shadowElevation = 6.dp
                         ) {
@@ -480,7 +532,11 @@ private fun FocusSyncMainShell(
                 Row(
                     modifier = Modifier
                         .fillMaxSize()
-                        .backdropSource(backdropState, enabled = shouldCaptureBackdrop)
+                        .backdropSource(
+                            backdropState = backdropState,
+                            enabled = shouldCaptureBackdrop,
+                            pauseRecording = pagerState.isScrollInProgress
+                        )
                         .statusBarsPadding()
                 ) {
                     if (useSidebar) {
@@ -548,6 +604,8 @@ private fun FocusSyncMainShell(
                                                 usageSummary = usageSummary,
                                                 prefs = prefs,
                                                 hasUsagePermission = hasUsagePerm,
+                                                isProtectionActive = isProtectionActive,
+                                                permissionStatuses = permissionStatuses,
                                                 pendingQueueCount = pendingQueueCount,
                                                 syncState = syncState,
                                                 reservedQuotas = reservedQuotas,
@@ -606,6 +664,8 @@ private fun FocusSyncMainShell(
                                                 onSavePolicy = viewModel::savePolicy,
                                                 onDeletePolicy = viewModel::deletePolicy,
                                                 onApplyGroupLimit = viewModel::applyGroupLimit,
+                                                extensionQuotaState = extensionQuotaState,
+                                                onSaveExtensionQuotas = viewModel::updateExtensionWeeklyQuotas,
                                                 onSubScreenChanged = { inSub -> inLimitsSubScreen = inSub }
                                             )
 
@@ -641,11 +701,21 @@ private fun FocusSyncMainShell(
                                     commands = commands,
                                     tamperEvents = tamperEvents,
                                     currentDeviceId = currentDeviceId,
-                                    onPairDevice = viewModel::pairNewDevice,
+                                    household = activeHousehold,
+                                    currentDeviceRole = prefs.deviceRole,
+                                    sharedQuotas = quotas,
+                                    activePairingToken = activePairingToken,
+                                    isPairingBusy = isPairingBusy,
+                                    pairingError = pairingError,
+                                    selectedDeviceApps = selectedDeviceApps,
+                                    onGenerateInvite = viewModel::generatePairingInvite,
+                                    onClearInvite = viewModel::clearPairingInvite,
+                                    onJoinHousehold = viewModel::joinHouseholdWithCodeOrQr,
+                                    onClearPairingError = viewModel::clearPairingError,
+                                    onInspectDeviceApps = viewModel::inspectDeviceApps,
                                     onRenameDevice = viewModel::renameDevice,
                                     onCreateGroup = viewModel::createGroup,
                                     onSendCommand = viewModel::sendRemoteCommand,
-                                    onAckCommand = viewModel::acknowledgeCommand,
                                     onRemoveDevice = viewModel::removeDevice,
                                     onBack = { secondaryRoute = SecondaryRoute.NONE }
                                 )
@@ -684,6 +754,8 @@ private fun FocusSyncMainShell(
                                     onGrantBatteryUnrestricted = viewModel::openBatteryOptimizationSettings,
                                     onGrantExactAlarms = viewModel::openExactAlarmSettings,
                                     onGrantDndAccess = viewModel::openDndAccessSettings,
+                                    onGrantAccessibility = viewModel::openAccessibilitySettings,
+                                    onSetTamperGuardEnabled = viewModel::setTamperGuardEnabled,
                                     onOpenAppSettings = viewModel::openAppDetailsSettings,
                                     onForceSync = { viewModel.forceSyncNow(silent = false) },
                                     onRefreshReservations = viewModel::refreshOfflineReservations,
@@ -698,6 +770,9 @@ private fun FocusSyncMainShell(
                                         if (isSignedIn) signOutUser(credentialManager, scope)
                                         else onRequestSignIn()
                                     },
+                                    isProtectionActive = isProtectionActive,
+                                    extensionQuotaState = extensionQuotaState,
+                                    onSaveExtensionQuotas = viewModel::updateExtensionWeeklyQuotas,
                                     onBack = { secondaryRoute = SecondaryRoute.NONE }
                                 )
                             }
@@ -753,6 +828,7 @@ private fun FocusSyncMainShell(
     shieldApp?.let { policy ->
         BlockShieldDialog(
             policy = policy,
+            quotaState = extensionQuotaState,
             onDismiss = viewModel::dismissShieldPreview,
             onRequestOverride = viewModel::logEmergencyOverride
         )

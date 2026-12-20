@@ -53,7 +53,9 @@ enum class BlockReason {
     WEEKLY_LIMIT,
     LAUNCH_LIMIT,
     COOLDOWN,
-    OFFLINE_QUOTA_EXHAUSTED
+    OFFLINE_QUOTA_EXHAUSTED,
+    BEDTIME,
+    DEVICE_LOCKED
 }
 
 data class PolicyEvaluationResult(
@@ -62,7 +64,10 @@ data class PolicyEvaluationResult(
     val reason: BlockReason,
     val remainingMinutes: Long,
     val reservedMinutes: Long = 0L,
-    val shouldRemindBreak: Boolean = false
+    val shouldRemindBreak: Boolean = false,
+    val cooldownRemainingSeconds: Long = 0L,
+    val activeExtensionExpiresAtMs: Long = 0L,
+    val isStrictLocked: Boolean = false
 )
 
 data class SyncFlushResult(
@@ -329,12 +334,16 @@ data class UsageEvent(
 @IgnoreExtraProperties
 data class RemoteCommand(
     @DocumentId val id: String = "",
+    val issuerUid: String = "",
+    val issuerRole: String = DeviceRole.MANAGER.name,
     val targetDeviceId: String = "",
     val targetGroupId: String = "",
     val commandType: String = CommandType.BLOCK_APP.name,
     val payload: String = "",
     val policyVersion: Long = 1L,
     val status: String = CommandStatus.PENDING.name,
+    val failureReason: String = "",
+    val executedAtEpochMs: Long = 0L,
     val signatureHash: String = "",
     val expiresAtEpochMs: Long = 0L,
     @ServerTimestamp val createdAt: Timestamp? = null,
@@ -459,9 +468,10 @@ data class PermissionStatuses(
     val overlay: Boolean = false,
     val batteryUnrestricted: Boolean = false,
     val exactAlarms: Boolean = false,
-    val dndAccess: Boolean = false
+    val dndAccess: Boolean = false,
+    val accessibilityService: Boolean = false
 ) {
     val grantedCount: Int
-        get() = listOf(usageAccess, notifications, overlay, batteryUnrestricted, exactAlarms, dndAccess).count { it }
-    val totalCount: Int = 6
+        get() = listOf(usageAccess, notifications, overlay, batteryUnrestricted, exactAlarms, dndAccess, accessibilityService).count { it }
+    val totalCount: Int = 7
 }

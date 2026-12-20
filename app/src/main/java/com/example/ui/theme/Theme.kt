@@ -32,12 +32,14 @@ class FocusBackdropState(val layer: GraphicsLayer) {
     var isRecording: Boolean = false
     var recordedWidth: Int = 0
     var recordedHeight: Int = 0
+    var lastRecordUptimeMs: Long = 0L
 
     fun reset() {
         hasRecordedContent = false
         recordedWidth = 0
         recordedHeight = 0
         isRecording = false
+        lastRecordUptimeMs = 0L
     }
 }
 
@@ -74,7 +76,7 @@ private val FocusLightScheme = lightColorScheme(
     surfaceVariant = LightBgAlt,
     onSurfaceVariant = LightTextSecondary,
     surfaceContainerLowest = Color.White,
-    surfaceContainerLow = Color(0xFFFAF8F4),
+    surfaceContainerLow = LightTileBg,
     surfaceContainer = LightTileBg,
     surfaceContainerHigh = LightBgAlt,
     surfaceContainerHighest = LightSubtleDivider,
@@ -116,7 +118,7 @@ private val FocusDarkScheme = darkColorScheme(
 
 private val FocusShapes = Shapes(
     extraSmall = RoundedCornerShape(FocusRadius.sm),
-    small = RoundedCornerShape(FocusRadius.sm),
+    small = RoundedCornerShape(FocusRadius.pill),
     medium = RoundedCornerShape(FocusRadius.md),
     large = RoundedCornerShape(FocusRadius.xl),
     extraLarge = RoundedCornerShape(FocusRadius.hero)

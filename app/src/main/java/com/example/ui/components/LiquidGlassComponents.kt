@@ -24,7 +24,7 @@ fun GlassAmbientBackground(
 @Composable
 fun GlassCard(
     modifier: Modifier = Modifier,
-    cornerRadius: Dp = 20.dp,
+    cornerRadius: Dp = 28.dp,
     contentPadding: Dp = 16.dp,
     onClick: (() -> Unit)? = null,
     accentBorderColor: Color? = null,

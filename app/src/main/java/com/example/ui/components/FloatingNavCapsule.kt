@@ -51,6 +51,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
@@ -106,8 +107,8 @@ fun FloatingNavCapsule(
     val tokens = LocalGlassTokens.current
     val density = LocalDensity.current
     val layoutDirection = LocalLayoutDirection.current
-    val capsuleShape = RoundedCornerShape(FocusRadius.hero)
-    val innerPillShape = RoundedCornerShape(19.dp)
+    val capsuleShape = CircleShape
+    val innerPillShape = CircleShape
     val isDark = tokens.isDark
     val count = items.size.coerceAtLeast(1)
 
@@ -121,20 +122,22 @@ fun FloatingNavCapsule(
         label = "capsule_slide_pill"
     )
 
-    val pillFill = if (isDark) {
-        Brush.verticalGradient(
-            listOf(
-                Color(0xFF34312B).copy(alpha = 0.94f),
-                Color(0xFF2B2823).copy(alpha = 0.90f)
+    val pillFill = remember(isDark) {
+        if (isDark) {
+            Brush.verticalGradient(
+                listOf(
+                    Color(0xFF34312B).copy(alpha = 0.94f),
+                    Color(0xFF2B2823).copy(alpha = 0.90f)
+                )
             )
-        )
-    } else {
-        Brush.verticalGradient(
-            listOf(
-                Color(0xFFECE8E0).copy(alpha = 0.96f),
-                Color(0xFFE5DFD5).copy(alpha = 0.92f)
+        } else {
+            Brush.verticalGradient(
+                listOf(
+                    Color(0xFFEBEEF2).copy(alpha = 0.96f),
+                    Color(0xFFE3E7EC).copy(alpha = 0.94f)
+                )
             )
-        )
+        }
     }
 
     Box(
@@ -152,8 +155,8 @@ fun FloatingNavCapsule(
                 .shadow(
                     elevation = FocusElevation.chrome,
                     shape = capsuleShape,
-                    ambientColor = Color(0xFF1C1B19).copy(alpha = if (isDark) 0.44f else 0.12f),
-                    spotColor = Color(0xFF1C1B19).copy(alpha = if (isDark) 0.44f else 0.14f)
+                    ambientColor = Color(0xFF111827).copy(alpha = if (isDark) 0.44f else 0.10f),
+                    spotColor = Color(0xFF111827).copy(alpha = if (isDark) 0.44f else 0.12f)
                 )
                 .clip(capsuleShape)
                 .testTag("bottom_navigation_bar")
@@ -240,14 +243,17 @@ fun FloatingNavCapsule(
                     }
             ) {
                 val slotWidth = maxWidth / count
-                val indicatorOffsetPx = with(density) { (slotWidth * animatedFraction).toPx() }
+                val slotWidthPx = with(density) { slotWidth.toPx() }
+                val rtlSign = if (layoutDirection == LayoutDirection.Rtl) -1f else 1f
                 val activeDisplayIndex = if (isDragging) {
                     dragFraction.roundToInt().coerceIn(0, count - 1)
                 } else selectedPage
 
                 Box(
                     modifier = Modifier
-                        .offset { IntOffset(x = indicatorOffsetPx.roundToInt(), y = 0) }
+                        .graphicsLayer {
+                            translationX = slotWidthPx * animatedFraction * rtlSign
+                        }
                         .width(slotWidth)
                         .fillMaxHeight()
                         .clip(innerPillShape)
@@ -358,8 +364,8 @@ fun GlassSidebar(
         ) {
             FocusGradientIconBox(
                 icon = Icons.Rounded.Shield,
-                startColor = if (isDark) Color(0xFF3E3A33) else Color(0xFF24221F),
-                endColor = if (isDark) Color(0xFF2B2823) else Color(0xFF4A453E),
+                startColor = if (isDark) Color(0xFF3E3A33) else Color(0xFF111827),
+                endColor = if (isDark) Color(0xFF2B2823) else Color(0xFF374151),
                 size = 38.dp,
                 iconSize = 20.dp,
                 cornerRadius = FocusRadius.sm
@@ -431,12 +437,12 @@ fun GlassSidebar(
             verticalAlignment = Alignment.CenterVertically
         ) {
             Surface(
-                shape = RoundedCornerShape(FocusRadius.md),
+                shape = CircleShape,
                 color = tokens.tileSurface,
                 border = BorderStroke(1.dp, tokens.glassBorder),
                 modifier = Modifier
                     .size(48.dp)
-                    .clip(RoundedCornerShape(FocusRadius.md))
+                    .clip(CircleShape)
                     .clickable(onClick = onToggleTheme)
                     .testTag("sidebar_theme_toggle")
             ) {
@@ -450,12 +456,12 @@ fun GlassSidebar(
                 }
             }
             Surface(
-                shape = RoundedCornerShape(FocusRadius.md),
+                shape = CircleShape,
                 color = tokens.tileSurface,
                 border = BorderStroke(1.dp, tokens.glassBorder),
                 modifier = Modifier
                     .size(48.dp)
-                    .clip(RoundedCornerShape(FocusRadius.md))
+                    .clip(CircleShape)
                     .clickable(onClick = onToggleLanguage)
                     .testTag("sidebar_language_toggle")
             ) {
@@ -487,7 +493,7 @@ private fun SidebarNavPill(
     modifier: Modifier = Modifier
 ) {
     val tokens = LocalGlassTokens.current
-    val shape = RoundedCornerShape(FocusRadius.md)
+    val shape = CircleShape
     val bgColor = if (selected) tokens.primary else Color.Transparent
     val contentColor = if (selected) MaterialTheme.colorScheme.onPrimary else tokens.textSecondary
     val interactionSource = remember { MutableInteractionSource() }
@@ -565,7 +571,7 @@ fun DockedNavBar(
                     modifier = Modifier
                         .weight(1f)
                         .fillMaxHeight()
-                        .clip(RoundedCornerShape(FocusRadius.md))
+                        .clip(CircleShape)
                         .clickable(
                             interactionSource = remember { MutableInteractionSource() },
                             indication = ripple(bounded = true),

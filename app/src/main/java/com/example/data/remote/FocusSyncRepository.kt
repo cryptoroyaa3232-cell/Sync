@@ -69,15 +69,18 @@ import java.util.Locale
 import java.util.UUID
 
 class FocusSyncRepository(
-    private val db: FirebaseFirestore,
+    private val db: FirebaseFirestore?,
     private val localDb: FocusSyncDatabase,
-    private val auth: FirebaseAuth = Firebase.auth
+    private val auth: FirebaseAuth? = null
 ) {
     constructor(context: Context) : this(
-        db = FirebaseFirestore.getInstance(
-            context.applicationContext.getString(R.string.firestore_database_id)
-        ),
-        localDb = FocusSyncDatabase.getInstance(context.applicationContext)
+        db = runCatching {
+            FirebaseFirestore.getInstance(
+                context.applicationContext.getString(R.string.firestore_database_id)
+            )
+        }.getOrNull(),
+        localDb = FocusSyncDatabase.getInstance(context.applicationContext),
+        auth = runCatching { Firebase.auth }.getOrNull()
     )
 
     private val secureRandom = SecureRandom()
@@ -85,11 +88,14 @@ class FocusSyncRepository(
     private fun generatePairingCode(): String =
         (100000 + secureRandom.nextInt(900000)).toString()
 
+    private fun requireDb(): FirebaseFirestore =
+        db ?: throw IllegalStateException("Firebase is not configured (missing google-services.json).")
+
     private fun requireUserId(): String =
-        auth.currentUser?.uid?.takeIf { it.isNotBlank() }
+        auth?.currentUser?.uid?.takeIf { it.isNotBlank() }
             ?: throw IllegalStateException("User must be signed in with Google.")
 
-    private fun userDoc(uid: String) = db.collection("users").document(uid)
+    private fun userDoc(uid: String) = requireDb().collection("users").document(uid)
 
     fun observePendingQueueCount(): Flow<Int> = combine(
         localDb.pendingEventDao().observePendingCount(),
@@ -154,7 +160,7 @@ class FocusSyncRepository(
                         .firstOrNull()
                     if (firestoreError == null && error is CancellationException) throw error
                     val toLog = firestoreError ?: (error as? Exception)
-                    if (toLog != null && auth.currentUser?.uid == uid) {
+                    if (toLog != null && auth?.currentUser?.uid == uid) {
                         handleFirestoreError(toLog, OperationType.LIST, path)
                     }
                     throw error
@@ -197,7 +203,7 @@ class FocusSyncRepository(
                         .firstOrNull()
                     if (firestoreError == null && error is CancellationException) throw error
                     val toLog = firestoreError ?: (error as? Exception)
-                    if (toLog != null && auth.currentUser?.uid == uid) {
+                    if (toLog != null && auth?.currentUser?.uid == uid) {
                         handleFirestoreError(toLog, OperationType.LIST, path)
                     }
                     throw error
@@ -916,13 +922,6 @@ class FocusSyncRepository(
             )
             if (targetGroupId.isNotBlank()) data["targetGroupId"] = targetGroupId.take(64)
             ref.set(data).await()
-
-            // Immediately transition to DELIVERED/EXECUTED when targeting this active device
-            if (commandType == CommandType.LOCK_DEVICE) {
-                updateDevice(targetDeviceId, locked = true)
-            } else if (commandType == CommandType.UNLOCK_DEVICE) {
-                updateDevice(targetDeviceId, locked = false)
-            }
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
@@ -987,7 +986,7 @@ class FocusSyncRepository(
             val eventRef = userDoc(uid).collection("usageEvents").document(sanitizeDocId(idempotencyKey))
             val quotaRef = userDoc(uid).collection("sharedQuotas").document(quotaDocId(dateKey, packageId))
 
-            db.runTransaction { tx ->
+            requireDb().runTransaction { tx ->
                 val existingEvent = tx.get(eventRef)
                 if (existingEvent.exists()) {
                     // Idempotency guard: already processed
@@ -1212,7 +1211,7 @@ class FocusSyncRepository(
             val deltaMinutes = (event.durationSeconds / 60L).coerceAtLeast(if (event.durationSeconds >= 30L) 1L else 0L)
             val eventRef = userDoc(uid).collection("usageEvents").document(sanitizeDocId(event.idempotencyKey))
             val quotaRef = userDoc(uid).collection("sharedQuotas").document(quotaDocId(event.dateKey, event.packageId))
-            db.runTransaction { tx ->
+            requireDb().runTransaction { tx ->
                 if (tx.get(eventRef).exists()) return@runTransaction
                 val quotaSnap = tx.get(quotaRef)
                 tx.set(
@@ -1305,7 +1304,7 @@ class FocusSyncRepository(
         if (!isOnline) {
             return Result.success(sessionId)
         }
-        val uid = auth.currentUser?.uid ?: return Result.success(sessionId)
+        val uid = auth?.currentUser?.uid ?: return Result.success(sessionId)
         pushFocusSessionEntityToRemote(uid, entity)
         return Result.success(sessionId)
     }

@@ -66,21 +66,24 @@ import com.example.ui.theme.LocalReduceMotion
 @RequiresApi(Build.VERSION_CODES.S)
 private fun createSafeBlurRenderEffect(radiusPx: Float): androidx.compose.ui.graphics.RenderEffect? {
     if (!radiusPx.isFinite() || radiusPx <= 0.5f) return null
-    val clamped = radiusPx.coerceIn(1f, 32f)
+    val clamped = radiusPx.coerceIn(1f, 20f)
     return RenderEffect
         .createBlurEffect(clamped, clamped, Shader.TileMode.CLAMP)
         .asComposeRenderEffect()
 }
 
+private const val BACKDROP_MIN_RECORD_INTERVAL_MS = 32L
+
 /**
- * Records the live rendered subtree into [backdropState] so sibling floating glass surfaces
- * (such as the navigation capsule in the same window) can sample and dynamically blur content
- * scrolling behind them. Never call [DynamicBlurBackdrop] inside this subtree or in a separate
+ * Records the live rendered subtree into [backdropState] at a throttled cadence (~30Hz) while
+ * ALWAYS rendering the live foreground content directly every frame so 120Hz scrolling stays
+ * completely fluid. Never call [DynamicBlurBackdrop] inside this subtree or in a separate
  * Dialog/Window.
  */
 fun Modifier.backdropSource(
     backdropState: FocusBackdropState,
-    enabled: Boolean
+    enabled: Boolean,
+    pauseRecording: Boolean = false
 ): Modifier = this
     .onGloballyPositioned { coords ->
         if (enabled && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
@@ -99,8 +102,20 @@ fun Modifier.backdropSource(
             drawContent()
             return@drawWithContent
         }
+        val nowMs = android.os.SystemClock.uptimeMillis()
         val w = size.width.toInt().coerceAtLeast(1)
         val h = size.height.toInt().coerceAtLeast(1)
+        val sizeChanged = w != backdropState.recordedWidth || h != backdropState.recordedHeight
+        val shouldRecordNow = !backdropState.hasRecordedContent ||
+            sizeChanged ||
+            (!pauseRecording && (nowMs - backdropState.lastRecordUptimeMs) >= BACKDROP_MIN_RECORD_INTERVAL_MS)
+
+        if (!shouldRecordNow) {
+            // Keep foreground at full 120fps without repeating the offscreen recording pass
+            drawContent()
+            return@drawWithContent
+        }
+
         var recordedOk = false
         backdropState.isRecording = true
         try {
@@ -110,6 +125,7 @@ fun Modifier.backdropSource(
             backdropState.recordedWidth = w
             backdropState.recordedHeight = h
             backdropState.hasRecordedContent = true
+            backdropState.lastRecordUptimeMs = nowMs
             recordedOk = true
         } catch (_: Throwable) {
             backdropState.reset()
@@ -129,7 +145,7 @@ fun Modifier.backdropSource(
     }
 
 /**
- * Renders a live, coordinate-aligned GPU RenderEffect blur behind a sibling glass surface on
+ * Renders a cached, coordinate-aligned GPU RenderEffect blur behind a sibling glass surface on
  * Android 12+ within the same window. Gracefully renders nothing on older API levels, when
  * adaptive blur is disabled, or before valid content has been recorded.
  */
@@ -143,8 +159,14 @@ fun DynamicBlurBackdrop(
     if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S || !enabled || backdropState == null) return
 
     val density = LocalDensity.current
-    val blurRadiusPx = with(density) { blurRadius.toPx() }.coerceIn(0f, 32f)
-    if (!blurRadiusPx.isFinite() || blurRadiusPx <= 0.5f) return
+    val quantizedRadius = with(density) { blurRadius.toPx() }.coerceIn(0f, 20f).toInt().toFloat()
+    if (!quantizedRadius.isFinite() || quantizedRadius <= 0.5f) return
+
+    val cachedEffect = remember(quantizedRadius) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            createSafeBlurRenderEffect(quantizedRadius)
+        } else null
+    } ?: return
 
     val surfaceOrigin = remember { floatArrayOf(0f, 0f) }
 
@@ -157,9 +179,7 @@ fun DynamicBlurBackdrop(
                 surfaceOrigin[1] = pos.y
             }
             .graphicsLayer {
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                    renderEffect = createSafeBlurRenderEffect(blurRadiusPx)
-                }
+                renderEffect = cachedEffect
                 clip = true
             }
             .drawWithContent {
@@ -351,8 +371,8 @@ fun GlassCardSurface(
                     Modifier.shadow(
                         elevation = baseShadowElevation,
                         shape = shape,
-                        ambientColor = Color(0xFF1C1B19).copy(alpha = shadowAlpha),
-                        spotColor = Color(0xFF1C1B19).copy(alpha = shadowAlpha)
+                        ambientColor = Color(0xFF111827).copy(alpha = if (tokens.isDark) shadowAlpha else 0.06f),
+                        spotColor = Color(0xFF111827).copy(alpha = if (tokens.isDark) shadowAlpha else 0.06f)
                     )
                 } else Modifier
             )
@@ -397,8 +417,8 @@ fun GlassShimmerBox(
 ) {
     val tokens = LocalGlassTokens.current
     val reduceMotion = LocalReduceMotion.current
-    val base = if (tokens.isDark) Color(0xFF262420) else Color(0xFFEAE5DC)
-    val highlight = if (tokens.isDark) Color(0xFF33302B) else Color(0xFFF6F4EF)
+    val base = if (tokens.isDark) Color(0xFF262420) else Color(0xFFEBEEF2)
+    val highlight = if (tokens.isDark) Color(0xFF33302B) else Color(0xFFF4F5F7)
     val shape = RoundedCornerShape(cornerRadius)
 
     if (reduceMotion) {

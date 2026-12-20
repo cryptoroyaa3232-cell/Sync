@@ -21,8 +21,11 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.BatteryChargingFull
+import androidx.compose.material.icons.rounded.BatteryStd
 import androidx.compose.material.icons.rounded.Block
+import androidx.compose.material.icons.rounded.CenterFocusStrong
+import androidx.compose.material.icons.rounded.DataUsage
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Devices
 import androidx.compose.material.icons.rounded.Edit
@@ -31,9 +34,12 @@ import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.LockOpen
 import androidx.compose.material.icons.rounded.PhoneAndroid
+import androidx.compose.material.icons.rounded.QrCode2
+import androidx.compose.material.icons.rounded.QrCodeScanner
 import androidx.compose.material.icons.rounded.Security
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
@@ -41,10 +47,13 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -54,14 +63,21 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.example.data.model.AppLanguage
 import com.example.data.model.CommandStatus
 import com.example.data.model.CommandType
+import com.example.data.model.CrossDeviceEngine
 import com.example.data.model.DeviceGroup
 import com.example.data.model.DeviceRecord
 import com.example.data.model.DeviceRole
-import com.example.data.model.DeviceStatus
+import com.example.data.model.HouseholdRecord
+import com.example.data.model.PairingTokenRecord
+import com.example.data.model.PresenceState
 import com.example.data.model.RemoteCommand
+import com.example.data.model.SharedQuota
+import com.example.data.model.SyncedDeviceApp
 import com.example.data.model.TamperEvent
+import com.example.data.remote.FocusSyncRepository
 import com.example.ui.components.FocusCard
 import com.example.ui.components.FocusEmptyState
 import com.example.ui.components.FocusGroupCard
@@ -73,8 +89,10 @@ import com.example.ui.components.FocusStatusBadge
 import com.example.ui.i18n.formatDuration
 import com.example.ui.theme.FocusRadius
 import com.example.ui.theme.FocusSpacing
+import com.example.ui.theme.LocalAppLanguage
 import com.example.ui.theme.LocalAppStrings
 import com.example.ui.theme.LocalGlassTokens
+import kotlinx.coroutines.delay
 
 @Composable
 fun DevicesScreen(
@@ -83,42 +101,73 @@ fun DevicesScreen(
     commands: List<RemoteCommand>,
     tamperEvents: List<TamperEvent>,
     currentDeviceId: String,
-    onPairDevice: (name: String, model: String, groupId: String, role: DeviceRole) -> Unit,
+    household: HouseholdRecord? = null,
+    currentDeviceRole: String = DeviceRole.MANAGER.name,
+    sharedQuotas: List<SharedQuota> = emptyList(),
+    activePairingToken: PairingTokenRecord? = null,
+    isPairingBusy: Boolean = false,
+    pairingError: String? = null,
+    selectedDeviceApps: List<SyncedDeviceApp> = emptyList(),
+    onGenerateInvite: (DeviceRole) -> Unit = {},
+    onClearInvite: () -> Unit = {},
+    onJoinHousehold: (rawInput: String, deviceName: String, onSuccess: () -> Unit) -> Unit = { _, _, _ -> },
+    onClearPairingError: () -> Unit = {},
+    onInspectDeviceApps: (String) -> Unit = {},
     onRenameDevice: (deviceId: String, newName: String) -> Unit,
     onCreateGroup: (name: String) -> Unit,
     onSendCommand: (deviceId: String, type: CommandType, payload: String) -> Unit,
-    onAckCommand: (commandId: String, status: CommandStatus) -> Unit,
     onRemoveDevice: (deviceId: String) -> Unit,
     onBack: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val tokens = LocalGlassTokens.current
     val strings = LocalAppStrings.current
+    val isFa = LocalAppLanguage.current == AppLanguage.FA
+    val isManager = CrossDeviceEngine.isManagerRole(currentDeviceRole)
 
     var selectedGroupId by remember { mutableStateOf("") }
-    var showPairDialog by remember { mutableStateOf(false) }
+    var showInviteDialog by remember { mutableStateOf(false) }
+    var showJoinDialog by remember { mutableStateOf(false) }
     var showGroupDialog by remember { mutableStateOf(false) }
     var renameTarget by remember { mutableStateOf<DeviceRecord?>(null) }
-    var blockTarget by remember { mutableStateOf<DeviceRecord?>(null) }
+    var appPickerTarget by remember { mutableStateOf<DeviceRecord?>(null) }
+    var nowMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
+
+    // Refresh live online/offline presence clock every 30 seconds
+    LaunchedEffect(Unit) {
+        while (true) {
+            delay(30_000L)
+            nowMs = System.currentTimeMillis()
+        }
+    }
 
     val filteredDevices = remember(devices, selectedGroupId) {
         if (selectedGroupId.isBlank()) devices else devices.filter { it.groupId == selectedGroupId }
     }
+    val deviceNameById = remember(devices) {
+        devices.associate { it.id to it.deviceName }
+    }
+    val todayKey = remember { FocusSyncRepository.todayDateKey() }
+    val multiDeviceQuotas = remember(sharedQuotas, todayKey) {
+        sharedQuotas
+            .filter { (it.dateKey == todayKey || it.dateKey.isBlank()) && it.consumedMinutes > 0L }
+            .sortedByDescending { it.consumedMinutes }
+            .take(4)
+    }
 
-    Column(
-        modifier = modifier
-            .fillMaxSize()
-    ) {
+    Column(modifier = modifier.fillMaxSize()) {
         if (onBack != null) {
             FocusSecondaryTopBar(
                 title = strings.devicesTitle,
                 onBack = onBack,
                 actions = {
-                    IconButton(onClick = { showGroupDialog = true }, modifier = Modifier.testTag("add_group_button")) {
-                        Icon(Icons.Rounded.Groups, contentDescription = strings.addGroup, tint = tokens.textPrimary)
-                    }
-                    IconButton(onClick = { showPairDialog = true }, modifier = Modifier.testTag("pair_device_button")) {
-                        Icon(Icons.Rounded.Add, contentDescription = strings.pairDevice, tint = tokens.primary)
+                    if (isManager) {
+                        IconButton(onClick = { showGroupDialog = true }, modifier = Modifier.testTag("add_group_button")) {
+                            Icon(Icons.Rounded.Groups, contentDescription = strings.addGroup, tint = tokens.textPrimary)
+                        }
+                        IconButton(onClick = { showInviteDialog = true }, modifier = Modifier.testTag("invite_device_button")) {
+                            Icon(Icons.Rounded.QrCode2, contentDescription = if (isFa) "دعوت دستگاه" else "Invite", tint = tokens.primary)
+                        }
                     }
                 }
             )
@@ -134,38 +183,67 @@ fun DevicesScreen(
             ),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
-            if (onBack == null) {
-                item {
+            // Household summary & real pairing actions
+            item {
+                FocusCard(
+                    modifier = Modifier.fillMaxWidth(),
+                    cornerRadius = FocusRadius.hero
+                ) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Text(
-                            text = strings.devicesTitle,
-                            style = MaterialTheme.typography.headlineLarge,
-                            fontWeight = FontWeight.Bold,
-                            color = tokens.textPrimary
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = household?.name?.ifBlank { null }
+                                    ?: if (isFa) "فضای دستگاه‌های من" else "My Device Group",
+                                style = MaterialTheme.typography.titleLarge,
+                                fontWeight = FontWeight.Bold,
+                                color = tokens.textPrimary
+                            )
+                            Spacer(modifier = Modifier.height(4.dp))
+                            val activeCount = devices.count { !it.revoked && it.status != "REVOKED" }
+                            val onlineCount = devices.count { CrossDeviceEngine.computePresence(it, nowMs) == PresenceState.ONLINE }
+                            Text(
+                                text = if (isFa) "$activeCount دستگاه متصل • $onlineCount آنلاین زنده"
+                                else "$activeCount linked • $onlineCount online now",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = tokens.textSecondary
+                            )
+                        }
+                        FocusStatusBadge(
+                            text = if (isManager) (if (isFa) "مدیر" else "Manager") else (if (isFa) "عضو" else "Member"),
+                            color = if (isManager) tokens.primary else tokens.accent
                         )
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            OutlinedButton(
-                                onClick = { showGroupDialog = true },
-                                shape = RoundedCornerShape(FocusRadius.pill),
-                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
-                            ) {
-                                Icon(Icons.Rounded.Groups, contentDescription = null, modifier = Modifier.size(16.dp))
-                                Spacer(modifier = Modifier.width(6.dp))
-                                Text(strings.addGroup, style = MaterialTheme.typography.labelLarge)
-                            }
+                    }
+
+                    Spacer(modifier = Modifier.height(14.dp))
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        if (isManager) {
                             Button(
-                                onClick = { showPairDialog = true },
+                                onClick = { showInviteDialog = true },
                                 shape = RoundedCornerShape(FocusRadius.pill),
-                                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp)
+                                colors = ButtonDefaults.buttonColors(containerColor = tokens.primary),
+                                modifier = Modifier.weight(1f).testTag("invite_qr_cta")
                             ) {
-                                Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Icon(Icons.Rounded.QrCode2, contentDescription = null, modifier = Modifier.size(18.dp))
                                 Spacer(modifier = Modifier.width(6.dp))
-                                Text(strings.pairDevice, style = MaterialTheme.typography.labelLarge)
+                                Text(if (isFa) "دعوت با QR" else "Invite QR", fontWeight = FontWeight.SemiBold)
                             }
+                        }
+                        OutlinedButton(
+                            onClick = { showJoinDialog = true },
+                            shape = RoundedCornerShape(FocusRadius.pill),
+                            modifier = Modifier.weight(1f).testTag("join_group_cta")
+                        ) {
+                            Icon(Icons.Rounded.QrCodeScanner, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(if (isFa) "پیوستن با کد" else "Join Code", fontWeight = FontWeight.SemiBold)
                         }
                     }
                 }
@@ -208,19 +286,39 @@ fun DevicesScreen(
                 }
             }
 
+            // Real devices list with live Heartbeat presence & battery telemetry
             if (filteredDevices.isEmpty()) {
                 item {
                     FocusEmptyState(
                         icon = Icons.Rounded.Devices,
-                        title = strings.devicesTitle,
-                        actionLabel = strings.pairDevice,
-                        onAction = { showPairDialog = true }
+                        title = if (isFa) "هنوز دستگاهی متصل نشده" else "No linked devices yet",
+                        actionLabel = if (isFa) "دعوت دستگاه با QR" else "Invite via QR",
+                        onAction = { showInviteDialog = true }
                     )
                 }
             } else {
                 items(filteredDevices, key = { it.id }) { dev ->
-                    val isOnline = dev.status == DeviceStatus.ONLINE.name
+                    val presence = CrossDeviceEngine.computePresence(dev, nowMs)
+                    val lastSeenMs = dev.lastSeenAt?.toDate()?.time ?: dev.lastSyncEpochMs
+                    val lastSeenText = CrossDeviceEngine.formatRelativeLastSeen(lastSeenMs, nowMs, isFa)
+                    val presenceColor = when (presence) {
+                        PresenceState.ONLINE -> tokens.online
+                        PresenceState.RECENT -> tokens.warning
+                        PresenceState.REVOKED -> tokens.danger
+                        PresenceState.OFFLINE -> tokens.textSecondary
+                    }
+                    val presenceLabel = when {
+                        dev.locked -> strings.locked
+                        presence == PresenceState.ONLINE -> if (isFa) "آنلاین زنده" else "Live"
+                        presence == PresenceState.RECENT -> if (isFa) "اخیراً فعال" else "Recent"
+                        presence == PresenceState.REVOKED -> if (isFa) "لغوشده" else "Revoked"
+                        else -> strings.offline
+                    }
+                    val canControl = CrossDeviceEngine.canControlTarget(currentDeviceRole, currentDeviceId, dev)
+                    val isThisDevice = dev.id == currentDeviceId
+                    val isDevManager = CrossDeviceEngine.isManagerRole(dev.role)
                     val groupName = groups.firstOrNull { it.id == dev.groupId }?.name
+
                     FocusCard(
                         modifier = Modifier.fillMaxWidth(),
                         cornerRadius = FocusRadius.xl,
@@ -238,7 +336,7 @@ fun DevicesScreen(
                             ) {
                                 FocusIconBadge(
                                     icon = Icons.Rounded.PhoneAndroid,
-                                    tint = if (dev.locked) tokens.danger else tokens.primary,
+                                    tint = if (dev.locked) tokens.danger else if (presence == PresenceState.ONLINE) tokens.primary else tokens.textSecondary,
                                     size = 44.dp,
                                     iconSize = 22.dp,
                                     cornerRadius = 14.dp
@@ -254,12 +352,15 @@ fun DevicesScreen(
                                             fontWeight = FontWeight.SemiBold,
                                             color = tokens.textPrimary
                                         )
-                                        if (dev.id == currentDeviceId) {
-                                            FocusStatusBadge(text = "★", color = tokens.accent)
+                                        if (isThisDevice) {
+                                            FocusStatusBadge(
+                                                text = if (isFa) "این گوشی" else "This",
+                                                color = tokens.accent
+                                            )
                                         }
                                     }
                                     Text(
-                                        text = "${dev.model} • ${strings.policyVersionLabel}${dev.policyVersion}" +
+                                        text = "${dev.model} • $lastSeenText" +
                                             (if (!groupName.isNullOrBlank()) " • $groupName" else ""),
                                         style = MaterialTheme.typography.bodySmall,
                                         color = tokens.textSecondary
@@ -267,76 +368,104 @@ fun DevicesScreen(
                                 }
                             }
                             FocusStatusBadge(
-                                text = if (dev.locked) strings.locked else if (isOnline) strings.online else strings.offline,
-                                color = if (dev.locked) tokens.danger else if (isOnline) tokens.online else tokens.textSecondary,
-                                dotColor = if (dev.locked) tokens.danger else if (isOnline) tokens.online else tokens.textSecondary
+                                text = presenceLabel,
+                                color = if (dev.locked) tokens.danger else presenceColor,
+                                dotColor = if (dev.locked) tokens.danger else presenceColor
                             )
                         }
 
                         Spacer(modifier = Modifier.height(12.dp))
 
+                        // Telemetry row: today usage + battery + role + policy version
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Text(
-                                text = "${strings.usedToday}: ${formatDuration(dev.todayUsageMinutes, strings)}",
-                                style = MaterialTheme.typography.labelLarge,
-                                color = tokens.textPrimary
-                            )
-                            if (dev.pairingCode.isNotBlank()) {
-                                val clipboard = androidx.compose.ui.platform.LocalClipboardManager.current
-                                val ctx = androidx.compose.ui.platform.LocalContext.current
-                                val isFaCode = com.example.ui.theme.LocalAppLanguage.current == com.example.data.model.AppLanguage.FA
-                                FocusStatusBadge(
-                                    text = "${strings.pairingCodeLabel}: ${dev.pairingCode}",
-                                    color = tokens.accent,
-                                    onClick = {
-                                        clipboard.setText(androidx.compose.ui.text.AnnotatedString(dev.pairingCode))
-                                        android.widget.Toast.makeText(
-                                            ctx,
-                                            if (isFaCode) "کد کپی شد" else "Code copied",
-                                            android.widget.Toast.LENGTH_SHORT
-                                        ).show()
-                                    }
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = formatDuration(dev.todayUsageMinutes, strings),
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = tokens.textPrimary
                                 )
+                                if (dev.batteryPct in 0..100) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(3.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = if (dev.isCharging) Icons.Rounded.BatteryChargingFull else Icons.Rounded.BatteryStd,
+                                            contentDescription = "Battery",
+                                            tint = if (dev.batteryPct <= 20 && !dev.isCharging) tokens.danger else tokens.textSecondary,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                        Text(
+                                            text = "${dev.batteryPct}%",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = tokens.textSecondary
+                                        )
+                                    }
+                                }
                             }
+                            FocusStatusBadge(
+                                text = "${if (isDevManager) (if (isFa) "مدیر" else "Mgr") else (if (isFa) "عضو" else "Mem")} • v${dev.policyVersion}",
+                                color = if (isDevManager) tokens.primary else tokens.textSecondary
+                            )
                         }
 
-                        Spacer(modifier = Modifier.height(10.dp))
-
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .horizontalScroll(rememberScrollState()),
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            FocusStatusBadge(
-                                text = if (dev.locked) strings.unlockDevice else strings.lockDevice,
-                                color = if (dev.locked) tokens.online else tokens.danger,
-                                icon = if (dev.locked) Icons.Rounded.LockOpen else Icons.Rounded.Lock,
-                                onClick = {
-                                    onSendCommand(
-                                        dev.id,
-                                        if (dev.locked) CommandType.UNLOCK_DEVICE else CommandType.LOCK_DEVICE,
-                                        dev.deviceName
+                        if (canControl && !dev.revoked) {
+                            Spacer(modifier = Modifier.height(12.dp))
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                val canToggleUnlock = !dev.locked ||
+                                    CrossDeviceEngine.canOverrideManagerLock(currentDeviceRole, dev.lockSourceRole)
+                                if (canToggleUnlock) {
+                                    FocusStatusBadge(
+                                        text = if (dev.locked) strings.unlockDevice else strings.lockDevice,
+                                        color = if (dev.locked) tokens.online else tokens.danger,
+                                        icon = if (dev.locked) Icons.Rounded.LockOpen else Icons.Rounded.Lock,
+                                        onClick = {
+                                            onSendCommand(
+                                                dev.id,
+                                                if (dev.locked) CommandType.UNLOCK_DEVICE else CommandType.LOCK_DEVICE,
+                                                dev.deviceName
+                                            )
+                                        }
                                     )
                                 }
-                            )
-                            FocusStatusBadge(
-                                text = strings.blockAppRemotely,
-                                color = tokens.warning,
-                                icon = Icons.Rounded.Block,
-                                onClick = { blockTarget = dev }
-                            )
-                            IconButton(onClick = { renameTarget = dev }) {
-                                Icon(Icons.Rounded.Edit, contentDescription = strings.renameDevice, tint = tokens.textSecondary)
-                            }
-                            if (dev.id != currentDeviceId) {
-                                IconButton(onClick = { onRemoveDevice(dev.id) }) {
-                                    Icon(Icons.Rounded.Delete, contentDescription = strings.removeDevice, tint = tokens.danger)
+                                FocusStatusBadge(
+                                    text = if (isFa) "بلاک برنامه" else "Block App",
+                                    color = tokens.warning,
+                                    icon = Icons.Rounded.Block,
+                                    onClick = {
+                                        onInspectDeviceApps(dev.id)
+                                        appPickerTarget = dev
+                                    }
+                                )
+                                FocusStatusBadge(
+                                    text = if (isFa) "تمرکز ۲۵د" else "Focus 25m",
+                                    color = tokens.primary,
+                                    icon = Icons.Rounded.CenterFocusStrong,
+                                    onClick = {
+                                        onSendCommand(dev.id, CommandType.START_FOCUS, "25")
+                                    }
+                                )
+                                IconButton(onClick = { renameTarget = dev }) {
+                                    Icon(Icons.Rounded.Edit, contentDescription = strings.renameDevice, tint = tokens.textSecondary)
+                                }
+                                if (isManager && !isThisDevice) {
+                                    IconButton(onClick = { onRemoveDevice(dev.id) }) {
+                                        Icon(Icons.Rounded.Delete, contentDescription = strings.removeDevice, tint = tokens.danger)
+                                    }
                                 }
                             }
                         }
@@ -344,7 +473,57 @@ fun DevicesScreen(
                 }
             }
 
-            // Command log grouped card
+            // Shared quota cross-device breakdown
+            if (multiDeviceQuotas.isNotEmpty()) {
+                item {
+                    FocusSectionHeader(
+                        title = if (isFa) "سهمیه مصرف مشترک امروز" else "Shared Quota Breakdown",
+                        icon = Icons.Rounded.DataUsage
+                    )
+                }
+                item {
+                    FocusGroupCard {
+                        multiDeviceQuotas.forEachIndexed { idx, q ->
+                            val breakdown = q.deviceUsageMap.entries
+                                .filter { it.value > 0L }
+                                .joinToString(" • ") { (dId, mins) ->
+                                    val label = deviceNameById[dId] ?: dId.take(6)
+                                    "$label: ${formatDuration(mins, strings)}"
+                                }
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 16.dp, vertical = 14.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = q.packageId.substringAfterLast('.').replaceFirstChar { it.uppercase() },
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = tokens.textPrimary
+                                    )
+                                    if (breakdown.isNotBlank()) {
+                                        Text(
+                                            text = breakdown,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = tokens.textSecondary
+                                        )
+                                    }
+                                }
+                                FocusStatusBadge(
+                                    text = formatDuration(q.consumedMinutes, strings),
+                                    color = tokens.primary
+                                )
+                            }
+                            if (idx < multiDeviceQuotas.lastIndex) FocusRowDivider()
+                        }
+                    }
+                }
+            }
+
+            // Real command log — ZERO fake manual tap-to-complete!
             item {
                 FocusSectionHeader(title = strings.commandLogTitle, icon = Icons.Rounded.History)
             }
@@ -356,7 +535,7 @@ fun DevicesScreen(
                 }
             } else {
                 item {
-                    val recent = commands.take(6)
+                    val recent = commands.take(8)
                     FocusGroupCard {
                         recent.forEachIndexed { idx, cmd ->
                             val statusColor = when (cmd.status) {
@@ -365,6 +544,15 @@ fun DevicesScreen(
                                 CommandStatus.DELIVERED.name -> tokens.accent
                                 else -> tokens.warning
                             }
+                            val statusText = when (cmd.status) {
+                                CommandStatus.PENDING.name -> if (isFa) "در انتظار" else "Pending"
+                                CommandStatus.DELIVERED.name -> if (isFa) "تحویل شد" else "Delivered"
+                                CommandStatus.EXECUTED.name -> if (isFa) "اجرا شد" else "Executed"
+                                CommandStatus.FAILED.name -> if (isFa) "ناموفق" else "Failed"
+                                CommandStatus.EXPIRED.name -> if (isFa) "منقضی" else "Expired"
+                                else -> cmd.status
+                            }
+                            val targetName = deviceNameById[cmd.targetDeviceId] ?: cmd.targetDeviceId.take(8)
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -374,25 +562,26 @@ fun DevicesScreen(
                             ) {
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text(
-                                        text = "${cmd.commandType} • ${cmd.payload}",
+                                        text = "${cmd.commandType} → $targetName",
                                         style = MaterialTheme.typography.titleSmall,
                                         color = tokens.textPrimary
                                     )
-                                    Text(
-                                        text = "sig: ${cmd.signatureHash.take(12)}…",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = tokens.textSecondary
-                                    )
-                                }
-                                FocusStatusBadge(
-                                    text = cmd.status,
-                                    color = statusColor,
-                                    onClick = {
-                                        if (cmd.status == CommandStatus.PENDING.name) {
-                                            onAckCommand(cmd.id, CommandStatus.EXECUTED)
+                                    val sub = buildString {
+                                        if (cmd.payload.isNotBlank()) append(cmd.payload)
+                                        if (cmd.failureReason.isNotBlank()) {
+                                            if (isNotEmpty()) append(" • ")
+                                            append(cmd.failureReason)
                                         }
                                     }
-                                )
+                                    if (sub.isNotBlank()) {
+                                        Text(
+                                            text = sub,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = if (cmd.status == CommandStatus.FAILED.name) tokens.danger else tokens.textSecondary
+                                        )
+                                    }
+                                }
+                                FocusStatusBadge(text = statusText, color = statusColor)
                             }
                             if (idx < recent.lastIndex) FocusRowDivider()
                         }
@@ -400,7 +589,7 @@ fun DevicesScreen(
                 }
             }
 
-            // Tamper audit log grouped card
+            // Tamper audit log
             item {
                 FocusSectionHeader(title = strings.tamperLogTitle, icon = Icons.Rounded.Security)
             }
@@ -415,6 +604,7 @@ fun DevicesScreen(
                     val recentEvents = tamperEvents.take(5)
                     FocusGroupCard {
                         recentEvents.forEachIndexed { idx, ev ->
+                            val devLabel = deviceNameById[ev.deviceId] ?: ev.deviceId.take(8)
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -435,8 +625,16 @@ fun DevicesScreen(
                                         )
                                 )
                                 Column {
-                                    Text(ev.eventType, style = MaterialTheme.typography.labelLarge, color = tokens.textPrimary)
-                                    Text(ev.detail, style = MaterialTheme.typography.bodySmall, color = tokens.textSecondary)
+                                    Text(
+                                        text = "${ev.eventType} • $devLabel",
+                                        style = MaterialTheme.typography.labelLarge,
+                                        color = tokens.textPrimary
+                                    )
+                                    Text(
+                                        text = ev.detail,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = tokens.textSecondary
+                                    )
                                 }
                             }
                             if (idx < recentEvents.lastIndex) FocusRowDivider()
@@ -449,55 +647,34 @@ fun DevicesScreen(
         }
     }
 
-    if (showPairDialog) {
-        var name by remember { mutableStateOf("") }
-        var model by remember { mutableStateOf("") }
-        var role by remember { mutableStateOf(DeviceRole.MEMBER) }
-        AlertDialog(
-            onDismissRequest = { showPairDialog = false },
-            shape = RoundedCornerShape(FocusRadius.hero),
-            containerColor = tokens.glassSurface,
-            title = { Text(strings.pairDevice) },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    OutlinedTextField(
-                        value = name,
-                        onValueChange = { name = it },
-                        label = { Text(strings.deviceNameLabel) },
-                        singleLine = true,
-                        shape = RoundedCornerShape(FocusRadius.md),
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                    OutlinedTextField(
-                        value = model,
-                        onValueChange = { model = it },
-                        label = { Text(strings.deviceModelLabel) },
-                        singleLine = true,
-                        shape = RoundedCornerShape(FocusRadius.md),
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        DeviceRole.entries.forEach { r ->
-                            FocusStatusBadge(
-                                text = r.name,
-                                color = if (role == r) tokens.primary else tokens.textSecondary,
-                                onClick = { role = r }
-                            )
-                        }
-                    }
+    if (showInviteDialog) {
+        InviteDeviceDialog(
+            token = activePairingToken,
+            isBusy = isPairingBusy,
+            errorText = pairingError,
+            isFa = isFa,
+            onGenerateInvite = onGenerateInvite,
+            onDismiss = {
+                onClearInvite()
+                showInviteDialog = false
+            }
+        )
+    }
+
+    if (showJoinDialog) {
+        JoinHouseholdDialog(
+            isBusy = isPairingBusy,
+            errorText = pairingError,
+            isFa = isFa,
+            onClearError = onClearPairingError,
+            onJoin = { raw, name ->
+                onJoinHousehold(raw, name) {
+                    showJoinDialog = false
                 }
             },
-            confirmButton = {
-                Button(
-                    onClick = {
-                        onPairDevice(name.ifBlank { "My Phone" }, model, selectedGroupId, role)
-                        showPairDialog = false
-                    },
-                    shape = RoundedCornerShape(FocusRadius.pill)
-                ) { Text(strings.confirm) }
-            },
-            dismissButton = {
-                TextButton(onClick = { showPairDialog = false }) { Text(strings.cancel) }
+            onDismiss = {
+                onClearPairingError()
+                showJoinDialog = false
             }
         )
     }
@@ -507,7 +684,7 @@ fun DevicesScreen(
         AlertDialog(
             onDismissRequest = { showGroupDialog = false },
             shape = RoundedCornerShape(FocusRadius.hero),
-            containerColor = tokens.glassSurface,
+            containerColor = MaterialTheme.colorScheme.surface,
             title = { Text(strings.addGroup) },
             text = {
                 OutlinedTextField(
@@ -515,7 +692,7 @@ fun DevicesScreen(
                     onValueChange = { groupName = it },
                     label = { Text(strings.addGroup) },
                     singleLine = true,
-                    shape = RoundedCornerShape(FocusRadius.md),
+                    shape = RoundedCornerShape(FocusRadius.pill),
                     modifier = Modifier.fillMaxWidth()
                 )
             },
@@ -539,14 +716,14 @@ fun DevicesScreen(
         AlertDialog(
             onDismissRequest = { renameTarget = null },
             shape = RoundedCornerShape(FocusRadius.hero),
-            containerColor = tokens.glassSurface,
+            containerColor = MaterialTheme.colorScheme.surface,
             title = { Text(strings.renameDevice) },
             text = {
                 OutlinedTextField(
                     value = newName,
                     onValueChange = { newName = it },
                     singleLine = true,
-                    shape = RoundedCornerShape(FocusRadius.md),
+                    shape = RoundedCornerShape(FocusRadius.pill),
                     modifier = Modifier.fillMaxWidth()
                 )
             },
@@ -565,35 +742,19 @@ fun DevicesScreen(
         )
     }
 
-    blockTarget?.let { target ->
-        var pkg by remember { mutableStateOf("com.google.android.youtube") }
-        AlertDialog(
-            onDismissRequest = { blockTarget = null },
-            shape = RoundedCornerShape(FocusRadius.hero),
-            containerColor = tokens.glassSurface,
-            title = { Text(strings.blockAppRemotely) },
-            text = {
-                OutlinedTextField(
-                    value = pkg,
-                    onValueChange = { pkg = it },
-                    label = { Text("Package ID") },
-                    singleLine = true,
-                    shape = RoundedCornerShape(FocusRadius.md),
-                    modifier = Modifier.fillMaxWidth()
+    appPickerTarget?.let { target ->
+        RemoteAppPickerSheet(
+            targetDevice = target,
+            apps = selectedDeviceApps,
+            isFa = isFa,
+            onToggleBlock = { app, block ->
+                onSendCommand(
+                    target.id,
+                    if (block) CommandType.BLOCK_APP else CommandType.UNBLOCK_APP,
+                    app.packageId
                 )
             },
-            confirmButton = {
-                Button(
-                    onClick = {
-                        onSendCommand(target.id, CommandType.BLOCK_APP, pkg)
-                        blockTarget = null
-                    },
-                    shape = RoundedCornerShape(FocusRadius.pill)
-                ) { Text(strings.confirm) }
-            },
-            dismissButton = {
-                TextButton(onClick = { blockTarget = null }) { Text(strings.cancel) }
-            }
+            onDismiss = { appPickerTarget = null }
         )
     }
 }

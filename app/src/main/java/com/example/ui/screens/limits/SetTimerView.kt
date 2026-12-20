@@ -230,48 +230,85 @@ fun SetTimerView(
                             modifier = Modifier.padding(horizontal = 20.dp)
                         )
 
-                        // Row 3: Daily limit duration (only when LIMITED)
+                        // Row 3: Daily limit duration — One UI 9 large tap target + quick pill presets
                         if (draftRule.listType == PolicyListType.LIMITED || draftRule.listType == PolicyListType.FOCUS_ALLOWED) {
-                            Row(
+                            Column(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .clickable { showDurationSheet = true }
                                     .padding(horizontal = 20.dp, vertical = 16.dp)
                                     .testTag("set_timer_duration_row"),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
+                                verticalArrangement = Arrangement.spacedBy(12.dp)
                             ) {
-                                Column {
-                                    Text(
-                                        text = if (isFa) "سقف مصرف روزانه" else "Daily limit",
-                                        style = MaterialTheme.typography.titleMedium,
-                                        color = WellbeingPalette.primaryText(),
-                                        fontWeight = FontWeight.Medium
-                                    )
-                                    Spacer(modifier = Modifier.height(2.dp))
-                                    Text(
-                                        text = formatDuration(draftRule.dailyLimitMinutes, strings),
-                                        style = MaterialTheme.typography.bodyMedium,
-                                        color = WellbeingPalette.accent(),
-                                        fontWeight = FontWeight.SemiBold
-                                    )
-                                }
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    IconButton(
-                                        onClick = {
-                                            val next = (draftRule.dailyLimitMinutes - 15L).coerceAtLeast(0L)
-                                            onDraftChange(draftRule.copy(dailyLimitMinutes = next, weeklyLimitMinutes = (next * 7L).coerceAtMost(10080L)))
-                                        }
-                                    ) {
-                                        Icon(Icons.Rounded.Remove, contentDescription = "-15m", tint = WellbeingPalette.primaryText())
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Column {
+                                        Text(
+                                            text = if (isFa) "سقف مصرف روزانه" else "Daily limit",
+                                            style = MaterialTheme.typography.titleMedium,
+                                            color = WellbeingPalette.primaryText(),
+                                            fontWeight = FontWeight.Medium
+                                        )
+                                        Text(
+                                            text = if (isFa) "برای چرخ‌دنده دقیق ضربه بزنید" else "Tap for precision wheel",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = WellbeingPalette.secondaryText()
+                                        )
                                     }
-                                    IconButton(
-                                        onClick = {
-                                            val next = (draftRule.dailyLimitMinutes + 15L).coerceAtMost(720L)
-                                            onDraftChange(draftRule.copy(dailyLimitMinutes = next, weeklyLimitMinutes = (next * 7L).coerceAtMost(10080L)))
-                                        }
+                                    Surface(
+                                        shape = RoundedCornerShape(999.dp),
+                                        color = WellbeingPalette.accent().copy(alpha = 0.12f)
                                     ) {
-                                        Icon(Icons.Rounded.Add, contentDescription = "+15m", tint = WellbeingPalette.primaryText())
+                                        Text(
+                                            text = formatDuration(draftRule.dailyLimitMinutes, strings),
+                                            style = MaterialTheme.typography.titleSmall.copy(fontFeatureSettings = "tnum"),
+                                            color = WellbeingPalette.accent(),
+                                            fontWeight = FontWeight.Bold,
+                                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp)
+                                        )
+                                    }
+                                }
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .horizontalScroll(rememberScrollState()),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    listOf(0L, 15L, 30L, 60L, 120L).forEach { preset ->
+                                        val active = draftRule.dailyLimitMinutes == preset
+                                        val label = when {
+                                            preset == 0L -> if (isFa) "فوری" else "0m"
+                                            preset < 60L -> if (isFa) "${preset}د" else "${preset}m"
+                                            else -> if (isFa) "${preset / 60}س" else "${preset / 60}h"
+                                        }
+                                        Surface(
+                                            onClick = {
+                                                onDraftChange(
+                                                    draftRule.copy(
+                                                        dailyLimitMinutes = preset,
+                                                        weeklyLimitMinutes = (preset * 7L).coerceAtMost(10080L)
+                                                    )
+                                                )
+                                            },
+                                            shape = RoundedCornerShape(999.dp),
+                                            color = if (active) WellbeingPalette.accent() else WellbeingPalette.subtleSurface(),
+                                            modifier = Modifier.height(48.dp)
+                                        ) {
+                                            Box(
+                                                contentAlignment = Alignment.Center,
+                                                modifier = Modifier.padding(horizontal = 16.dp)
+                                            ) {
+                                                Text(
+                                                    text = label,
+                                                    style = MaterialTheme.typography.labelLarge,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    color = if (active) WellbeingPalette.onAccent() else WellbeingPalette.primaryText()
+                                                )
+                                            }
+                                        }
                                     }
                                 }
                             }
@@ -534,7 +571,7 @@ fun SetTimerView(
                                     onCheckedChange = { onDraftChange(draftRule.copy(holidayExempt = it)) }
                                 )
 
-                                if (onRequestOverride != null && draftRule.packageIds.isNotEmpty()) {
+                                if (onRequestOverride != null && draftRule.packageIds.isNotEmpty() && !draftRule.strictLocked) {
                                     OutlinedButton(
                                         onClick = {
                                             onRequestOverride(
@@ -543,8 +580,8 @@ fun SetTimerView(
                                                 if (isFa) "نیاز فوری" else "Urgent need"
                                             )
                                         },
-                                        shape = RoundedCornerShape(com.example.ui.theme.FocusRadius.md),
-                                        modifier = Modifier.fillMaxWidth()
+                                        shape = RoundedCornerShape(com.example.ui.theme.FocusRadius.pill),
+                                        modifier = Modifier.fillMaxWidth().height(48.dp)
                                     ) {
                                         Icon(Icons.Rounded.Lock, contentDescription = null, modifier = Modifier.size(16.dp))
                                         Spacer(modifier = Modifier.width(6.dp))
@@ -568,7 +605,7 @@ fun SetTimerView(
             contentAlignment = Alignment.Center
         ) {
             Surface(
-                shape = RoundedCornerShape(com.example.ui.theme.FocusRadius.hero),
+                shape = RoundedCornerShape(com.example.ui.theme.FocusRadius.pill),
                 color = WellbeingPalette.cardSurface(),
                 tonalElevation = 0.dp,
                 modifier = Modifier
@@ -576,9 +613,9 @@ fun SetTimerView(
                     .height(54.dp)
                     .shadow(
                         elevation = 10.dp,
-                        shape = RoundedCornerShape(com.example.ui.theme.FocusRadius.hero),
-                        ambientColor = Color(0xFF1C1B19).copy(alpha = 0.12f),
-                        spotColor = Color(0xFF1C1B19).copy(alpha = 0.16f)
+                        shape = RoundedCornerShape(com.example.ui.theme.FocusRadius.pill),
+                        ambientColor = Color(0xFF111827).copy(alpha = 0.10f),
+                        spotColor = Color(0xFF111827).copy(alpha = 0.14f)
                     )
             ) {
                 Row(
@@ -665,7 +702,7 @@ fun SetTimerView(
     }
 
     if (showDurationSheet) {
-        DurationPickerSheet(
+        com.example.ui.components.OneUiDurationPickerSheet(
             currentMinutes = draftRule.dailyLimitMinutes,
             onDismiss = { showDurationSheet = false },
             onSave = { mins ->
@@ -751,7 +788,7 @@ private fun AlertsPickerSheet(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(14.dp))
+                        .clip(RoundedCornerShape(999.dp))
                         .clickable {
                             current = if (checked) current - mins else current + mins
                         }
@@ -787,136 +824,6 @@ private fun AlertsPickerSheet(
                 modifier = Modifier.fillMaxWidth().height(48.dp)
             ) {
                 Text(if (isFa) "تأیید" else "Done", fontWeight = FontWeight.SemiBold)
-            }
-        }
-    }
-}
-
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-private fun DurationPickerSheet(
-    currentMinutes: Long,
-    onDismiss: () -> Unit,
-    onSave: (Long) -> Unit
-) {
-    val lang = LocalAppLanguage.current
-    val strings = LocalAppStrings.current
-    val isFa = lang == AppLanguage.FA
-    var hours by remember { mutableIntStateOf((currentMinutes / 60L).toInt().coerceIn(0, 12)) }
-    var minutes by remember { mutableIntStateOf((currentMinutes % 60L).toInt().coerceIn(0, 55)) }
-    val totalMin = (hours * 60 + minutes).toLong().coerceAtLeast(0L)
-
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        containerColor = WellbeingPalette.cardSurface()
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 24.dp)
-                .padding(bottom = 28.dp),
-            verticalArrangement = Arrangement.spacedBy(16.dp),
-            horizontalAlignment = Alignment.CenterHorizontally
-        ) {
-            Text(
-                text = if (isFa) "تعیین سقف مصرف روزانه" else "Daily timer duration",
-                style = MaterialTheme.typography.titleLarge,
-                fontWeight = FontWeight.Bold,
-                color = WellbeingPalette.primaryText()
-            )
-            Text(
-                text = formatDuration(totalMin, strings),
-                fontSize = 32.sp,
-                fontWeight = FontWeight.Bold,
-                color = WellbeingPalette.accent()
-            )
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
-                UnitStepper(
-                    label = if (isFa) "ساعت" else "Hours",
-                    value = hours,
-                    onDec = { if (hours > 0) hours-- },
-                    onInc = { if (hours < 12) hours++ },
-                    modifier = Modifier.weight(1f)
-                )
-                UnitStepper(
-                    label = if (isFa) "دقیقه" else "Minutes",
-                    value = minutes,
-                    onDec = { minutes = (minutes - 5 + 60) % 60 },
-                    onInc = { minutes = (minutes + 5) % 60 },
-                    modifier = Modifier.weight(1f)
-                )
-            }
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                listOf(0L, 15L, 30L, 60L, 120L).forEach { p ->
-                    Surface(
-                        onClick = {
-                            hours = (p / 60L).toInt()
-                            minutes = (p % 60L).toInt()
-                        },
-                        shape = RoundedCornerShape(com.example.ui.theme.FocusRadius.md),
-                        color = if (totalMin == p) WellbeingPalette.accent() else WellbeingPalette.subtleSurface(),
-                        modifier = Modifier.weight(1f).height(42.dp)
-                    ) {
-                        Box(contentAlignment = Alignment.Center) {
-                            Text(
-                                text = formatDuration(p, strings),
-                                style = MaterialTheme.typography.labelMedium,
-                                fontWeight = FontWeight.SemiBold,
-                                color = if (totalMin == p) WellbeingPalette.onAccent() else WellbeingPalette.primaryText()
-                            )
-                        }
-                    }
-                }
-            }
-            Button(
-                onClick = { onSave(totalMin) },
-                shape = RoundedCornerShape(com.example.ui.theme.FocusRadius.md),
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = WellbeingPalette.accent(),
-                    contentColor = WellbeingPalette.onAccent()
-                ),
-                modifier = Modifier.fillMaxWidth().height(48.dp)
-            ) {
-                Text(if (isFa) "اعمال" else "Set limit", fontWeight = FontWeight.SemiBold)
-            }
-        }
-    }
-}
-
-@Composable
-private fun UnitStepper(
-    label: String,
-    value: Int,
-    onDec: () -> Unit,
-    onInc: () -> Unit,
-    modifier: Modifier = Modifier
-) {
-    Column(
-        modifier = modifier
-            .clip(RoundedCornerShape(com.example.ui.theme.FocusRadius.lg))
-            .background(WellbeingPalette.subtleSurface())
-            .padding(vertical = 12.dp),
-        horizontalAlignment = Alignment.CenterHorizontally
-    ) {
-        Text(text = label, style = MaterialTheme.typography.labelMedium, color = WellbeingPalette.secondaryText())
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            IconButton(onClick = onDec) {
-                Icon(Icons.Rounded.Remove, contentDescription = "-", tint = WellbeingPalette.primaryText())
-            }
-            Text(
-                text = "%02d".format(value),
-                style = MaterialTheme.typography.headlineSmall,
-                fontWeight = FontWeight.Bold,
-                color = WellbeingPalette.primaryText()
-            )
-            IconButton(onClick = onInc) {
-                Icon(Icons.Rounded.Add, contentDescription = "+", tint = WellbeingPalette.primaryText())
             }
         }
     }

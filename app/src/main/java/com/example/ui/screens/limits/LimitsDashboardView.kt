@@ -62,11 +62,14 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.data.model.AppLanguage
+import com.example.data.model.ExtensionQuotaState
+import com.example.data.model.ExtensionTier
 import com.example.data.model.InstalledAppInfo
 import com.example.data.model.LimitTimerRule
 import com.example.data.model.LocalAppUsageSummary
 import com.example.data.model.PolicyListType
 import com.example.data.model.SharedQuota
+import com.example.ui.components.ExtensionQuotaCard
 import com.example.ui.components.FocusAppIcon
 import com.example.ui.i18n.formatDuration
 import com.example.ui.theme.FocusSpacing
@@ -92,6 +95,8 @@ fun LimitsDashboardView(
     onEditTimer: (LimitTimerRule) -> Unit,
     onOpenActiveLimits: () -> Unit,
     onOpenAppSelectionForNew: () -> Unit,
+    extensionQuotaState: ExtensionQuotaState = ExtensionQuotaState(),
+    onSaveExtensionQuotas: (Map<ExtensionTier, Int>) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val lang = LocalAppLanguage.current
@@ -478,7 +483,7 @@ fun LimitsDashboardView(
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .clip(RoundedCornerShape(14.dp))
+                                    .clip(RoundedCornerShape(24.dp))
                                     .clickable { onEditTimer(rule) }
                                     .padding(vertical = 4.dp),
                                 verticalAlignment = Alignment.CenterVertically
@@ -589,7 +594,7 @@ fun LimitsDashboardView(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clip(RoundedCornerShape(14.dp))
+                            .clip(RoundedCornerShape(999.dp))
                             .background(WellbeingPalette.subtleSurface())
                             .padding(horizontal = 12.dp, vertical = 10.dp),
                         verticalAlignment = Alignment.CenterVertically
@@ -612,6 +617,12 @@ fun LimitsDashboardView(
             }
         }
 
+        item {
+            ExtensionQuotaCard(
+                quotaState = extensionQuotaState,
+                onSaveQuotas = onSaveExtensionQuotas
+            )
+        }
         item { Spacer(modifier = Modifier.height(FocusSpacing.bottomBarClearance)) }
     }
 
@@ -653,7 +664,7 @@ private fun QuickActionTile(
     Row(
         modifier = modifier
             .height(48.dp)
-            .clip(RoundedCornerShape(14.dp))
+            .clip(RoundedCornerShape(999.dp))
             .background(WellbeingPalette.subtleSurface())
             .clickable(onClick = onClick)
             .padding(horizontal = 12.dp),

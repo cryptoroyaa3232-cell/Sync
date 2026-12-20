@@ -4,22 +4,22 @@ import androidx.compose.runtime.Immutable
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 
-// Focus Centralized Palette — Light (Warm Neutral: Cream · Warm Stone · Charcoal Ink)
-val LightBg = Color(0xFFF6F4EF)
-val LightBgAlt = Color(0xFFE9E4DC)
-val LightTileBg = Color(0xFFEFECE6)
-val LightGlassSurface = Color(0xFFFFFFFF)
-val LightGlassStrong = Color(0xFFFAF8F4)
-val LightGlassBorder = Color(0xFFE5E0D7)
-val LightPrimary = Color(0xFF24221F)
-val LightPrimaryActive = Color(0xFF1A1816)
-val LightPrimarySoft = Color(0xFFEAE6DF)
-val LightAccent = Color(0xFF6B655D)
-val LightTertiary = Color(0xFF8B847A)
-val LightTextPrimary = Color(0xFF1C1B19)
-val LightTextSecondary = Color(0xFF57534E)
-val LightTextMuted = Color(0xFF78716C)
-val LightSubtleDivider = Color(0xFFEAE5DC)
+// Focus Centralized Palette — Light (Crisp Pure White · Soft Cool Gray Cards · Charcoal Ink)
+val LightBg = Color(0xFFFFFFFF)
+val LightBgAlt = Color(0xFFEBEEF2)
+val LightTileBg = Color(0xFFF4F5F7)
+val LightGlassSurface = Color(0xFFF4F5F7)
+val LightGlassStrong = Color(0xFFFFFFFF)
+val LightGlassBorder = Color(0xFFE5E7EB)
+val LightPrimary = Color(0xFF111827)
+val LightPrimaryActive = Color(0xFF0B1220)
+val LightPrimarySoft = Color(0xFFEBEEF2)
+val LightAccent = Color(0xFF4B5563)
+val LightTertiary = Color(0xFF6B7280)
+val LightTextPrimary = Color(0xFF111827)
+val LightTextSecondary = Color(0xFF4B5563)
+val LightTextMuted = Color(0xFF6B7280)
+val LightSubtleDivider = Color(0xFFE5E7EB)
 
 // Focus Centralized Palette — Dark (Warm Graphite: Espresso Charcoal · Warm Taupe · Ivory)
 val DarkBg = Color(0xFF141311)
@@ -38,12 +38,12 @@ val DarkTextSecondary = Color(0xFFB5AFA6)
 val DarkTextMuted = Color(0xFF857F76)
 val DarkSubtleDivider = Color(0xFF2A2824)
 
-// Muted, warm-harmonized semantic status colors
-val StatusOnlineLight = Color(0xFF3F7D58)
+// Semantic status colors balanced for pure white light mode & dark mode
+val StatusOnlineLight = Color(0xFF2E7D52)
 val StatusOnlineDark = Color(0xFF68A87E)
 val StatusWarningLight = Color(0xFFB7791F)
 val StatusWarningDark = Color(0xFFD9A441)
-val StatusDangerLight = Color(0xFFB84A3E)
+val StatusDangerLight = Color(0xFFC0392B)
 val StatusDangerDark = Color(0xFFD97265)
 
 // Backwards-compatible aliases
@@ -52,10 +52,10 @@ val StatusWarning = StatusWarningDark
 val StatusDanger = StatusDangerDark
 
 /**
- * Multi-tier frosted warm-neutral surface depth levels.
- * - NONE: Solid warm card surface.
+ * Multi-tier frosted surface depth levels.
+ * - NONE: Solid card surface.
  * - SUBTLE: Soft frosted card with crisp hairline border.
- * - MEDIUM: Focal/hero card with gentle warm highlight.
+ * - MEDIUM: Focal/hero card with gentle top highlight.
  * - STRONG: Floating chrome, dialogs & overlays with live backdrop blur (API 31+).
  */
 enum class GlassTier {
@@ -85,7 +85,7 @@ data class GlassTokens(
     // Specular rim gradient stops
     val specularBorderTop: Color,
     val specularBorderBottom: Color,
-    // Ultra-subtle warm atmospheric tints
+    // Ultra-subtle atmospheric tints
     val ambientPrimary: Color,
     val ambientSecondary: Color,
     val ambientTertiary: Color,
@@ -126,18 +126,18 @@ val LightGlassTokens = GlassTokens(
     glassSurface = LightGlassSurface,
     glassStrong = LightGlassStrong,
     glassBorder = LightGlassBorder,
-    glassHighlight = Color(0xFFFFFFFF).copy(alpha = 0.94f),
-    glassSubtleFill = Color(0xFFFFFFFF).copy(alpha = 0.92f),
-    glassSubtleFillBottom = Color(0xFFFAF8F4).copy(alpha = 0.88f),
-    glassMediumFill = Color(0xFFFFFFFF).copy(alpha = 0.88f),
-    glassMediumFillBottom = Color(0xFFF6F4EF).copy(alpha = 0.82f),
-    glassStrongFill = Color(0xFFFFFFFF).copy(alpha = 0.80f),
-    glassStrongFillBottom = Color(0xFFF4F1EB).copy(alpha = 0.84f),
+    glassHighlight = Color(0xFFFFFFFF).copy(alpha = 0.96f),
+    glassSubtleFill = Color(0xFFF4F5F7).copy(alpha = 0.96f),
+    glassSubtleFillBottom = Color(0xFFF1F3F5).copy(alpha = 0.94f),
+    glassMediumFill = Color(0xFFF4F5F7).copy(alpha = 0.92f),
+    glassMediumFillBottom = Color(0xFFECEFF3).copy(alpha = 0.88f),
+    glassStrongFill = Color(0xFFFFFFFF).copy(alpha = 0.86f),
+    glassStrongFillBottom = Color(0xFFF4F5F7).copy(alpha = 0.90f),
     specularBorderTop = Color(0xFFFFFFFF).copy(alpha = 0.95f),
-    specularBorderBottom = LightGlassBorder.copy(alpha = 0.90f),
-    ambientPrimary = Color(0xFFE8E1D5).copy(alpha = 0.42f),
-    ambientSecondary = Color(0xFFDFD8CC).copy(alpha = 0.34f),
-    ambientTertiary = Color(0xFFEBE6DC).copy(alpha = 0.28f),
+    specularBorderBottom = LightGlassBorder.copy(alpha = 0.95f),
+    ambientPrimary = Color(0xFFE5E7EB).copy(alpha = 0.28f),
+    ambientSecondary = Color(0xFFF3F4F6).copy(alpha = 0.35f),
+    ambientTertiary = Color(0xFFEFF1F5).copy(alpha = 0.22f),
     primary = LightPrimary,
     primaryActive = LightPrimaryActive,
     primarySoft = LightPrimarySoft,
@@ -150,7 +150,7 @@ val LightGlassTokens = GlassTokens(
     online = StatusOnlineLight,
     warning = StatusWarningLight,
     danger = StatusDangerLight,
-    hoverBorder = LightPrimary.copy(alpha = 0.26f),
+    hoverBorder = LightPrimary.copy(alpha = 0.22f),
     trackColor = LightBgAlt
 )
 

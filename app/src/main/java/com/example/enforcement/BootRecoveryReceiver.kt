@@ -9,8 +9,10 @@ import com.example.data.local.LocalPreferencesStore
 import com.example.data.local.LocalTamperEntity
 import com.example.data.model.TamperEventType
 import com.example.data.model.TamperSeverity
+import com.example.data.model.FocusSessionStatus
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 
@@ -23,8 +25,9 @@ class BootRecoveryReceiver : BroadcastReceiver() {
                 withTimeoutOrNull(8_500L) {
                     val appContext = context.applicationContext
                     val db = FocusSyncDatabase.getInstance(appContext)
-                    val prefs = LocalPreferencesStore(appContext)
-                    val deviceId = prefs.getOrCreateDeviceId()
+                    val prefsStore = LocalPreferencesStore(appContext)
+                    val prefs = prefsStore.preferencesFlow.first()
+                    val deviceId = prefsStore.getOrCreateDeviceId()
                     val nowWall = System.currentTimeMillis()
                     val nowElapsed = SystemClock.elapsedRealtime()
                     when (action) {
@@ -38,7 +41,7 @@ class BootRecoveryReceiver : BroadcastReceiver() {
                                     createdAtEpochMs = nowWall
                                 )
                             )
-                            prefs.recordClockAnchor(nowWall, nowElapsed)
+                            prefsStore.recordClockAnchor(nowWall, nowElapsed)
                         }
                         Intent.ACTION_TIME_CHANGED, Intent.ACTION_TIMEZONE_CHANGED -> {
                             db.tamperDao().insert(
@@ -50,9 +53,23 @@ class BootRecoveryReceiver : BroadcastReceiver() {
                                     createdAtEpochMs = nowWall
                                 )
                             )
-                            prefs.recordClockAnchor(nowWall, nowElapsed)
+                            prefsStore.recordClockAnchor(nowWall, nowElapsed)
                         }
                     }
+
+                    // Restore bedtime DND schedules, active focus end alarm, and background monitor
+                    EnforcementScheduler.scheduleBedtimeAlarms(
+                        appContext,
+                        prefs.bedtimeEnabled,
+                        prefs.bedtimeStartMin,
+                        prefs.bedtimeEndMin
+                    )
+                    val activeFocus = db.focusSessionDao().observeAll().first()
+                        .firstOrNull { it.status == FocusSessionStatus.ACTIVE.name }
+                    if (activeFocus != null && activeFocus.endsAtEpochMs > nowWall) {
+                        EnforcementScheduler.scheduleFocusEnd(appContext, activeFocus.sessionId, activeFocus.endsAtEpochMs)
+                    }
+                    AppBlockingService.startIfPermitted(appContext)
                 }
             } catch (_: Throwable) {
                 // Swallow unexpected OEM/background errors to prevent boot/time broadcast crashes

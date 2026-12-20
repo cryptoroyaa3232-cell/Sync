@@ -78,14 +78,18 @@ import androidx.compose.ui.unit.dp
 import com.example.data.local.AppPreferences
 import com.example.data.local.BatteryProfile
 import com.example.data.model.AppLanguage
+import com.example.data.model.ExtensionQuotaState
+import com.example.data.model.ExtensionTier
 import com.example.data.model.OfflinePolicy
 import com.example.data.model.PermissionStatuses
 import com.example.data.model.SyncState
 import com.example.data.model.ThemeMode
+import com.example.ui.components.ExtensionQuotaCard
 import com.example.ui.components.FocusSecondaryTopBar
 import com.example.ui.components.FocusStatusBadge
 import com.example.ui.components.FocusSyncPill
 import com.example.ui.components.FocusToggleRow
+import com.example.ui.components.ProtectionStatusCard
 import com.example.ui.i18n.formatTimeOfDay
 import com.example.ui.theme.FocusMotion
 import com.example.ui.theme.FocusRadius
@@ -139,12 +143,17 @@ fun SettingsScreen(
     onGrantBatteryUnrestricted: () -> Unit = {},
     onGrantExactAlarms: () -> Unit = {},
     onGrantDndAccess: () -> Unit = {},
+    onGrantAccessibility: () -> Unit = {},
+    onSetTamperGuardEnabled: (Boolean) -> Unit = {},
     onOpenAppSettings: () -> Unit = {},
     onForceSync: () -> Unit,
     onRefreshReservations: () -> Unit = {},
     onDeleteReports: () -> Unit,
     onDeleteAccountData: () -> Unit,
     onSignOut: () -> Unit,
+    isProtectionActive: Boolean = false,
+    extensionQuotaState: ExtensionQuotaState = ExtensionQuotaState(),
+    onSaveExtensionQuotas: (Map<ExtensionTier, Int>) -> Unit = {},
     onBack: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
@@ -156,6 +165,8 @@ fun SettingsScreen(
 
     var page by remember { mutableStateOf(SettingsPage.HUB) }
     var showDeleteConfirm by remember { mutableStateOf(false) }
+    var showBedtimePicker by remember { mutableStateOf(false) }
+    var showAccessibilityDisclosure by remember { mutableStateOf(false) }
 
     BackHandler(enabled = page != SettingsPage.HUB) {
         page = SettingsPage.HUB
@@ -472,12 +483,54 @@ fun SettingsScreen(
                                 ) {
                                     FocusToggleRow(
                                         title = strings.bedtimeTitle,
-                                        subtitle = "${formatTimeOfDay(prefs.bedtimeStartMin)} – ${formatTimeOfDay(prefs.bedtimeEndMin)}",
+                                        subtitle = if (isFa) "فعال‌سازی محدودیت خودکار در بازه خواب" else "Pause non-essential apps during sleep",
                                         checked = prefs.bedtimeEnabled,
                                         onCheckedChange = {
                                             onSetBedtimeConfig(it, prefs.bedtimeStartMin, prefs.bedtimeEndMin, prefs.bedtimeDndEnabled)
                                         }
                                     )
+                                    Surface(
+                                        onClick = { showBedtimePicker = true },
+                                        shape = RoundedCornerShape(FocusRadius.lg),
+                                        color = MaterialTheme.colorScheme.surfaceContainer,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .testTag("bedtime_time_range_button")
+                                    ) {
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(horizontal = 16.dp, vertical = 14.dp),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Column {
+                                                Text(
+                                                    text = if (isFa) "ساعت خواب و بیداری" else "Sleep schedule",
+                                                    style = MaterialTheme.typography.bodyMedium,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    color = tokens.textPrimary
+                                                )
+                                                Text(
+                                                    text = if (isFa) "برای تغییر زمان ضربه بزنید" else "Tap to adjust with wheel picker",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = tokens.textSecondary
+                                                )
+                                            }
+                                            Surface(
+                                                shape = CircleShape,
+                                                color = tokens.primary.copy(alpha = 0.12f)
+                                            ) {
+                                                Text(
+                                                    text = "${formatTimeOfDay(prefs.bedtimeStartMin)} – ${formatTimeOfDay(prefs.bedtimeEndMin)}",
+                                                    style = MaterialTheme.typography.labelLarge.copy(fontFeatureSettings = "tnum"),
+                                                    fontWeight = FontWeight.Bold,
+                                                    color = tokens.primary,
+                                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp)
+                                                )
+                                            }
+                                        }
+                                    }
                                     FocusToggleRow(
                                         title = strings.bedtimeDndLabel,
                                         checked = prefs.bedtimeDndEnabled,
@@ -530,6 +583,12 @@ fun SettingsScreen(
                                     )
                                 }
                             }
+                        }
+                        item {
+                            ExtensionQuotaCard(
+                                quotaState = extensionQuotaState,
+                                onSaveQuotas = onSaveExtensionQuotas
+                            )
                         }
                     }
                 }
@@ -588,7 +647,7 @@ fun SettingsScreen(
                                     Text(text = desc, style = MaterialTheme.typography.bodySmall, color = tokens.textSecondary)
                                     if (isSystemPowerSaveMode) {
                                         Surface(
-                                            shape = RoundedCornerShape(FocusRadius.sm),
+                                            shape = RoundedCornerShape(FocusRadius.pill),
                                             color = tokens.accent.copy(alpha = 0.12f)
                                         ) {
                                             Text(
@@ -681,8 +740,27 @@ fun SettingsScreen(
                         verticalArrangement = Arrangement.spacedBy(14.dp)
                     ) {
                         item {
+                            ProtectionStatusCard(
+                                isProtectionActive = isProtectionActive,
+                                permissionStatuses = permissionStatuses,
+                                onOpenSettings = onGrantUsageAccess
+                            )
+                        }
+                        item {
                             SettingsCard {
                                 Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
+                                    PermissionActionRow(
+                                        icon = Icons.Rounded.Shield,
+                                        title = if (isFa) "سرویس دسترسی‌پذیری (بلاک آنی)" else "Accessibility Service (Instant lock)",
+                                        description = if (isFa) "بستن فوری برنامه‌های مسدود زیر ۰.۱ ثانیه و جلوگیری از دستکاری قفل سخت‌گیرانه"
+                                        else "Instant <0.1s app blocking and optional strict-lock tamper protection",
+                                        granted = permissionStatuses.accessibilityService,
+                                        okLabel = strings.permissionsOk,
+                                        missingLabel = strings.permissionsMissing,
+                                        onClick = { showAccessibilityDisclosure = true },
+                                        tag = "perm_accessibility"
+                                    )
+                                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                                     PermissionActionRow(
                                         icon = Icons.Rounded.QueryStats,
                                         title = strings.usageAccessLabel,
@@ -789,6 +867,14 @@ fun SettingsScreen(
                                         checked = prefs.breakRemindersEnabled,
                                         onCheckedChange = onSetBreakRemindersEnabled
                                     )
+                                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                                    FocusToggleRow(
+                                        title = if (isFa) "محافظ ضد دستکاری تنظیمات" else "Settings tamper guard",
+                                        subtitle = if (isFa) "در حالت قفل سخت‌گیرانه، بستن دستی Focus و تغییر ساعت مسدود می‌شود"
+                                        else "Blocks Force Stop, Uninstall, and clock changes during active strict locks",
+                                        checked = prefs.tamperGuardEnabled,
+                                        onCheckedChange = onSetTamperGuardEnabled
+                                    )
                                 }
                             }
                         }
@@ -853,6 +939,68 @@ fun SettingsScreen(
             },
             dismissButton = {
                 TextButton(onClick = { showDeleteConfirm = false }) { Text(strings.cancel) }
+            }
+        )
+    }
+
+    if (showBedtimePicker) {
+        val bedtimePresets = remember(isFa) {
+            listOf(
+                com.example.ui.components.TimeRangePreset(if (isFa) "۲۲ تا ۶" else "22:00–06:00", 22 * 60, 6 * 60),
+                com.example.ui.components.TimeRangePreset(if (isFa) "۲۳ تا ۷" else "23:00–07:00", 23 * 60, 7 * 60),
+                com.example.ui.components.TimeRangePreset(if (isFa) "۰۰ تا ۸" else "00:00–08:00", 0, 8 * 60)
+            )
+        }
+        com.example.ui.components.OneUiTimeRangeSheet(
+            title = if (isFa) "تنظیم ساعت خواب" else "Bedtime schedule",
+            initialStartMin = prefs.bedtimeStartMin,
+            initialEndMin = prefs.bedtimeEndMin,
+            presets = bedtimePresets,
+            showDaysSelector = false,
+            onDismiss = { showBedtimePicker = false },
+            onSave = { startMin, endMin, _ ->
+                onSetBedtimeConfig(prefs.bedtimeEnabled, startMin, endMin, prefs.bedtimeDndEnabled)
+                showBedtimePicker = false
+            }
+        )
+    }
+
+    if (showAccessibilityDisclosure) {
+        AlertDialog(
+            onDismissRequest = { showAccessibilityDisclosure = false },
+            shape = RoundedCornerShape(FocusRadius.hero),
+            containerColor = tokens.glassSurface,
+            title = {
+                Text(
+                    text = if (isFa) "توضیح استفاده از سرویس دسترسی‌پذیری" else "Accessibility Service Disclosure",
+                    fontWeight = FontWeight.Bold
+                )
+            },
+            text = {
+                Text(
+                    text = if (isFa) {
+                        "برنامه Focus از سرویس دسترسی‌پذیری صرفاً برای تشخیص نام برنامه در حال اجرا جهت مسدودسازی آنی (زیر ۰.۱ ثانیه)، هدایت به صفحه اصلی و جلوگیری از دستکاری تنظیمات در حالت قفل سخت‌گیرانه استفاده می‌کند.\n\nهیچ پیام، رمز عبور یا متن تایپ‌شده‌ای خوانده یا ذخیره نمی‌شود."
+                    } else {
+                        "Focus uses the Accessibility Service solely to detect the currently opened app package for instant (<0.1s) blocking, returning to the Home screen, and optional anti-tamper protection during strict locks.\n\nNo personal messages, passwords, or typed text are read or stored."
+                    }
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showAccessibilityDisclosure = false
+                        onGrantAccessibility()
+                    },
+                    shape = RoundedCornerShape(FocusRadius.pill),
+                    modifier = Modifier.testTag("accessibility_disclosure_agree")
+                ) {
+                    Text(if (isFa) "موافقم و ادامه" else "Agree & continue")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showAccessibilityDisclosure = false }) {
+                    Text(strings.cancel)
+                }
             }
         )
     }

@@ -110,13 +110,31 @@ class UsageMonitor(private val context: Context) {
         }
     }
 
+    fun isAccessibilityServiceEnabled(): Boolean {
+        return try {
+            val expectedComponent = "${context.packageName}/${FocusAccessibilityService::class.java.name}"
+            val shortComponent = "${context.packageName}/.enforcement.FocusAccessibilityService"
+            val enabledServices = Settings.Secure.getString(
+                context.contentResolver,
+                Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES
+            ).orEmpty()
+            enabledServices.split(':').any { entry ->
+                entry.equals(expectedComponent, ignoreCase = true) ||
+                    entry.equals(shortComponent, ignoreCase = true)
+            } || FocusAccessibilityService.isConnected.value
+        } catch (_: Exception) {
+            FocusAccessibilityService.isConnected.value
+        }
+    }
+
     fun queryPermissionStatuses(): PermissionStatuses = PermissionStatuses(
         usageAccess = hasUsageStatsPermission(),
         notifications = hasNotificationPermission(),
         overlay = hasOverlayPermission(),
         batteryUnrestricted = isIgnoringBatteryOptimizations(),
         exactAlarms = canScheduleExactAlarms(),
-        dndAccess = hasDndAccess()
+        dndAccess = hasDndAccess(),
+        accessibilityService = isAccessibilityServiceEnabled()
     )
 
     fun openUsageAccessSettings() {
@@ -180,6 +198,14 @@ class UsageMonitor(private val context: Context) {
 
     fun openDndAccessSettings() {
         val intent = Intent(Settings.ACTION_NOTIFICATION_POLICY_ACCESS_SETTINGS).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        runCatching { context.startActivity(intent) }
+            .onFailure { openAppDetailsSettings() }
+    }
+
+    fun openAccessibilitySettings() {
+        val intent = Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).apply {
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
         runCatching { context.startActivity(intent) }
@@ -555,6 +581,149 @@ class UsageMonitor(private val context: Context) {
             if (segmentEnd <= cursor) break
             hourlyMs[hour] += (segmentEnd - cursor)
             cursor = segmentEnd
+        }
+    }
+
+    fun isScreenInteractive(): Boolean {
+        return try {
+            val pm = context.getSystemService(Context.POWER_SERVICE) as PowerManager
+            pm.isInteractive
+        } catch (_: Exception) {
+            true
+        }
+    }
+
+    /**
+     * Discovers default home launchers so the background enforcement service never blocks
+     * the home screen or traps the user outside navigation.
+     */
+    fun getHomeLauncherPackages(): Set<String> {
+        return try {
+            val homeIntent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME)
+            val pm = context.packageManager
+            val matches = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                pm.queryIntentActivities(homeIntent, PackageManager.ResolveInfoFlags.of(PackageManager.MATCH_DEFAULT_ONLY.toLong()))
+            } else {
+                @Suppress("DEPRECATION")
+                pm.queryIntentActivities(homeIntent, PackageManager.MATCH_DEFAULT_ONLY)
+            }
+            matches.mapNotNull { it.activityInfo?.packageName }.toSet()
+        } catch (_: Exception) {
+            emptySet()
+        }
+    }
+
+    /**
+     * Returns the package name of the currently resumed foreground app using recent UsageEvents.
+     * Falls back to a slightly longer lookback if no event occurred in the immediate window.
+     */
+    fun getCurrentForegroundPackage(lookbackMs: Long = 10 * 60_000L): String? {
+        if (!hasUsageStatsPermission()) return null
+        return try {
+            val usm = context.getSystemService(Context.USAGE_STATS_SERVICE) as UsageStatsManager
+            val now = System.currentTimeMillis()
+            val events = usm.queryEvents((now - lookbackMs).coerceAtLeast(0L), now)
+            val event = UsageEvents.Event()
+            var lastResumedPkg: String? = null
+            var lastResumedTs = -1L
+            var lastPausedPkg: String? = null
+            var lastPausedTs = -1L
+
+            while (events.hasNextEvent()) {
+                events.getNextEvent(event)
+                val pkg = event.packageName ?: continue
+                when (event.eventType) {
+                    UsageEvents.Event.ACTIVITY_RESUMED -> {
+                        if (event.timeStamp >= lastResumedTs) {
+                            lastResumedTs = event.timeStamp
+                            lastResumedPkg = pkg
+                        }
+                    }
+                    UsageEvents.Event.ACTIVITY_PAUSED,
+                    UsageEvents.Event.ACTIVITY_STOPPED -> {
+                        if (event.timeStamp >= lastPausedTs) {
+                            lastPausedTs = event.timeStamp
+                            lastPausedPkg = pkg
+                        }
+                    }
+                }
+            }
+            when {
+                lastResumedPkg != null && lastResumedTs >= lastPausedTs -> lastResumedPkg
+                lastResumedPkg != null && lastResumedPkg != lastPausedPkg -> lastResumedPkg
+                else -> null
+            }
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    /**
+     * Queries the most recent exit timestamp (ACTIVITY_PAUSED/STOPPED) per app
+     * so minCooldownMinutes works accurately even immediately after a service restart.
+     */
+    fun getRecentAppExitTimestamps(lookbackMs: Long = 4 * 3_600_000L): Map<String, Long> {
+        if (!hasUsageStatsPermission()) return emptyMap()
+        return try {
+            val usm = context.getSystemService(Context.USAGE_STATS_SERVICE) as UsageStatsManager
+            val now = System.currentTimeMillis()
+            val events = usm.queryEvents((now - lookbackMs).coerceAtLeast(0L), now)
+            val event = UsageEvents.Event()
+            val exits = mutableMapOf<String, Long>()
+            while (events.hasNextEvent()) {
+                events.getNextEvent(event)
+                val pkg = event.packageName ?: continue
+                if (pkg == context.packageName) continue
+                if (event.eventType == UsageEvents.Event.ACTIVITY_PAUSED ||
+                    event.eventType == UsageEvents.Event.ACTIVITY_STOPPED
+                ) {
+                    val prev = exits[pkg] ?: 0L
+                    if (event.timeStamp > prev) exits[pkg] = event.timeStamp
+                }
+            }
+            exits
+        } catch (_: Exception) {
+            emptyMap()
+        }
+    }
+
+    /**
+     * Computes actual 7-day rolling per-app usage in minutes so weeklyLimitMinutes
+     * is enforced against real device usage history.
+     */
+    fun getLast7DaysPerAppMinutes(todayPerAppMinutes: Map<String, Long> = emptyMap()): Map<String, Long> {
+        if (!hasUsageStatsPermission()) return todayPerAppMinutes
+        return try {
+            val usm = context.getSystemService(Context.USAGE_STATS_SERVICE) as UsageStatsManager
+            val now = System.currentTimeMillis()
+            val startOfToday = Calendar.getInstance().apply {
+                set(Calendar.HOUR_OF_DAY, 0)
+                set(Calendar.MINUTE, 0)
+                set(Calendar.SECOND, 0)
+                set(Calendar.MILLISECOND, 0)
+            }.timeInMillis
+            val weekStart = Calendar.getInstance().apply {
+                add(Calendar.DAY_OF_YEAR, -6)
+                set(Calendar.HOUR_OF_DAY, 0)
+                set(Calendar.MINUTE, 0)
+                set(Calendar.SECOND, 0)
+                set(Calendar.MILLISECOND, 0)
+            }.timeInMillis
+            val stats = usm.queryUsageStats(UsageStatsManager.INTERVAL_DAILY, weekStart, now)
+            val totalsMs = mutableMapOf<String, Long>()
+            stats.filter { it.packageName != context.packageName && it.totalTimeInForeground > 0L }
+                .forEach { stat ->
+                    // Avoid double-counting today if caller supplied exact todayPerAppMinutes
+                    if (todayPerAppMinutes.isNotEmpty() && stat.lastTimeStamp >= startOfToday) return@forEach
+                    totalsMs[stat.packageName] = (totalsMs[stat.packageName] ?: 0L) + stat.totalTimeInForeground
+                }
+            val result = totalsMs.mapValues { (it.value / 60_000L).coerceAtLeast(0L) }.toMutableMap()
+            todayPerAppMinutes.forEach { (pkg, mins) ->
+                result[pkg] = (result[pkg] ?: 0L) + mins.coerceAtLeast(0L)
+            }
+            result
+        } catch (_: Exception) {
+            todayPerAppMinutes
         }
     }
 

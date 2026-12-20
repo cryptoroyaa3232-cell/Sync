@@ -77,11 +77,13 @@ import com.example.data.model.FocusProfile
 import com.example.data.model.FocusSession
 import com.example.data.model.FocusSessionStatus
 import com.example.data.model.LocalAppUsageSummary
+import com.example.data.model.PermissionStatuses
 import com.example.data.model.RecommendationSource
 import com.example.data.model.RecommendationStatus
 import com.example.data.model.SharedQuota
 import com.example.data.model.SmartRecommendation
 import com.example.data.model.SyncState
+import com.example.ui.components.ProtectionStatusCard
 import com.example.ui.components.FocusAppIcon
 import com.example.ui.components.FocusCard
 import com.example.ui.components.FocusEmptyState
@@ -112,6 +114,8 @@ fun DashboardScreen(
     usageSummary: LocalAppUsageSummary,
     prefs: AppPreferences = AppPreferences(),
     hasUsagePermission: Boolean,
+    isProtectionActive: Boolean = false,
+    permissionStatuses: PermissionStatuses = PermissionStatuses(usageAccess = hasUsagePermission),
     pendingQueueCount: Int,
     syncState: SyncState = SyncState.ONLINE,
     reservedQuotas: Map<String, Long> = emptyMap(),
@@ -181,7 +185,7 @@ fun DashboardScreen(
                 subtitle = strings.tagline,
                 trailing = {
                     Surface(
-                        shape = RoundedCornerShape(FocusRadius.sm),
+                        shape = RoundedCornerShape(FocusRadius.pill),
                         color = MaterialTheme.colorScheme.surfaceContainerLow,
                         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
                     ) {
@@ -199,7 +203,7 @@ fun DashboardScreen(
                     }
                     Spacer(modifier = Modifier.width(6.dp))
                     Surface(
-                        shape = RoundedCornerShape(FocusRadius.sm),
+                        shape = RoundedCornerShape(FocusRadius.pill),
                         color = MaterialTheme.colorScheme.surfaceContainerLow,
                         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
                     ) {
@@ -303,6 +307,15 @@ fun DashboardScreen(
                     }
                 }
             }
+        }
+
+        // Live Real-Protection Status Card
+        item {
+            ProtectionStatusCard(
+                isProtectionActive = isProtectionActive,
+                permissionStatuses = permissionStatuses,
+                onOpenSettings = onOpenSettings
+            )
         }
 
         // Offline notice

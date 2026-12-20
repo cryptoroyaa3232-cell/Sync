@@ -135,8 +135,8 @@ fun FocusCard(
                 .shadow(
                     elevation = 4.dp,
                     shape = shape,
-                    ambientColor = Color(0xFF1C1B19).copy(alpha = if (tokens.isDark) 0.30f else 0.08f),
-                    spotColor = Color(0xFF1C1B19).copy(alpha = if (tokens.isDark) 0.30f else 0.08f)
+                    ambientColor = Color(0xFF111827).copy(alpha = if (tokens.isDark) 0.30f else 0.06f),
+                    spotColor = Color(0xFF111827).copy(alpha = if (tokens.isDark) 0.30f else 0.06f)
                 )
                 .then(
                     if (onClick != null) {
@@ -203,8 +203,8 @@ fun FocusGroupCard(
             .shadow(
                 elevation = 4.dp,
                 shape = shape,
-                ambientColor = Color(0xFF1C1B19).copy(alpha = if (tokens.isDark) 0.30f else 0.08f),
-                spotColor = Color(0xFF1C1B19).copy(alpha = if (tokens.isDark) 0.30f else 0.08f)
+                ambientColor = Color(0xFF111827).copy(alpha = if (tokens.isDark) 0.30f else 0.06f),
+                spotColor = Color(0xFF111827).copy(alpha = if (tokens.isDark) 0.30f else 0.06f)
             )
             .clip(shape)
             .background(brush = fill, shape = shape)
@@ -242,7 +242,7 @@ fun FocusPrimaryButton(
     val reduceMotion = LocalReduceMotion.current
     val interactionSource = remember { MutableInteractionSource() }
     val isFocused by interactionSource.collectIsFocusedAsState()
-    val shape = RoundedCornerShape(FocusRadius.md)
+    val shape = CircleShape
     val bgColor = if (enabled) tokens.primary else tokens.textMuted.copy(alpha = 0.24f)
     val contentTint = if (enabled) MaterialTheme.colorScheme.onPrimary else tokens.textMuted
     Box(
@@ -254,8 +254,8 @@ fun FocusPrimaryButton(
                     .shadow(
                         elevation = 3.dp,
                         shape = shape,
-                        ambientColor = Color(0xFF1C1B19).copy(alpha = if (tokens.isDark) 0.35f else 0.14f),
-                        spotColor = Color(0xFF1C1B19).copy(alpha = if (tokens.isDark) 0.35f else 0.16f)
+                        ambientColor = Color(0xFF111827).copy(alpha = if (tokens.isDark) 0.35f else 0.12f),
+                        spotColor = Color(0xFF111827).copy(alpha = if (tokens.isDark) 0.35f else 0.14f)
                     )
                     .pressableScale(interactionSource, reduceMotion)
                 else Modifier
@@ -311,7 +311,7 @@ fun FocusToggleSwitch(
             !enabled -> tokens.textMuted.copy(alpha = 0.28f)
             checked -> if (tokens.isDark) tokens.online else tokens.primary
             tokens.isDark -> Color(0xFF3B3832)
-            else -> Color(0xFFD8D2C8)
+            else -> Color(0xFFD1D5DB)
         },
         animationSpec = FocusMotion.fastTween(reduceMotion),
         label = "focus_switch_track"
@@ -548,7 +548,7 @@ fun FocusStatusBadge(
 ) {
     val reduceMotion = LocalReduceMotion.current
     val interactionSource = remember { MutableInteractionSource() }
-    val shape = RoundedCornerShape(FocusRadius.sm)
+    val shape = CircleShape
     val interactiveMod = if (onClick != null) {
         Modifier
             .minimumInteractiveComponentSize()
@@ -621,7 +621,7 @@ fun FocusSyncPill(
     }
     val reduceMotion = LocalReduceMotion.current
     val interactionSource = remember { MutableInteractionSource() }
-    val shape = RoundedCornerShape(FocusRadius.sm)
+    val shape = CircleShape
     val clickMod = if (onClick != null) {
         Modifier
             .minimumInteractiveComponentSize()
@@ -847,7 +847,7 @@ fun FocusBarChart(
                 val selectedLabel = labels.getOrNull(activeIdx).orEmpty()
                 val formatted = valueFormatter(values[activeIdx])
                 Surface(
-                    shape = RoundedCornerShape(FocusRadius.sm),
+                    shape = CircleShape,
                     color = tokens.primarySoft,
                     border = BorderStroke(1.dp, tokens.primary.copy(alpha = 0.28f))
                 ) {
@@ -916,12 +916,12 @@ fun FocusBarChart(
                             .then(
                                 if (isSelected) Modifier.shadow(
                                     elevation = 4.dp,
-                                    shape = RoundedCornerShape(topStart = 8.dp, topEnd = 8.dp, bottomStart = 4.dp, bottomEnd = 4.dp),
-                                    ambientColor = tokens.primary.copy(alpha = 0.35f),
-                                    spotColor = tokens.accent.copy(alpha = 0.30f)
+                                    shape = RoundedCornerShape(topStart = 999.dp, topEnd = 999.dp, bottomStart = 6.dp, bottomEnd = 6.dp),
+                                    ambientColor = tokens.primary.copy(alpha = 0.30f),
+                                    spotColor = tokens.accent.copy(alpha = 0.25f)
                                 ) else Modifier
                             )
-                            .clip(RoundedCornerShape(topStart = 8.dp, topEnd = 8.dp, bottomStart = 4.dp, bottomEnd = 4.dp))
+                            .clip(RoundedCornerShape(topStart = 999.dp, topEnd = 999.dp, bottomStart = 6.dp, bottomEnd = 6.dp))
                             .background(barBrush)
                     )
                 }

@@ -39,7 +39,11 @@ object OfflineEnforcementEngine {
         weeklyConsumedMinutes: Long = 0L,
         todayLaunches: Long = 0L,
         minutesSinceLastLaunch: Long = -1L,
-        continuousUseMinutes: Long = 0L
+        continuousUseMinutes: Long = 0L,
+        isDeviceLocked: Boolean = false,
+        isBedtimeActive: Boolean = false,
+        activeExtensionExpiresAtMs: Long = 0L,
+        lastClosedEpochMs: Long = 0L
     ): PolicyEvaluationResult {
         val safeConsumedToday = maxOf(
             todayConsumedMinutes.coerceAtLeast(0L),
@@ -57,11 +61,38 @@ object OfflineEnforcementEngine {
             continuousUseMinutes >= policy.breakIntervalMinutes
 
         val listType = policy?.let { PolicyListType.fromRaw(it.listType) }
+        val isAlwaysAllowed = policy != null && policy.enabled && listType == PolicyListType.ALWAYS_ALLOWED
+
+        // 0. Remote Device Lock (highest priority; cannot be bypassed by user extensions)
+        if (isDeviceLocked && !isAlwaysAllowed) {
+            return PolicyEvaluationResult(
+                packageId = packageId,
+                isBlocked = true,
+                reason = BlockReason.DEVICE_LOCKED,
+                remainingMinutes = 0L,
+                shouldRemindBreak = false,
+                isStrictLocked = true
+            )
+        }
+
+        // 0.5. Active one-time extension / emergency override granted by weekly quota
+        if (activeExtensionExpiresAtMs > nowEpochMs) {
+            val extRemainingMin = ((activeExtensionExpiresAtMs - nowEpochMs) / 60_000L).coerceAtLeast(1L)
+            return PolicyEvaluationResult(
+                packageId = packageId,
+                isBlocked = false,
+                reason = BlockReason.ALLOWED,
+                remainingMinutes = extRemainingMin,
+                shouldRemindBreak = false,
+                activeExtensionExpiresAtMs = activeExtensionExpiresAtMs
+            )
+        }
 
         // 1. Active Deep Focus session check
         if (activeFocus != null && activeFocus.status == FocusSessionStatus.ACTIVE.name) {
             val isEssential = activeFocus.allowedEssentials.contains(packageId) ||
-                listType == PolicyListType.FOCUS_ALLOWED
+                listType == PolicyListType.FOCUS_ALLOWED ||
+                isAlwaysAllowed
             val isExplicitlyBlocked = activeFocus.blockedPackages.contains(packageId)
 
             if (isExplicitlyBlocked) {
@@ -70,7 +101,8 @@ object OfflineEnforcementEngine {
                     isBlocked = true,
                     reason = BlockReason.FOCUS_MODE,
                     remainingMinutes = 0L,
-                    shouldRemindBreak = false
+                    shouldRemindBreak = false,
+                    isStrictLocked = activeFocus.strictMode || (policy?.strictLocked == true)
                 )
             }
             if (!isEssential && activeFocus.strictMode && activeFocus.blockedPackages.isEmpty()) {
@@ -79,9 +111,22 @@ object OfflineEnforcementEngine {
                     isBlocked = true,
                     reason = BlockReason.FOCUS_MODE,
                     remainingMinutes = 0L,
-                    shouldRemindBreak = false
+                    shouldRemindBreak = false,
+                    isStrictLocked = true
                 )
             }
+        }
+
+        // 1.5. Bedtime wind-down blocks non-whitelisted apps during overnight sleep window
+        if (isBedtimeActive && !isAlwaysAllowed && listType != PolicyListType.FOCUS_ALLOWED) {
+            return PolicyEvaluationResult(
+                packageId = packageId,
+                isBlocked = true,
+                reason = BlockReason.BEDTIME,
+                remainingMinutes = 0L,
+                shouldRemindBreak = false,
+                isStrictLocked = policy?.strictLocked == true
+            )
         }
 
         // No active policy -> allowed
@@ -96,7 +141,7 @@ object OfflineEnforcementEngine {
         }
 
         // 2. Always Allowed (Whitelist)
-        if (listType == PolicyListType.ALWAYS_ALLOWED) {
+        if (isAlwaysAllowed) {
             return PolicyEvaluationResult(
                 packageId = packageId,
                 isBlocked = false,
@@ -106,6 +151,8 @@ object OfflineEnforcementEngine {
             )
         }
 
+        val policyStrict = policy.strictLocked
+
         // 3. Always Blocked (Blacklist)
         if (listType == PolicyListType.ALWAYS_BLOCKED) {
             return PolicyEvaluationResult(
@@ -113,7 +160,8 @@ object OfflineEnforcementEngine {
                 isBlocked = true,
                 reason = BlockReason.BLACKLIST,
                 remainingMinutes = 0L,
-                shouldRemindBreak = false
+                shouldRemindBreak = false,
+                isStrictLocked = policyStrict
             )
         }
 
@@ -135,7 +183,8 @@ object OfflineEnforcementEngine {
                 isBlocked = true,
                 reason = BlockReason.SCHEDULE,
                 remainingMinutes = 0L,
-                shouldRemindBreak = false
+                shouldRemindBreak = false,
+                isStrictLocked = policyStrict
             )
         }
 
@@ -146,22 +195,40 @@ object OfflineEnforcementEngine {
                 isBlocked = true,
                 reason = BlockReason.LAUNCH_LIMIT,
                 remainingMinutes = 0L,
-                shouldRemindBreak = false
+                shouldRemindBreak = false,
+                isStrictLocked = policyStrict
             )
         }
 
-        // 7. Cooldown check between launches
-        if (policy.minCooldownMinutes > 0L &&
-            minutesSinceLastLaunch >= 0L &&
-            minutesSinceLastLaunch < policy.minCooldownMinutes
-        ) {
-            return PolicyEvaluationResult(
-                packageId = packageId,
-                isBlocked = true,
-                reason = BlockReason.COOLDOWN,
-                remainingMinutes = 0L,
-                shouldRemindBreak = false
-            )
+        // 7. Cooldown check between sessions (uses exact lastClosedEpochMs when available, else minutesSinceLastLaunch)
+        if (policy.minCooldownMinutes > 0L) {
+            val cooldownMs = policy.minCooldownMinutes * 60_000L
+            if (lastClosedEpochMs > 0L && nowEpochMs >= lastClosedEpochMs) {
+                val elapsedMs = nowEpochMs - lastClosedEpochMs
+                if (elapsedMs < cooldownMs) {
+                    val remainingSec = ((cooldownMs - elapsedMs) + 999L) / 1000L
+                    return PolicyEvaluationResult(
+                        packageId = packageId,
+                        isBlocked = true,
+                        reason = BlockReason.COOLDOWN,
+                        remainingMinutes = (remainingSec + 59L) / 60L,
+                        shouldRemindBreak = false,
+                        cooldownRemainingSeconds = remainingSec,
+                        isStrictLocked = policyStrict
+                    )
+                }
+            } else if (minutesSinceLastLaunch >= 0L && minutesSinceLastLaunch < policy.minCooldownMinutes) {
+                val remainingMin = (policy.minCooldownMinutes - minutesSinceLastLaunch).coerceAtLeast(1L)
+                return PolicyEvaluationResult(
+                    packageId = packageId,
+                    isBlocked = true,
+                    reason = BlockReason.COOLDOWN,
+                    remainingMinutes = remainingMin,
+                    shouldRemindBreak = false,
+                    cooldownRemainingSeconds = remainingMin * 60L,
+                    isStrictLocked = policyStrict
+                )
+            }
         }
 
         // 8. Weekly limit check
@@ -171,7 +238,8 @@ object OfflineEnforcementEngine {
                 isBlocked = true,
                 reason = BlockReason.WEEKLY_LIMIT,
                 remainingMinutes = 0L,
-                shouldRemindBreak = false
+                shouldRemindBreak = false,
+                isStrictLocked = policyStrict
             )
         }
 
@@ -190,7 +258,8 @@ object OfflineEnforcementEngine {
                 reason = BlockReason.DAILY_LIMIT,
                 remainingMinutes = 0L,
                 reservedMinutes = 0L,
-                shouldRemindBreak = false
+                shouldRemindBreak = false,
+                isStrictLocked = policyStrict
             )
         }
 
@@ -209,10 +278,10 @@ object OfflineEnforcementEngine {
                         reason = if (dailyRemaining == 0L) BlockReason.DAILY_LIMIT else BlockReason.OFFLINE_QUOTA_EXHAUSTED,
                         remainingMinutes = 0L,
                         reservedMinutes = 0L,
-                        shouldRemindBreak = false
+                        shouldRemindBreak = false,
+                        isStrictLocked = policyStrict
                     )
                 } else {
-                    // Flexible offline policy falls back strictly to remaining daily cap (never resets to 0!)
                     PolicyEvaluationResult(
                         packageId = packageId,
                         isBlocked = false,
@@ -231,7 +300,8 @@ object OfflineEnforcementEngine {
                 reason = if (effectiveLeft <= 0L) BlockReason.OFFLINE_QUOTA_EXHAUSTED else BlockReason.ALLOWED,
                 remainingMinutes = effectiveLeft,
                 reservedMinutes = reservedLeft,
-                shouldRemindBreak = shouldBreak
+                shouldRemindBreak = shouldBreak,
+                isStrictLocked = effectiveLeft <= 0L && policyStrict
             )
         }
 
@@ -243,7 +313,8 @@ object OfflineEnforcementEngine {
                 reason = BlockReason.DAILY_LIMIT,
                 remainingMinutes = 0L,
                 reservedMinutes = cachedQuota?.reservedMinutes ?: 0L,
-                shouldRemindBreak = false
+                shouldRemindBreak = false,
+                isStrictLocked = policyStrict
             )
         }
 
@@ -255,6 +326,25 @@ object OfflineEnforcementEngine {
             reservedMinutes = cachedQuota?.reservedMinutes ?: 0L,
             shouldRemindBreak = shouldBreak
         )
+    }
+
+    fun isInBedtimeWindow(
+        bedtimeEnabled: Boolean,
+        startMin: Int,
+        endMin: Int,
+        nowMinuteOfDay: Int
+    ): Boolean {
+        if (!bedtimeEnabled) return false
+        val start = startMin.coerceIn(0, 1439)
+        val end = endMin.coerceIn(0, 1439)
+        val now = nowMinuteOfDay.coerceIn(0, 1439)
+        if (start == end) return false
+        return if (start < end) {
+            now in start until end
+        } else {
+            // Overnight bedtime window (e.g., 23:00 to 07:00)
+            now >= start || now < end
+        }
     }
 
     fun isWithinAllowedWindow(policy: AppPolicy, nowMinuteOfDay: Int, dayBitIndex: Int): Boolean {

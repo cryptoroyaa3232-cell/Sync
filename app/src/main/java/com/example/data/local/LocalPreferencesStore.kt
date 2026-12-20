@@ -59,7 +59,19 @@ data class AppPreferences(
     val deviceId: String = "",
     val lastKnownWallMs: Long = 0L,
     val lastKnownElapsedMs: Long = 0L,
-    val onboardingDismissed: Boolean = false
+    val onboardingDismissed: Boolean = false,
+    val remoteDeviceLocked: Boolean = false,
+    val bedtimeDndApplied: Boolean = false,
+    val previousDndFilter: Int = -1,
+    val tamperGuardEnabled: Boolean = true,
+    val activeHouseholdId: String = "",
+    val activeHouseholdName: String = "",
+    val deviceRole: String = "PRIMARY",
+    val remoteLockSourceRole: String = "",
+    val migratedToHousehold: Boolean = false,
+    val lastSyncedAppsHash: String = "",
+    val lastUploadedPerAppDateKey: String = "",
+    val lastUploadedPerAppJson: String = ""
 )
 
 class LocalPreferencesStore(private val context: Context) {
@@ -87,6 +99,18 @@ class LocalPreferencesStore(private val context: Context) {
         val LAST_WALL_MS = longPreferencesKey("last_wall_ms")
         val LAST_ELAPSED_MS = longPreferencesKey("last_elapsed_ms")
         val ONBOARDING_DISMISSED = booleanPreferencesKey("onboarding_dismissed")
+        val REMOTE_DEVICE_LOCKED = booleanPreferencesKey("remote_device_locked")
+        val BEDTIME_DND_APPLIED = booleanPreferencesKey("bedtime_dnd_applied")
+        val PREVIOUS_DND_FILTER = intPreferencesKey("previous_dnd_filter")
+        val TAMPER_GUARD_ENABLED = booleanPreferencesKey("tamper_guard_enabled")
+        val ACTIVE_HOUSEHOLD_ID = stringPreferencesKey("active_household_id")
+        val ACTIVE_HOUSEHOLD_NAME = stringPreferencesKey("active_household_name")
+        val DEVICE_ROLE = stringPreferencesKey("device_role")
+        val REMOTE_LOCK_SOURCE_ROLE = stringPreferencesKey("remote_lock_source_role")
+        val MIGRATED_TO_HOUSEHOLD = booleanPreferencesKey("migrated_to_household")
+        val LAST_SYNCED_APPS_HASH = stringPreferencesKey("last_synced_apps_hash")
+        val LAST_UPLOADED_PER_APP_DATE = stringPreferencesKey("last_uploaded_per_app_date")
+        val LAST_UPLOADED_PER_APP_JSON = stringPreferencesKey("last_uploaded_per_app_json")
     }
 
     val preferencesFlow: Flow<AppPreferences> = context.focusSyncDataStore.data.map { prefs ->
@@ -116,7 +140,19 @@ class LocalPreferencesStore(private val context: Context) {
             deviceId = prefs[Keys.DEVICE_ID] ?: "",
             lastKnownWallMs = prefs[Keys.LAST_WALL_MS] ?: 0L,
             lastKnownElapsedMs = prefs[Keys.LAST_ELAPSED_MS] ?: 0L,
-            onboardingDismissed = prefs[Keys.ONBOARDING_DISMISSED] ?: false
+            onboardingDismissed = prefs[Keys.ONBOARDING_DISMISSED] ?: false,
+            remoteDeviceLocked = prefs[Keys.REMOTE_DEVICE_LOCKED] ?: false,
+            bedtimeDndApplied = prefs[Keys.BEDTIME_DND_APPLIED] ?: false,
+            previousDndFilter = prefs[Keys.PREVIOUS_DND_FILTER] ?: -1,
+            tamperGuardEnabled = prefs[Keys.TAMPER_GUARD_ENABLED] ?: true,
+            activeHouseholdId = prefs[Keys.ACTIVE_HOUSEHOLD_ID] ?: "",
+            activeHouseholdName = prefs[Keys.ACTIVE_HOUSEHOLD_NAME] ?: "",
+            deviceRole = prefs[Keys.DEVICE_ROLE] ?: "PRIMARY",
+            remoteLockSourceRole = prefs[Keys.REMOTE_LOCK_SOURCE_ROLE] ?: "",
+            migratedToHousehold = prefs[Keys.MIGRATED_TO_HOUSEHOLD] ?: false,
+            lastSyncedAppsHash = prefs[Keys.LAST_SYNCED_APPS_HASH] ?: "",
+            lastUploadedPerAppDateKey = prefs[Keys.LAST_UPLOADED_PER_APP_DATE] ?: "",
+            lastUploadedPerAppJson = prefs[Keys.LAST_UPLOADED_PER_APP_JSON] ?: ""
         )
     }
 
@@ -217,6 +253,63 @@ class LocalPreferencesStore(private val context: Context) {
         context.focusSyncDataStore.edit {
             it[Keys.LAST_WALL_MS] = wallMs
             it[Keys.LAST_ELAPSED_MS] = elapsedMs
+        }
+    }
+
+    suspend fun setRemoteDeviceLocked(locked: Boolean) {
+        context.focusSyncDataStore.edit {
+            it[Keys.REMOTE_DEVICE_LOCKED] = locked
+        }
+    }
+
+    suspend fun setBedtimeDndState(applied: Boolean, previousFilter: Int) {
+        context.focusSyncDataStore.edit {
+            it[Keys.BEDTIME_DND_APPLIED] = applied
+            it[Keys.PREVIOUS_DND_FILTER] = previousFilter
+        }
+    }
+
+    suspend fun setTamperGuardEnabled(enabled: Boolean) {
+        context.focusSyncDataStore.edit {
+            it[Keys.TAMPER_GUARD_ENABLED] = enabled
+        }
+    }
+
+    suspend fun setHouseholdState(
+        householdId: String,
+        householdName: String,
+        deviceRole: String
+    ) {
+        context.focusSyncDataStore.edit {
+            it[Keys.ACTIVE_HOUSEHOLD_ID] = householdId
+            it[Keys.ACTIVE_HOUSEHOLD_NAME] = householdName
+            it[Keys.DEVICE_ROLE] = deviceRole
+        }
+    }
+
+    suspend fun setRemoteLockState(locked: Boolean, sourceRole: String = "") {
+        context.focusSyncDataStore.edit {
+            it[Keys.REMOTE_DEVICE_LOCKED] = locked
+            it[Keys.REMOTE_LOCK_SOURCE_ROLE] = if (locked) sourceRole else ""
+        }
+    }
+
+    suspend fun setMigratedToHousehold(migrated: Boolean) {
+        context.focusSyncDataStore.edit {
+            it[Keys.MIGRATED_TO_HOUSEHOLD] = migrated
+        }
+    }
+
+    suspend fun setLastSyncedAppsHash(hash: String) {
+        context.focusSyncDataStore.edit {
+            it[Keys.LAST_SYNCED_APPS_HASH] = hash
+        }
+    }
+
+    suspend fun setLastUploadedPerAppUsage(dateKey: String, json: String) {
+        context.focusSyncDataStore.edit {
+            it[Keys.LAST_UPLOADED_PER_APP_DATE] = dateKey
+            it[Keys.LAST_UPLOADED_PER_APP_JSON] = json
         }
     }
 

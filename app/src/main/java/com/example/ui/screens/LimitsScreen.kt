@@ -19,6 +19,8 @@ import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.unit.LayoutDirection
 import com.example.data.model.AppCategory
 import com.example.data.model.AppPolicy
+import com.example.data.model.ExtensionQuotaState
+import com.example.data.model.ExtensionTier
 import com.example.data.model.InstalledAppInfo
 import com.example.data.model.LimitTimerRule
 import com.example.data.model.LocalAppUsageSummary
@@ -63,6 +65,8 @@ fun LimitsScreen(
     onSavePolicy: (AppPolicy) -> Unit = {},
     onDeletePolicy: (String) -> Unit = {},
     onApplyGroupLimit: (AppCategory, Long) -> Unit = { _, _ -> },
+    extensionQuotaState: ExtensionQuotaState = ExtensionQuotaState(),
+    onSaveExtensionQuotas: (Map<ExtensionTier, Int>) -> Unit = {},
     onSubScreenChanged: (Boolean) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
@@ -163,7 +167,9 @@ fun LimitsScreen(
                 onCreateWithPresetType = { type -> startNewRule(presetType = type, openAppPickerFirst = true, fromRoute = LimitsRoute.DASHBOARD) },
                 onEditTimer = { rule -> startEditRule(rule, fromRoute = LimitsRoute.DASHBOARD) },
                 onOpenActiveLimits = { route = LimitsRoute.ACTIVE_LIMITS },
-                onOpenAppSelectionForNew = { startNewRule(openAppPickerFirst = true, fromRoute = LimitsRoute.DASHBOARD) }
+                onOpenAppSelectionForNew = { startNewRule(openAppPickerFirst = true, fromRoute = LimitsRoute.DASHBOARD) },
+                extensionQuotaState = extensionQuotaState,
+                onSaveExtensionQuotas = onSaveExtensionQuotas
             )
 
             LimitsRoute.APP_SELECTION -> AppSelectionView(
