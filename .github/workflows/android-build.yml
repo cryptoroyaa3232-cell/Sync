@@ -10,7 +10,7 @@ on:
 jobs:
   build-and-test:
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    timeout-minutes: 30
 
     steps:
       - name: Checkout repository
@@ -22,6 +22,15 @@ jobs:
           distribution: temurin
           java-version: '21'
 
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install Android SDK 37.0 and accept licenses
+        run: |
+          yes | sdkmanager --licenses > /dev/null || true
+          sdkmanager --install "platform-tools" "build-tools;37.0.0" "platforms;android-37.0" || \
+            sdkmanager --install "platform-tools" "build-tools;36.0.0" "platforms;android-37"
+
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v4
 
@@ -29,7 +38,7 @@ jobs:
         run: |
           if [ ! -f debug.keystore ]; then
             if [ -f debug.keystore.base64 ]; then
-              base64 -d debug.keystore.base64 > debug.keystore
+              tr -d '[:space:]' < debug.keystore.base64 | base64 -d > debug.keystore
             else
               keytool -genkeypair -v -keystore debug.keystore \
                 -storepass android -alias androiddebugkey -keypass android \
@@ -37,6 +46,7 @@ jobs:
                 -dname "CN=Android Debug,O=Android,C=US"
             fi
           fi
+          keytool -list -keystore debug.keystore -storepass android > /dev/null
 
       - name: Check release signing secrets
         id: release_key
@@ -46,7 +56,7 @@ jobs:
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: |
           if [ -n "$KEYSTORE_BASE64" ] && [ -n "$STORE_PASSWORD" ] && [ -n "$KEY_PASSWORD" ]; then
-            echo "$KEYSTORE_BASE64" | base64 -d > my-upload-key.jks
+            printf '%s' "$KEYSTORE_BASE64" | tr -d '[:space:]' | base64 -d > my-upload-key.jks
             echo "enabled=true" >> "$GITHUB_OUTPUT"
           else
             echo "enabled=false" >> "$GITHUB_OUTPUT"
@@ -56,27 +66,8 @@ jobs:
       - name: Make Gradle wrapper executable
         run: chmod +x gradlew
 
-      - name: Run unit and Robolectric tests
-        run: ./gradlew :app:testDebugUnitTest --stacktrace
-
       - name: Build Debug APK
-        run: ./gradlew :app:assembleDebug --stacktrace
-
-      - name: Build Release APK
-        if: steps.release_key.outputs.enabled == 'true'
-        env:
-          KEYSTORE_PATH: ${{ github.workspace }}/my-upload-key.jks
-          STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
-          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
-        run: ./gradlew :app:assembleRelease --stacktrace
-
-      - name: Build Release AAB (Google Play)
-        if: steps.release_key.outputs.enabled == 'true'
-        env:
-          KEYSTORE_PATH: ${{ github.workspace }}/my-upload-key.jks
-          STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
-          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
-        run: ./gradlew :app:bundleRelease --stacktrace
+        run: ./gradlew :app:assembleDebug --no-daemon --stacktrace -Dorg.gradle.jvmargs="-Xmx3g -Dfile.encoding=UTF-8"
 
       - name: Upload Debug APK
         uses: actions/upload-artifact@v4
@@ -84,6 +75,14 @@ jobs:
           name: Focus-Debug-APK
           path: app/build/outputs/apk/debug/*.apk
           if-no-files-found: error
+
+      - name: Build Release APK
+        if: steps.release_key.outputs.enabled == 'true'
+        env:
+          KEYSTORE_PATH: ${{ github.workspace }}/my-upload-key.jks
+          STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: ./gradlew :app:assembleRelease --no-daemon --stacktrace -Dorg.gradle.jvmargs="-Xmx3g -Dfile.encoding=UTF-8"
 
       - name: Upload Release APK
         if: steps.release_key.outputs.enabled == 'true'
@@ -93,6 +92,14 @@ jobs:
           path: app/build/outputs/apk/release/*.apk
           if-no-files-found: warn
 
+      - name: Build Release AAB (Google Play)
+        if: steps.release_key.outputs.enabled == 'true'
+        env:
+          KEYSTORE_PATH: ${{ github.workspace }}/my-upload-key.jks
+          STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: ./gradlew :app:bundleRelease --no-daemon --stacktrace -Dorg.gradle.jvmargs="-Xmx3g -Dfile.encoding=UTF-8"
+
       - name: Upload Release AAB
         if: steps.release_key.outputs.enabled == 'true'
         uses: actions/upload-artifact@v4
@@ -100,3 +107,6 @@ jobs:
           name: Focus-Release-AAB
           path: app/build/outputs/bundle/release/*.aab
           if-no-files-found: warn
+
+      - name: Run unit and Robolectric tests
+        run: ./gradlew :app:testDebugUnitTest --no-daemon --stacktrace -Dorg.gradle.jvmargs="-Xmx3g -Dfile.encoding=UTF-8"
