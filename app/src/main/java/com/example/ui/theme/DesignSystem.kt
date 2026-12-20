@@ -8,8 +8,8 @@ import androidx.compose.animation.core.tween
 import androidx.compose.ui.unit.dp
 
 /**
- * Unified Material 3 Expressive Design System tokens for FocusSync.
- * Single source of truth for spacing, radii, elevation, and motion across all screens.
+ * Unified Design System tokens for Focus.
+ * Single source of truth for spacing, radii, elevation, blur depth, and spring motion.
  */
 object FocusSpacing {
     val xs = 4.dp
@@ -37,14 +37,23 @@ object FocusRadius {
 object FocusElevation {
     val flat = 0.dp
     val card = 0.dp
-    val bar = 2.dp
-    val dialog = 6.dp
+    val glass = 6.dp
+    val chrome = 14.dp
+    val dialog = 18.dp
+}
+
+object FocusBlur {
+    val subtle = 10.dp
+    val medium = 18.dp
+    val strong = 26.dp
 }
 
 object FocusMotion {
     const val FAST_MS = 180
     const val STANDARD_MS = 260
     const val EMPHASIZED_MS = 380
+    const val SHIMMER_MS = 1200
+    const val PRESS_SCALE = 0.975f
 
     fun <T> standardSpring(reduceMotion: Boolean): FiniteAnimationSpec<T> =
         if (reduceMotion) snap()
@@ -54,6 +63,10 @@ object FocusMotion {
         if (reduceMotion) snap()
         else spring(dampingRatio = Spring.DampingRatioLowBouncy, stiffness = Spring.StiffnessMedium)
 
+    fun <T> pressSpring(reduceMotion: Boolean): FiniteAnimationSpec<T> =
+        if (reduceMotion) snap()
+        else spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = Spring.StiffnessHigh)
+
     fun <T> fastTween(reduceMotion: Boolean): FiniteAnimationSpec<T> =
         if (reduceMotion) snap()
         else tween(durationMillis = FAST_MS)
@@ -61,4 +74,8 @@ object FocusMotion {
     fun <T> standardTween(reduceMotion: Boolean): FiniteAnimationSpec<T> =
         if (reduceMotion) snap()
         else tween(durationMillis = STANDARD_MS)
+
+    fun <T> emphasizedTween(reduceMotion: Boolean): FiniteAnimationSpec<T> =
+        if (reduceMotion) snap()
+        else tween(durationMillis = EMPHASIZED_MS)
 }

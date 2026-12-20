@@ -1143,7 +1143,7 @@ class FocusSyncViewModel(
                     enabled = true
                 )).copy(
                     listType = PolicyListType.LIMITED.name,
-                    dailyLimitMinutes = dailyLimitMinutes.coerceIn(5L, 480L),
+                    dailyLimitMinutes = dailyLimitMinutes.coerceIn(0L, 480L),
                     weeklyLimitMinutes = (dailyLimitMinutes * 7L).coerceAtMost(10080L),
                     enabled = true
                 )

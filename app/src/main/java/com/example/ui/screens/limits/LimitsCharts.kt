@@ -240,7 +240,8 @@ fun WellbeingDonutChart(
 fun ScreenTimeGoalArc(
     progress: Float,
     modifier: Modifier = Modifier,
-    strokeWidth: Dp = 18.dp
+    strokeWidth: Dp = 18.dp,
+    arcColor: Color? = null
 ) {
     val track = WellbeingPalette.progressTrack()
     val clamped = progress.coerceIn(0f, 1f)
@@ -249,7 +250,7 @@ fun ScreenTimeGoalArc(
         animationSpec = tween(durationMillis = 600),
         label = "goal_arc_progress"
     )
-    val activeColor = when {
+    val activeColor = arcColor ?: when {
         clamped >= 1f -> Color(0xFFEF4444)
         clamped >= 0.85f -> Color(0xFFF59E0B)
         else -> WellbeingPalette.selectedBlue

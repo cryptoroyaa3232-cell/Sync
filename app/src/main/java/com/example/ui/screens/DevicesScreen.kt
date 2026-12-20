@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -20,20 +21,21 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.Block
-import androidx.compose.material.icons.filled.Delete
-import androidx.compose.material.icons.filled.Devices
-import androidx.compose.material.icons.filled.Edit
-import androidx.compose.material.icons.filled.Groups
-import androidx.compose.material.icons.filled.History
-import androidx.compose.material.icons.filled.Lock
-import androidx.compose.material.icons.filled.LockOpen
-import androidx.compose.material.icons.filled.PhoneAndroid
-import androidx.compose.material.icons.filled.Security
+import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.Block
+import androidx.compose.material.icons.rounded.Delete
+import androidx.compose.material.icons.rounded.Devices
+import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.Groups
+import androidx.compose.material.icons.rounded.History
+import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material.icons.rounded.LockOpen
+import androidx.compose.material.icons.rounded.PhoneAndroid
+import androidx.compose.material.icons.rounded.Security
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -60,12 +62,17 @@ import com.example.data.model.DeviceRole
 import com.example.data.model.DeviceStatus
 import com.example.data.model.RemoteCommand
 import com.example.data.model.TamperEvent
-import com.example.ui.components.EmptyStateGlassCard
+import com.example.ui.components.FocusCard
+import com.example.ui.components.FocusEmptyState
+import com.example.ui.components.FocusGroupCard
+import com.example.ui.components.FocusIconBadge
+import com.example.ui.components.FocusRowDivider
 import com.example.ui.components.FocusSecondaryTopBar
-import com.example.ui.components.GlassCard
-import com.example.ui.components.GlassPill
-import com.example.ui.components.SectionTitleRow
+import com.example.ui.components.FocusSectionHeader
+import com.example.ui.components.FocusStatusBadge
 import com.example.ui.i18n.formatDuration
+import com.example.ui.theme.FocusRadius
+import com.example.ui.theme.FocusSpacing
 import com.example.ui.theme.LocalAppStrings
 import com.example.ui.theme.LocalGlassTokens
 
@@ -98,26 +105,34 @@ fun DevicesScreen(
         if (selectedGroupId.isBlank()) devices else devices.filter { it.groupId == selectedGroupId }
     }
 
-    Column(modifier = modifier.fillMaxSize()) {
+    Column(
+        modifier = modifier
+            .fillMaxSize()
+            .background(MaterialTheme.colorScheme.background)
+    ) {
         if (onBack != null) {
             FocusSecondaryTopBar(
                 title = strings.devicesTitle,
                 onBack = onBack,
                 actions = {
                     IconButton(onClick = { showGroupDialog = true }, modifier = Modifier.testTag("add_group_button")) {
-                        Icon(Icons.Filled.Groups, contentDescription = strings.addGroup, tint = tokens.textPrimary)
+                        Icon(Icons.Rounded.Groups, contentDescription = strings.addGroup, tint = tokens.textPrimary)
                     }
                     IconButton(onClick = { showPairDialog = true }, modifier = Modifier.testTag("pair_device_button")) {
-                        Icon(Icons.Filled.Add, contentDescription = strings.pairDevice, tint = tokens.primary)
+                        Icon(Icons.Rounded.Add, contentDescription = strings.pairDevice, tint = tokens.primary)
                     }
                 }
             )
         }
+
         LazyColumn(
             modifier = Modifier
                 .fillMaxSize()
                 .widthIn(max = 840.dp),
-            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
+            contentPadding = PaddingValues(
+                horizontal = FocusSpacing.screenHorizontal,
+                vertical = FocusSpacing.screenVertical
+            ),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
             if (onBack == null) {
@@ -129,27 +144,27 @@ fun DevicesScreen(
                     ) {
                         Text(
                             text = strings.devicesTitle,
-                            style = MaterialTheme.typography.headlineMedium,
-                            fontWeight = FontWeight.SemiBold,
+                            style = MaterialTheme.typography.headlineLarge,
+                            fontWeight = FontWeight.Bold,
                             color = tokens.textPrimary
                         )
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             OutlinedButton(
                                 onClick = { showGroupDialog = true },
-                                shape = RoundedCornerShape(999.dp),
+                                shape = RoundedCornerShape(FocusRadius.pill),
                                 contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
                             ) {
-                                Icon(Icons.Filled.Groups, contentDescription = null, modifier = Modifier.size(16.dp))
-                                Spacer(modifier = Modifier.size(6.dp))
+                                Icon(Icons.Rounded.Groups, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(modifier = Modifier.width(6.dp))
                                 Text(strings.addGroup, style = MaterialTheme.typography.labelLarge)
                             }
                             Button(
                                 onClick = { showPairDialog = true },
-                                shape = RoundedCornerShape(999.dp),
+                                shape = RoundedCornerShape(FocusRadius.pill),
                                 contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp)
                             ) {
-                                Icon(Icons.Filled.Add, contentDescription = null, modifier = Modifier.size(16.dp))
-                                Spacer(modifier = Modifier.size(6.dp))
+                                Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(modifier = Modifier.width(6.dp))
                                 Text(strings.pairDevice, style = MaterialTheme.typography.labelLarge)
                             }
                         }
@@ -157,242 +172,270 @@ fun DevicesScreen(
                 }
             }
 
-        // Device Group filter chips
-        item {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                FilterChip(
-                    selected = selectedGroupId.isBlank(),
-                    onClick = { selectedGroupId = "" },
-                    label = { Text(strings.allGroups) }
-                )
-                groups.forEach { group ->
+            // Group filter pill row
+            item {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
                     FilterChip(
-                        selected = selectedGroupId == group.id,
-                        onClick = { selectedGroupId = group.id },
-                        label = { Text(group.name) }
+                        selected = selectedGroupId.isBlank(),
+                        onClick = { selectedGroupId = "" },
+                        shape = RoundedCornerShape(FocusRadius.pill),
+                        border = null,
+                        colors = FilterChipDefaults.filterChipColors(
+                            containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                            selectedContainerColor = tokens.primary,
+                            selectedLabelColor = MaterialTheme.colorScheme.onPrimary
+                        ),
+                        label = { Text(strings.allGroups) }
+                    )
+                    groups.forEach { group ->
+                        FilterChip(
+                            selected = selectedGroupId == group.id,
+                            onClick = { selectedGroupId = group.id },
+                            shape = RoundedCornerShape(FocusRadius.pill),
+                            border = null,
+                            colors = FilterChipDefaults.filterChipColors(
+                                containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                                selectedContainerColor = tokens.primary,
+                                selectedLabelColor = MaterialTheme.colorScheme.onPrimary
+                            ),
+                            label = { Text(group.name) }
+                        )
+                    }
+                }
+            }
+
+            if (filteredDevices.isEmpty()) {
+                item {
+                    FocusEmptyState(
+                        icon = Icons.Rounded.Devices,
+                        title = strings.devicesTitle,
+                        actionLabel = strings.pairDevice,
+                        onAction = { showPairDialog = true }
                     )
                 }
-            }
-        }
-
-        if (filteredDevices.isEmpty()) {
-            item {
-                EmptyStateGlassCard(
-                    icon = Icons.Filled.Devices,
-                    title = strings.devicesTitle,
-                    actionLabel = strings.pairDevice,
-                    onAction = { showPairDialog = true }
-                )
-            }
-        } else {
-            items(filteredDevices, key = { it.id }) { dev ->
-                val isOnline = dev.status == DeviceStatus.ONLINE.name
-                val groupName = groups.firstOrNull { it.id == dev.groupId }?.name
-                GlassCard(
-                    modifier = Modifier.fillMaxWidth(),
-                    accentBorderColor = if (dev.locked) tokens.danger.copy(alpha = 0.55f) else null
-                ) {
-                    Row(
+            } else {
+                items(filteredDevices, key = { it.id }) { dev ->
+                    val isOnline = dev.status == DeviceStatus.ONLINE.name
+                    val groupName = groups.firstOrNull { it.id == dev.groupId }?.name
+                    FocusCard(
                         modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
+                        cornerRadius = FocusRadius.xl,
+                        accentBorderColor = if (dev.locked) tokens.danger.copy(alpha = 0.45f) else null
                     ) {
                         Row(
+                            modifier = Modifier.fillMaxWidth(),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(12.dp),
-                            modifier = Modifier.weight(1f)
+                            horizontalArrangement = Arrangement.SpaceBetween
                         ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(44.dp)
-                                    .clip(RoundedCornerShape(14.dp))
-                                    .background(tokens.primary.copy(alpha = 0.14f)),
-                                contentAlignment = Alignment.Center
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                modifier = Modifier.weight(1f)
                             ) {
-                                Icon(Icons.Filled.PhoneAndroid, contentDescription = null, tint = tokens.primary)
-                            }
-                            Column {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                ) {
-                                    Text(
-                                        text = dev.deviceName,
-                                        style = MaterialTheme.typography.titleMedium,
-                                        color = tokens.textPrimary
-                                    )
-                                    if (dev.id == currentDeviceId) {
-                                        GlassPill(text = "★", color = tokens.accent)
-                                    }
-                                }
-                                Text(
-                                    text = "${dev.model} • ${strings.policyVersionLabel}${dev.policyVersion}" +
-                                        (if (!groupName.isNullOrBlank()) " • $groupName" else ""),
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = tokens.textSecondary
+                                FocusIconBadge(
+                                    icon = Icons.Rounded.PhoneAndroid,
+                                    tint = if (dev.locked) tokens.danger else tokens.primary,
+                                    size = 44.dp,
+                                    iconSize = 22.dp,
+                                    cornerRadius = 14.dp
                                 )
+                                Column {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        Text(
+                                            text = dev.deviceName,
+                                            style = MaterialTheme.typography.titleMedium,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = tokens.textPrimary
+                                        )
+                                        if (dev.id == currentDeviceId) {
+                                            FocusStatusBadge(text = "★", color = tokens.accent)
+                                        }
+                                    }
+                                    Text(
+                                        text = "${dev.model} • ${strings.policyVersionLabel}${dev.policyVersion}" +
+                                            (if (!groupName.isNullOrBlank()) " • $groupName" else ""),
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = tokens.textSecondary
+                                    )
+                                }
                             }
-                        }
-                        GlassPill(
-                            text = if (dev.locked) strings.locked else if (isOnline) strings.online else strings.offline,
-                            color = if (dev.locked) tokens.danger else if (isOnline) tokens.online else tokens.textSecondary,
-                            dotColor = if (dev.locked) tokens.danger else if (isOnline) tokens.online else tokens.textSecondary
-                        )
-                    }
-
-                    Spacer(modifier = Modifier.height(12.dp))
-
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text(
-                            text = "${strings.usedToday}: ${formatDuration(dev.todayUsageMinutes, strings)}",
-                            style = MaterialTheme.typography.labelLarge,
-                            color = tokens.textPrimary
-                        )
-                        if (dev.pairingCode.isNotBlank()) {
-                            Text(
-                                text = "${strings.pairingCodeLabel}: ${dev.pairingCode}",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = tokens.accent
+                            FocusStatusBadge(
+                                text = if (dev.locked) strings.locked else if (isOnline) strings.online else strings.offline,
+                                color = if (dev.locked) tokens.danger else if (isOnline) tokens.online else tokens.textSecondary,
+                                dotColor = if (dev.locked) tokens.danger else if (isOnline) tokens.online else tokens.textSecondary
                             )
                         }
-                    }
 
-                    Spacer(modifier = Modifier.height(10.dp))
+                        Spacer(modifier = Modifier.height(12.dp))
 
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        GlassPill(
-                            text = if (dev.locked) strings.unlockDevice else strings.lockDevice,
-                            color = if (dev.locked) tokens.online else tokens.danger,
-                            icon = if (dev.locked) Icons.Filled.LockOpen else Icons.Filled.Lock,
-                            onClick = {
-                                onSendCommand(
-                                    dev.id,
-                                    if (dev.locked) CommandType.UNLOCK_DEVICE else CommandType.LOCK_DEVICE,
-                                    dev.deviceName
-                                )
-                            }
-                        )
-                        GlassPill(
-                            text = strings.blockAppRemotely,
-                            color = tokens.warning,
-                            icon = Icons.Filled.Block,
-                            onClick = { blockTarget = dev }
-                        )
-                        IconButton(onClick = { renameTarget = dev }) {
-                            Icon(Icons.Filled.Edit, contentDescription = strings.renameDevice, tint = tokens.textSecondary)
-                        }
-                        if (dev.id != currentDeviceId) {
-                            IconButton(onClick = { onRemoveDevice(dev.id) }) {
-                                Icon(Icons.Filled.Delete, contentDescription = strings.removeDevice, tint = tokens.danger)
-                            }
-                        }
-                    }
-                }
-            }
-        }
-
-        // Command execution log
-        item {
-            SectionTitleRow(title = strings.commandLogTitle, icon = Icons.Filled.History)
-        }
-        if (commands.isEmpty()) {
-            item {
-                GlassCard(modifier = Modifier.fillMaxWidth(), contentPadding = 14.dp) {
-                    Text(strings.noCommandsYet, style = MaterialTheme.typography.bodyMedium, color = tokens.textSecondary)
-                }
-            }
-        } else {
-            items(commands.take(6), key = { it.id }) { cmd ->
-                val statusColor = when (cmd.status) {
-                    CommandStatus.EXECUTED.name -> tokens.online
-                    CommandStatus.FAILED.name, CommandStatus.EXPIRED.name -> tokens.danger
-                    CommandStatus.DELIVERED.name -> tokens.accent
-                    else -> tokens.warning
-                }
-                GlassCard(modifier = Modifier.fillMaxWidth(), contentPadding = 14.dp) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
                             Text(
-                                text = "${cmd.commandType} • ${cmd.payload}",
-                                style = MaterialTheme.typography.titleSmall,
+                                text = "${strings.usedToday}: ${formatDuration(dev.todayUsageMinutes, strings)}",
+                                style = MaterialTheme.typography.labelLarge,
                                 color = tokens.textPrimary
                             )
-                            Text(
-                                text = "sig: ${cmd.signatureHash.take(12)}…",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = tokens.textSecondary
-                            )
+                            if (dev.pairingCode.isNotBlank()) {
+                                Text(
+                                    text = "${strings.pairingCodeLabel}: ${dev.pairingCode}",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = tokens.accent,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                            }
                         }
-                        GlassPill(
-                            text = cmd.status,
-                            color = statusColor,
-                            onClick = {
-                                if (cmd.status == CommandStatus.PENDING.name) {
-                                    onAckCommand(cmd.id, CommandStatus.EXECUTED)
+
+                        Spacer(modifier = Modifier.height(10.dp))
+
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            FocusStatusBadge(
+                                text = if (dev.locked) strings.unlockDevice else strings.lockDevice,
+                                color = if (dev.locked) tokens.online else tokens.danger,
+                                icon = if (dev.locked) Icons.Rounded.LockOpen else Icons.Rounded.Lock,
+                                onClick = {
+                                    onSendCommand(
+                                        dev.id,
+                                        if (dev.locked) CommandType.UNLOCK_DEVICE else CommandType.LOCK_DEVICE,
+                                        dev.deviceName
+                                    )
+                                }
+                            )
+                            FocusStatusBadge(
+                                text = strings.blockAppRemotely,
+                                color = tokens.warning,
+                                icon = Icons.Rounded.Block,
+                                onClick = { blockTarget = dev }
+                            )
+                            IconButton(onClick = { renameTarget = dev }) {
+                                Icon(Icons.Rounded.Edit, contentDescription = strings.renameDevice, tint = tokens.textSecondary)
+                            }
+                            if (dev.id != currentDeviceId) {
+                                IconButton(onClick = { onRemoveDevice(dev.id) }) {
+                                    Icon(Icons.Rounded.Delete, contentDescription = strings.removeDevice, tint = tokens.danger)
                                 }
                             }
-                        )
-                    }
-                }
-            }
-        }
-
-        // Tamper audit log
-        item {
-            SectionTitleRow(title = strings.tamperLogTitle, icon = Icons.Filled.Security)
-        }
-        if (tamperEvents.isEmpty()) {
-            item {
-                GlassCard(modifier = Modifier.fillMaxWidth(), contentPadding = 14.dp) {
-                    Text(strings.noTamperEvents, style = MaterialTheme.typography.bodyMedium, color = tokens.textSecondary)
-                }
-            }
-        } else {
-            items(tamperEvents.take(5), key = { it.id }) { ev ->
-                GlassCard(modifier = Modifier.fillMaxWidth(), contentPadding = 14.dp) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .size(10.dp)
-                                .clip(CircleShape)
-                                .background(
-                                    when (ev.severity) {
-                                        "CRITICAL" -> tokens.danger
-                                        "WARNING" -> tokens.warning
-                                        else -> tokens.accent
-                                    }
-                                )
-                        )
-                        Column {
-                            Text(ev.eventType, style = MaterialTheme.typography.labelLarge, color = tokens.textPrimary)
-                            Text(ev.detail, style = MaterialTheme.typography.bodyMedium, color = tokens.textSecondary)
                         }
                     }
                 }
             }
-        }
+
+            // Command log grouped card
+            item {
+                FocusSectionHeader(title = strings.commandLogTitle, icon = Icons.Rounded.History)
+            }
+            if (commands.isEmpty()) {
+                item {
+                    FocusCard(modifier = Modifier.fillMaxWidth()) {
+                        Text(strings.noCommandsYet, style = MaterialTheme.typography.bodyMedium, color = tokens.textSecondary)
+                    }
+                }
+            } else {
+                item {
+                    val recent = commands.take(6)
+                    FocusGroupCard {
+                        recent.forEachIndexed { idx, cmd ->
+                            val statusColor = when (cmd.status) {
+                                CommandStatus.EXECUTED.name -> tokens.online
+                                CommandStatus.FAILED.name, CommandStatus.EXPIRED.name -> tokens.danger
+                                CommandStatus.DELIVERED.name -> tokens.accent
+                                else -> tokens.warning
+                            }
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 16.dp, vertical = 14.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = "${cmd.commandType} • ${cmd.payload}",
+                                        style = MaterialTheme.typography.titleSmall,
+                                        color = tokens.textPrimary
+                                    )
+                                    Text(
+                                        text = "sig: ${cmd.signatureHash.take(12)}…",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = tokens.textSecondary
+                                    )
+                                }
+                                FocusStatusBadge(
+                                    text = cmd.status,
+                                    color = statusColor,
+                                    onClick = {
+                                        if (cmd.status == CommandStatus.PENDING.name) {
+                                            onAckCommand(cmd.id, CommandStatus.EXECUTED)
+                                        }
+                                    }
+                                )
+                            }
+                            if (idx < recent.lastIndex) FocusRowDivider()
+                        }
+                    }
+                }
+            }
+
+            // Tamper audit log grouped card
+            item {
+                FocusSectionHeader(title = strings.tamperLogTitle, icon = Icons.Rounded.Security)
+            }
+            if (tamperEvents.isEmpty()) {
+                item {
+                    FocusCard(modifier = Modifier.fillMaxWidth()) {
+                        Text(strings.noTamperEvents, style = MaterialTheme.typography.bodyMedium, color = tokens.textSecondary)
+                    }
+                }
+            } else {
+                item {
+                    val recentEvents = tamperEvents.take(5)
+                    FocusGroupCard {
+                        recentEvents.forEachIndexed { idx, ev ->
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 16.dp, vertical = 14.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp)
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(10.dp)
+                                        .clip(CircleShape)
+                                        .background(
+                                            when (ev.severity) {
+                                                "CRITICAL" -> tokens.danger
+                                                "WARNING" -> tokens.warning
+                                                else -> tokens.accent
+                                            }
+                                        )
+                                )
+                                Column {
+                                    Text(ev.eventType, style = MaterialTheme.typography.labelLarge, color = tokens.textPrimary)
+                                    Text(ev.detail, style = MaterialTheme.typography.bodySmall, color = tokens.textSecondary)
+                                }
+                            }
+                            if (idx < recentEvents.lastIndex) FocusRowDivider()
+                        }
+                    }
+                }
+            }
 
             item { Spacer(modifier = Modifier.height(32.dp)) }
         }
@@ -412,6 +455,7 @@ fun DevicesScreen(
                         onValueChange = { name = it },
                         label = { Text(strings.deviceNameLabel) },
                         singleLine = true,
+                        shape = RoundedCornerShape(FocusRadius.md),
                         modifier = Modifier.fillMaxWidth()
                     )
                     OutlinedTextField(
@@ -419,11 +463,12 @@ fun DevicesScreen(
                         onValueChange = { model = it },
                         label = { Text(strings.deviceModelLabel) },
                         singleLine = true,
+                        shape = RoundedCornerShape(FocusRadius.md),
                         modifier = Modifier.fillMaxWidth()
                     )
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         DeviceRole.entries.forEach { r ->
-                            GlassPill(
+                            FocusStatusBadge(
                                 text = r.name,
                                 color = if (role == r) tokens.primary else tokens.textSecondary,
                                 onClick = { role = r }
@@ -433,10 +478,13 @@ fun DevicesScreen(
                 }
             },
             confirmButton = {
-                Button(onClick = {
-                    onPairDevice(name.ifBlank { "My Phone" }, model, selectedGroupId, role)
-                    showPairDialog = false
-                }) { Text(strings.confirm) }
+                Button(
+                    onClick = {
+                        onPairDevice(name.ifBlank { "My Phone" }, model, selectedGroupId, role)
+                        showPairDialog = false
+                    },
+                    shape = RoundedCornerShape(FocusRadius.pill)
+                ) { Text(strings.confirm) }
             },
             dismissButton = {
                 TextButton(onClick = { showPairDialog = false }) { Text(strings.cancel) }
@@ -455,14 +503,18 @@ fun DevicesScreen(
                     onValueChange = { groupName = it },
                     label = { Text(strings.addGroup) },
                     singleLine = true,
+                    shape = RoundedCornerShape(FocusRadius.md),
                     modifier = Modifier.fillMaxWidth()
                 )
             },
             confirmButton = {
-                Button(onClick = {
-                    if (groupName.isNotBlank()) onCreateGroup(groupName)
-                    showGroupDialog = false
-                }) { Text(strings.save) }
+                Button(
+                    onClick = {
+                        if (groupName.isNotBlank()) onCreateGroup(groupName)
+                        showGroupDialog = false
+                    },
+                    shape = RoundedCornerShape(FocusRadius.pill)
+                ) { Text(strings.save) }
             },
             dismissButton = {
                 TextButton(onClick = { showGroupDialog = false }) { Text(strings.cancel) }
@@ -480,14 +532,18 @@ fun DevicesScreen(
                     value = newName,
                     onValueChange = { newName = it },
                     singleLine = true,
+                    shape = RoundedCornerShape(FocusRadius.md),
                     modifier = Modifier.fillMaxWidth()
                 )
             },
             confirmButton = {
-                Button(onClick = {
-                    if (newName.isNotBlank()) onRenameDevice(target.id, newName)
-                    renameTarget = null
-                }) { Text(strings.save) }
+                Button(
+                    onClick = {
+                        if (newName.isNotBlank()) onRenameDevice(target.id, newName)
+                        renameTarget = null
+                    },
+                    shape = RoundedCornerShape(FocusRadius.pill)
+                ) { Text(strings.save) }
             },
             dismissButton = {
                 TextButton(onClick = { renameTarget = null }) { Text(strings.cancel) }
@@ -506,14 +562,18 @@ fun DevicesScreen(
                     onValueChange = { pkg = it },
                     label = { Text("Package ID") },
                     singleLine = true,
+                    shape = RoundedCornerShape(FocusRadius.md),
                     modifier = Modifier.fillMaxWidth()
                 )
             },
             confirmButton = {
-                Button(onClick = {
-                    onSendCommand(target.id, CommandType.BLOCK_APP, pkg)
-                    blockTarget = null
-                }) { Text(strings.confirm) }
+                Button(
+                    onClick = {
+                        onSendCommand(target.id, CommandType.BLOCK_APP, pkg)
+                        blockTarget = null
+                    },
+                    shape = RoundedCornerShape(FocusRadius.pill)
+                ) { Text(strings.confirm) }
             },
             dismissButton = {
                 TextButton(onClick = { blockTarget = null }) { Text(strings.cancel) }

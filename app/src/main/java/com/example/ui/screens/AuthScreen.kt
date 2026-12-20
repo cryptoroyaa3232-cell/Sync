@@ -5,7 +5,9 @@ import android.content.Context
 import android.content.ContextWrapper
 import android.util.Log
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -15,11 +17,15 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Language
-import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.rounded.Devices
+import androidx.compose.material.icons.rounded.Language
+import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material.icons.rounded.Shield
+import androidx.compose.material.icons.rounded.Sync
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -37,6 +43,11 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
@@ -51,9 +62,10 @@ import androidx.credentials.GetCredentialRequest
 import androidx.credentials.exceptions.GetCredentialCancellationException
 import com.example.R
 import com.example.data.model.AppLanguage
-import com.example.ui.components.GlassAmbientBackground
-import com.example.ui.components.GlassCard
-import com.example.ui.components.GlassPill
+import com.example.ui.components.FocusCard
+import com.example.ui.components.FocusStatusBadge
+import com.example.ui.components.FocusSurfaceBackground
+import com.example.ui.theme.FocusRadius
 import com.example.ui.theme.LocalAppLanguage
 import com.example.ui.theme.LocalAppStrings
 import com.example.ui.theme.LocalGlassTokens
@@ -205,6 +217,7 @@ fun AuthScreen(
     val tokens = LocalGlassTokens.current
     val strings = LocalAppStrings.current
     val lang = LocalAppLanguage.current
+    val isFa = lang == AppLanguage.FA
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val credentialManager = remember(context) { CredentialManager.create(context) }
@@ -222,7 +235,21 @@ fun AuthScreen(
         )
     }
 
-    GlassAmbientBackground {
+    val glowColor = tokens.primary.copy(alpha = if (tokens.isDark) 0.16f else 0.10f)
+
+    FocusSurfaceBackground(
+        modifier = Modifier.drawBehind {
+            drawCircle(
+                brush = Brush.radialGradient(
+                    colors = listOf(glowColor, Color.Transparent),
+                    center = Offset(size.width * 0.5f, size.height * 0.22f),
+                    radius = size.minDimension * 0.65f
+                ),
+                center = Offset(size.width * 0.5f, size.height * 0.22f),
+                radius = size.minDimension * 0.65f
+            )
+        }
+    ) {
         Column(
             modifier = Modifier
                 .fillMaxSize()
@@ -235,12 +262,12 @@ fun AuthScreen(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.End
             ) {
-                GlassPill(
-                    text = if (lang == AppLanguage.FA) "English" else "فارسی",
+                FocusStatusBadge(
+                    text = if (isFa) "English" else "فارسی",
                     color = tokens.primary,
-                    icon = Icons.Filled.Language,
+                    icon = Icons.Rounded.Language,
                     onClick = {
-                        onToggleLanguage(if (lang == AppLanguage.FA) AppLanguage.EN else AppLanguage.FA)
+                        onToggleLanguage(if (isFa) AppLanguage.EN else AppLanguage.FA)
                     },
                     modifier = Modifier.testTag("auth_language_toggle")
                 )
@@ -255,16 +282,16 @@ fun AuthScreen(
                     painter = painterResource(R.drawable.img_focussync_icon),
                     contentDescription = strings.appName,
                     modifier = Modifier
-                        .size(76.dp)
-                        .clip(RoundedCornerShape(20.dp)),
+                        .size(84.dp)
+                        .clip(RoundedCornerShape(24.dp)),
                     contentScale = ContentScale.Crop
                 )
 
                 Text(
                     text = strings.appName,
-                    style = MaterialTheme.typography.headlineLarge,
+                    style = MaterialTheme.typography.displaySmall,
                     color = tokens.textPrimary,
-                    fontWeight = FontWeight.SemiBold
+                    fontWeight = FontWeight.Bold
                 )
                 Text(
                     text = strings.tagline,
@@ -279,12 +306,34 @@ fun AuthScreen(
                     textAlign = TextAlign.Center
                 )
 
-                Spacer(modifier = Modifier.height(6.dp))
+                // Compact highlight row
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = 4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    AuthHighlightChip(
+                        icon = Icons.Rounded.Shield,
+                        label = if (isFa) "مسدودسازی فوری" else "Instant Block",
+                        modifier = Modifier.weight(1f)
+                    )
+                    AuthHighlightChip(
+                        icon = Icons.Rounded.Devices,
+                        label = if (isFa) "چنددستگاهی" else "Multi-Device",
+                        modifier = Modifier.weight(1f)
+                    )
+                    AuthHighlightChip(
+                        icon = Icons.Rounded.Sync,
+                        label = if (isFa) "حالت آفلاین" else "Offline Ready",
+                        modifier = Modifier.weight(1f)
+                    )
+                }
 
-                GlassCard(
+                FocusCard(
                     modifier = Modifier.fillMaxWidth(),
-                    cornerRadius = 24.dp,
-                    contentPadding = 20.dp
+                    cornerRadius = FocusRadius.hero,
+                    contentPadding = 22.dp
                 ) {
                     Column(
                         verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -313,14 +362,14 @@ fun AuthScreen(
                                 )
                             },
                             enabled = !isLoading,
-                            shape = RoundedCornerShape(14.dp),
+                            shape = RoundedCornerShape(FocusRadius.pill),
                             colors = ButtonDefaults.buttonColors(
                                 containerColor = tokens.primary,
                                 contentColor = MaterialTheme.colorScheme.onPrimary
                             ),
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .height(50.dp)
+                                .height(54.dp)
                                 .testTag("login_button")
                         ) {
                             if (isLoading) {
@@ -330,17 +379,21 @@ fun AuthScreen(
                                     color = MaterialTheme.colorScheme.onPrimary
                                 )
                             } else {
-                                Text(strings.signInWithGoogle, style = MaterialTheme.typography.titleSmall)
+                                Text(
+                                    strings.signInWithGoogle,
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.SemiBold
+                                )
                             }
                         }
 
                         OutlinedButton(
                             onClick = onContinueOffline,
                             enabled = !isLoading,
-                            shape = RoundedCornerShape(14.dp),
+                            shape = RoundedCornerShape(FocusRadius.pill),
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .height(48.dp)
+                                .height(50.dp)
                                 .testTag("continue_offline_button")
                         ) {
                             Text(
@@ -374,7 +427,7 @@ fun AuthScreen(
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     Icon(
-                        imageVector = Icons.Filled.Lock,
+                        imageVector = Icons.Rounded.Lock,
                         contentDescription = null,
                         tint = tokens.textSecondary,
                         modifier = Modifier
@@ -392,5 +445,36 @@ fun AuthScreen(
 
             Spacer(modifier = Modifier.height(12.dp))
         }
+    }
+}
+
+@Composable
+private fun AuthHighlightChip(
+    icon: ImageVector,
+    label: String,
+    modifier: Modifier = Modifier
+) {
+    val tokens = LocalGlassTokens.current
+    Column(
+        modifier = modifier
+            .clip(RoundedCornerShape(FocusRadius.lg))
+            .background(MaterialTheme.colorScheme.surfaceContainerLow)
+            .padding(vertical = 10.dp, horizontal = 6.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(4.dp)
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = null,
+            tint = tokens.primary,
+            modifier = Modifier.size(18.dp)
+        )
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall,
+            color = tokens.textPrimary,
+            maxLines = 1,
+            textAlign = TextAlign.Center
+        )
     }
 }

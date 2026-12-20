@@ -1,8 +1,5 @@
 package com.example.ui.components
 
-import android.graphics.RenderEffect
-import android.graphics.Shader
-import android.os.Build
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -30,25 +27,13 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.draw.shadow
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.asComposeRenderEffect
-import androidx.compose.ui.graphics.drawscope.translate
-import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.graphics.layer.GraphicsLayer
-import androidx.compose.ui.graphics.layer.drawLayer
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.layout.onGloballyPositioned
-import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
@@ -57,8 +42,12 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.ui.theme.FocusBlur
+import com.example.ui.theme.FocusElevation
 import com.example.ui.theme.FocusMotion
 import com.example.ui.theme.FocusRadius
+import com.example.ui.theme.GlassTier
+import com.example.ui.theme.LocalBlurEnabled
 import com.example.ui.theme.LocalGlassTokens
 import kotlin.math.roundToInt
 
@@ -71,8 +60,10 @@ data class CapsuleNavItem(
 )
 
 /**
- * Floating 4-tab capsule bottom navigation bar with real GPU RenderEffect backdrop blur
- * on Android 12+ and smooth swipe-linked indicator pill synced with HorizontalPager.
+ * Floating 4-tab capsule bottom navigation bar powered by Focus GlassPrimitives:
+ * live GPU RenderEffect backdrop blur on Android 12+, specular rim highlight,
+ * automatic translucent frosted fallback on older APIs or Power Saver, and
+ * smooth swipe-linked active indicator synced with HorizontalPager.
  */
 @Composable
 fun FloatingNavCapsule(
@@ -80,61 +71,19 @@ fun FloatingNavCapsule(
     selectedPage: Int,
     pageFraction: Float,
     onSelectPage: (Int) -> Unit,
-    backdropLayer: GraphicsLayer,
-    backdropOriginInRoot: Offset,
-    blurEnabled: Boolean,
     reduceMotion: Boolean,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    blurEnabled: Boolean = LocalBlurEnabled.current
 ) {
     val tokens = LocalGlassTokens.current
     val density = LocalDensity.current
     val capsuleShape = RoundedCornerShape(FocusRadius.pill)
     val isDark = tokens.isDark
 
-    var capsuleOriginInRoot by remember { mutableStateOf(Offset.Zero) }
-    val supportsRealBlur = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && blurEnabled
-    val blurRadiusPx = with(density) { 24.dp.toPx() }
-
-    val tintBrush = remember(isDark, supportsRealBlur) {
-        if (isDark) {
-            Brush.verticalGradient(
-                listOf(
-                    Color(0xFF1E2633).copy(alpha = if (supportsRealBlur) 0.68f else 0.92f),
-                    Color(0xFF131922).copy(alpha = if (supportsRealBlur) 0.78f else 0.96f)
-                )
-            )
-        } else {
-            Brush.verticalGradient(
-                listOf(
-                    Color(0xFFFFFFFF).copy(alpha = if (supportsRealBlur) 0.72f else 0.94f),
-                    Color(0xFFF3F6FC).copy(alpha = if (supportsRealBlur) 0.80f else 0.97f)
-                )
-            )
-        }
-    }
-
-    val borderBrush = remember(isDark) {
-        if (isDark) {
-            Brush.verticalGradient(
-                listOf(
-                    Color.White.copy(alpha = 0.24f),
-                    Color.White.copy(alpha = 0.08f)
-                )
-            )
-        } else {
-            Brush.verticalGradient(
-                listOf(
-                    Color.White.copy(alpha = 0.92f),
-                    Color(0xFFCBD5E1).copy(alpha = 0.55f)
-                )
-            )
-        }
-    }
-
     val indicatorColor = if (isDark) {
-        MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.88f)
+        MaterialTheme.colorScheme.primary.copy(alpha = 0.22f)
     } else {
-        MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.92f)
+        Color(0xFFDBE8FF).copy(alpha = 0.90f)
     }
 
     Box(
@@ -150,44 +99,37 @@ fun FloatingNavCapsule(
                 .fillMaxWidth()
                 .height(66.dp)
                 .shadow(
-                    elevation = if (isDark) 16.dp else 12.dp,
+                    elevation = FocusElevation.chrome,
                     shape = capsuleShape,
-                    ambientColor = Color.Black.copy(alpha = if (isDark) 0.45f else 0.14f),
-                    spotColor = Color.Black.copy(alpha = if (isDark) 0.45f else 0.16f)
+                    ambientColor = Color.Black.copy(alpha = if (isDark) 0.44f else 0.12f),
+                    spotColor = Color.Black.copy(alpha = if (isDark) 0.44f else 0.14f)
                 )
                 .clip(capsuleShape)
-                .onGloballyPositioned { coords ->
-                    capsuleOriginInRoot = coords.positionInRoot()
-                }
                 .testTag("bottom_navigation_bar")
         ) {
-            // Layer 1: Live blurred backdrop captured behind the capsule (Android 12+)
-            if (supportsRealBlur) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .graphicsLayer {
-                            renderEffect = RenderEffect
-                                .createBlurEffect(blurRadiusPx, blurRadiusPx, Shader.TileMode.CLAMP)
-                                .asComposeRenderEffect()
-                            clip = true
-                        }
-                        .drawWithContent {
-                            val dx = backdropOriginInRoot.x - capsuleOriginInRoot.x
-                            val dy = backdropOriginInRoot.y - capsuleOriginInRoot.y
-                            translate(left = dx, top = dy) {
-                                drawLayer(backdropLayer)
-                            }
-                        }
-                )
-            }
+            // Layer 1: Adaptive GPU backdrop blur behind capsule (Android 12+)
+            DynamicBlurBackdrop(
+                blurRadius = FocusBlur.strong,
+                enabled = blurEnabled,
+                modifier = Modifier.fillMaxSize()
+            )
 
-            // Layer 2: Translucent frosted surface tint + specular border
+            // Layer 2: Frosted glass gradient tint + specular edge highlight
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .background(brush = tintBrush, shape = capsuleShape)
-                    .border(width = 1.dp, brush = borderBrush, shape = capsuleShape)
+                    .background(
+                        brush = glassFillBrush(
+                            tokens = tokens,
+                            tier = if (blurEnabled) GlassTier.STRONG else GlassTier.SUBTLE
+                        ),
+                        shape = capsuleShape
+                    )
+                    .border(
+                        width = 1.dp,
+                        brush = specularBorderBrush(tokens),
+                        shape = capsuleShape
+                    )
             )
 
             // Layer 3: Sliding active indicator synced to HorizontalPager position
@@ -216,9 +158,10 @@ fun FloatingNavCapsule(
                 ) {
                     items.forEach { item ->
                         val selected = selectedPage == item.pageIndex
+                        val interactionSource = remember { MutableInteractionSource() }
                         val tint by animateColorAsState(
                             targetValue = if (selected) {
-                                MaterialTheme.colorScheme.onPrimaryContainer
+                                MaterialTheme.colorScheme.primary
                             } else {
                                 MaterialTheme.colorScheme.onSurfaceVariant
                             },
@@ -239,9 +182,10 @@ fun FloatingNavCapsule(
                             modifier = Modifier
                                 .weight(1f)
                                 .fillMaxHeight()
+                                .pressableScale(interactionSource, reduceMotion, targetScale = 0.94f)
                                 .clip(RoundedCornerShape(FocusRadius.pill))
                                 .clickable(
-                                    interactionSource = remember { MutableInteractionSource() },
+                                    interactionSource = interactionSource,
                                     indication = ripple(bounded = true),
                                     role = Role.Tab,
                                     onClick = { onSelectPage(item.pageIndex) }
@@ -268,6 +212,81 @@ fun FloatingNavCapsule(
                             )
                         }
                     }
+                }
+            }
+        }
+    }
+}
+
+/**
+ * Flat docked bottom navigation bar shown on Settings screens using centralized tokens.
+ */
+@Composable
+fun DockedNavBar(
+    items: List<CapsuleNavItem>,
+    selectedPage: Int,
+    onSelectPage: (Int) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val tokens = LocalGlassTokens.current
+    val bgColor = if (tokens.isDark) tokens.glassSurface else Color.White
+
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .background(bgColor)
+            .navigationBarsPadding()
+            .testTag("settings_docked_nav_bar")
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(1.dp)
+                .background(tokens.divider)
+        )
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(64.dp)
+                .padding(horizontal = 8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            items.forEach { item ->
+                val selected = selectedPage == item.pageIndex
+                val tint = if (selected) MaterialTheme.colorScheme.primary
+                else MaterialTheme.colorScheme.onSurfaceVariant
+
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxHeight()
+                        .clip(RoundedCornerShape(14.dp))
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = ripple(bounded = true),
+                            role = Role.Tab,
+                            onClick = { onSelectPage(item.pageIndex) }
+                        )
+                        .testTag("docked_${item.tag}"),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.Center
+                ) {
+                    Icon(
+                        imageVector = if (selected) item.selectedIcon else item.unselectedIcon,
+                        contentDescription = item.label,
+                        tint = tint,
+                        modifier = Modifier.size(22.dp)
+                    )
+                    Text(
+                        text = item.label,
+                        color = tint,
+                        fontSize = 11.sp,
+                        lineHeight = 13.sp,
+                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.padding(top = 2.dp, start = 4.dp, end = 4.dp)
+                    )
                 }
             }
         }

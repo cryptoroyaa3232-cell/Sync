@@ -1,11 +1,16 @@
 package com.example.ui.screens
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -14,6 +19,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -21,30 +27,27 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.AutoAwesome
-import androidx.compose.material.icons.filled.Bedtime
-import androidx.compose.material.icons.filled.Block
-import androidx.compose.material.icons.filled.Check
-import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.Devices
-import androidx.compose.material.icons.filled.NotificationsActive
-import androidx.compose.material.icons.filled.PlayArrow
-import androidx.compose.material.icons.filled.Refresh
-import androidx.compose.material.icons.filled.Schedule
-import androidx.compose.material.icons.filled.SelfImprovement
-import androidx.compose.material.icons.filled.Settings
-import androidx.compose.material.icons.filled.Shield
+import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.Bedtime
+import androidx.compose.material.icons.rounded.Bolt
+import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Devices
+import androidx.compose.material.icons.rounded.NotificationsActive
+import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.SuggestionChip
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -56,7 +59,11 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -65,6 +72,7 @@ import com.example.data.local.AppPreferences
 import com.example.data.model.AppLanguage
 import com.example.data.model.AppPolicy
 import com.example.data.model.DeviceRecord
+import com.example.data.model.DeviceStatus
 import com.example.data.model.FocusProfile
 import com.example.data.model.FocusSession
 import com.example.data.model.FocusSessionStatus
@@ -75,10 +83,12 @@ import com.example.data.model.SharedQuota
 import com.example.data.model.SmartRecommendation
 import com.example.data.model.SyncState
 import com.example.ui.components.FocusAppIcon
-import com.example.ui.components.FocusBarChart
 import com.example.ui.components.FocusCard
 import com.example.ui.components.FocusEmptyState
+import com.example.ui.components.FocusGroupCard
+import com.example.ui.components.FocusIconBadge
 import com.example.ui.components.FocusProgressRing
+import com.example.ui.components.FocusRowDivider
 import com.example.ui.components.FocusScreenHeader
 import com.example.ui.components.FocusSectionHeader
 import com.example.ui.components.FocusStatusBadge
@@ -86,10 +96,12 @@ import com.example.ui.components.FocusSyncPill
 import com.example.ui.i18n.formatDuration
 import com.example.ui.theme.FocusRadius
 import com.example.ui.theme.FocusSpacing
+import com.example.ui.theme.GlassTier
 import com.example.ui.theme.LocalAppLanguage
 import com.example.ui.theme.LocalAppStrings
 import com.example.ui.theme.LocalGlassTokens
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun DashboardScreen(
     devices: List<DeviceRecord>,
@@ -126,6 +138,7 @@ fun DashboardScreen(
     val tokens = LocalGlassTokens.current
     val strings = LocalAppStrings.current
     val lang = LocalAppLanguage.current
+    val isFa = lang == AppLanguage.FA
 
     var mindfulTarget by remember { mutableStateOf<AppPolicy?>(null) }
 
@@ -134,48 +147,80 @@ fun DashboardScreen(
     }
     val enabledPolicies = policies.filter { it.enabled }
     val totalDailyQuotaMin = enabledPolicies.filter { it.dailyLimitMinutes > 0L }.sumOf { it.dailyLimitMinutes }
-        .takeIf { it > 0L } ?: 240L
+        .takeIf { it > 0L } ?: prefs.dailyScreenTimeGoalMinutes.coerceAtLeast(60L)
     val totalConsumedMin = quotas.sumOf { it.consumedMinutes }
         .takeIf { it > 0L } ?: usageSummary.totalMinutesToday
     val remainingMin = (totalDailyQuotaMin - totalConsumedMin).coerceAtLeast(0L)
     val usedRatio = (totalConsumedMin.toFloat() / totalDailyQuotaMin.toFloat()).coerceIn(0f, 1f)
+    val usedPercent = (usedRatio * 100f).toInt().coerceIn(0, 100)
+    val onlineCount = devices.count { it.status == DeviceStatus.ONLINE.name }
+    val totalReservedMin = reservedQuotas.values.sum()
     val newRecs = recommendations.filter { it.status == RecommendationStatus.NEW.name }
+
+    val peakHourIndex = usageSummary.hourlyMinutes.indices.maxByOrNull { usageSummary.hourlyMinutes[it] } ?: 0
+    val peakHourMin = usageSummary.hourlyMinutes.getOrElse(peakHourIndex) { 0L }
 
     LazyColumn(
         modifier = modifier
             .fillMaxSize()
             .widthIn(max = 840.dp),
-        contentPadding = PaddingValues(horizontal = FocusSpacing.screenHorizontal, vertical = FocusSpacing.screenVertical),
-        verticalArrangement = Arrangement.spacedBy(FocusSpacing.md)
+        contentPadding = PaddingValues(
+            horizontal = FocusSpacing.screenHorizontal,
+            vertical = FocusSpacing.screenVertical
+        ),
+        verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
-        // Unified Home Header with Devices & Settings shortcuts (keeping bottom bar strictly 4 tabs)
+        // Exact Top Header: FocusSync wordmark + tagline, compact Devices & Settings icon buttons
         item {
             FocusScreenHeader(
                 title = strings.appName,
                 subtitle = strings.tagline,
                 trailing = {
-                    IconButton(
-                        onClick = onOpenDevices,
-                        modifier = Modifier.testTag("home_devices_button")
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = MaterialTheme.colorScheme.surfaceContainerLow,
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
                     ) {
-                        Icon(Icons.Filled.Devices, contentDescription = strings.navDevices, tint = tokens.textPrimary)
+                        IconButton(
+                            onClick = onOpenDevices,
+                            modifier = Modifier.testTag("home_devices_button")
+                        ) {
+                            Icon(
+                                Icons.Rounded.Devices,
+                                contentDescription = strings.navDevices,
+                                tint = tokens.textPrimary,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
                     }
-                    IconButton(
-                        onClick = onOpenSettings,
-                        modifier = Modifier.testTag("home_settings_button")
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = MaterialTheme.colorScheme.surfaceContainerLow,
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
                     ) {
-                        Icon(Icons.Filled.Settings, contentDescription = strings.navSettings, tint = tokens.textPrimary)
+                        IconButton(
+                            onClick = onOpenSettings,
+                            modifier = Modifier.testTag("home_settings_button")
+                        ) {
+                            Icon(
+                                Icons.Rounded.Settings,
+                                contentDescription = strings.navSettings,
+                                tint = tokens.textPrimary,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
                     }
                 }
             )
         }
 
-        // Compact connectivity + quick refresh strip
+        // Exact Wrapped Status Pills Row (Sync pill + connected devices + offline reserve + online quota refresh)
         item {
-            Row(
+            FlowRow(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 FocusSyncPill(
                     syncState = syncState,
@@ -183,39 +228,87 @@ fun DashboardScreen(
                     onClick = onForceSync,
                     modifier = Modifier.testTag("dashboard_sync_pill")
                 )
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                Surface(
+                    shape = RoundedCornerShape(FocusRadius.pill),
+                    color = MaterialTheme.colorScheme.surfaceContainerLow,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(FocusRadius.pill))
+                        .clickable(onClick = onOpenDevices)
                 ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                    ) {
+                        Icon(
+                            Icons.Rounded.Devices,
+                            contentDescription = null,
+                            tint = tokens.textPrimary,
+                            modifier = Modifier.size(14.dp)
+                        )
+                        Text(
+                            text = if (isFa) "$onlineCount/${devices.size.coerceAtLeast(onlineCount)} دستگاه متصل"
+                            else "$onlineCount/${devices.size.coerceAtLeast(onlineCount)} connected",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.Medium,
+                            color = tokens.textPrimary
+                        )
+                    }
+                }
+                if (totalReservedMin > 0L) {
                     FocusStatusBadge(
-                        text = "${devices.size} ${strings.devicesCount}",
-                        color = tokens.primary,
-                        icon = Icons.Filled.Devices,
-                        onClick = onOpenDevices
+                        text = "${strings.reservedPoolLabel}: ${formatDuration(totalReservedMin, strings)}",
+                        color = tokens.warning
                     )
-                    IconButton(
-                        onClick = onForceSync,
-                        modifier = Modifier.testTag("dashboard_refresh_button")
+                }
+                Surface(
+                    shape = RoundedCornerShape(FocusRadius.pill),
+                    color = tokens.primary.copy(alpha = 0.08f),
+                    border = BorderStroke(1.dp, tokens.primary.copy(alpha = 0.25f)),
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(FocusRadius.pill))
+                        .clickable(onClick = onForceSync)
+                        .testTag("dashboard_refresh_button")
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp)
                     ) {
                         if (isSyncing) {
-                            CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp, color = tokens.primary)
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(12.dp),
+                                strokeWidth = 1.6.dp,
+                                color = tokens.primary
+                            )
                         } else {
-                            Icon(Icons.Filled.Refresh, contentDescription = strings.syncNow, tint = tokens.textSecondary)
+                            Icon(
+                                Icons.Rounded.Refresh,
+                                contentDescription = strings.syncNow,
+                                tint = tokens.primary,
+                                modifier = Modifier.size(14.dp)
+                            )
                         }
+                        Text(
+                            text = if (isFa) "به‌روزرسانی سهمیه آنلاین" else "Refresh quota",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = tokens.primary
+                        )
                     }
                 }
             }
         }
 
-        // Offline mode notice
+        // Offline notice
         item {
             AnimatedVisibility(visible = syncState == SyncState.OFFLINE) {
                 FocusCard(
                     modifier = Modifier.fillMaxWidth(),
-                    cornerRadius = FocusRadius.md,
-                    contentPadding = FocusSpacing.md,
-                    containerColor = MaterialTheme.colorScheme.surfaceContainer,
-                    accentBorderColor = tokens.textSecondary.copy(alpha = 0.35f)
+                    cornerRadius = FocusRadius.lg,
+                    contentPadding = 12.dp,
+                    containerColor = MaterialTheme.colorScheme.surfaceContainer
                 ) {
                     Text(
                         text = strings.offlineModeActiveHint,
@@ -231,14 +324,13 @@ fun DashboardScreen(
             item {
                 FocusCard(
                     modifier = Modifier.fillMaxWidth(),
-                    cornerRadius = FocusRadius.md,
-                    contentPadding = FocusSpacing.md,
-                    accentBorderColor = tokens.accent.copy(alpha = 0.55f)
+                    cornerRadius = FocusRadius.lg,
+                    contentPadding = 12.dp,
+                    accentBorderColor = tokens.accent.copy(alpha = 0.5f)
                 ) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text(
                             text = "${strings.breakReminderMsg} (${breakAlertPolicy.appLabel})",
@@ -247,39 +339,32 @@ fun DashboardScreen(
                             modifier = Modifier.weight(1f)
                         )
                         IconButton(onClick = onDismissBreakAlert) {
-                            Icon(Icons.Filled.Close, contentDescription = strings.dismiss, tint = tokens.textSecondary)
+                            Icon(Icons.Rounded.Close, contentDescription = strings.dismiss, tint = tokens.textSecondary)
                         }
                     }
                 }
             }
         }
 
-        // UsageStats permission banner
+        // Usage access permission banner
         if (!hasUsagePermission) {
             item {
                 FocusCard(
                     modifier = Modifier.fillMaxWidth(),
-                    accentBorderColor = tokens.warning.copy(alpha = 0.55f),
+                    accentBorderColor = tokens.warning.copy(alpha = 0.45f),
                     contentPadding = FocusSpacing.lg
                 ) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(FocusSpacing.md)
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
-                        Box(
-                            modifier = Modifier
-                                .size(40.dp)
-                                .clip(CircleShape)
-                                .background(tokens.warning.copy(alpha = 0.14f)),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Icon(Icons.Filled.NotificationsActive, contentDescription = null, tint = tokens.warning)
-                        }
+                        FocusIconBadge(icon = Icons.Rounded.NotificationsActive, tint = tokens.warning, size = 44.dp)
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
                                 text = strings.usagePermBannerTitle,
                                 style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.SemiBold,
                                 color = tokens.textPrimary
                             )
                             Text(
@@ -289,10 +374,10 @@ fun DashboardScreen(
                             )
                         }
                     }
-                    Spacer(modifier = Modifier.height(FocusSpacing.sm))
+                    Spacer(modifier = Modifier.height(12.dp))
                     Button(
                         onClick = onGrantUsageAccess,
-                        shape = RoundedCornerShape(FocusRadius.sm),
+                        shape = RoundedCornerShape(FocusRadius.pill),
                         colors = ButtonDefaults.buttonColors(containerColor = tokens.warning),
                         modifier = Modifier.testTag("grant_usage_access_button")
                     ) {
@@ -302,205 +387,200 @@ fun DashboardScreen(
             }
         }
 
-        // Hero Screen Time Card
+        // EXACT Hero Screen Time Card (Centered big ring + Remaining text + 3 soft metric tiles)
         item {
+            val ringColor = when {
+                usedRatio >= 0.85f -> tokens.warning
+                else -> tokens.primary
+            }
             FocusCard(
                 modifier = Modifier.fillMaxWidth(),
-                cornerRadius = FocusRadius.xl,
-                contentPadding = FocusSpacing.xl
+                cornerRadius = FocusRadius.hero,
+                contentPadding = FocusSpacing.xl,
+                glassTier = GlassTier.MEDIUM
             ) {
-                Text(
-                    text = strings.dashboardHeroTitle,
-                    style = MaterialTheme.typography.labelLarge,
-                    color = tokens.textSecondary
-                )
-                Spacer(modifier = Modifier.height(FocusSpacing.md))
-                Row(
+                Column(
                     modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
+                    horizontalAlignment = Alignment.CenterHorizontally
                 ) {
                     FocusProgressRing(
                         progress = usedRatio,
+                        centerTopLabel = "$usedPercent%",
                         centerValue = formatDuration(totalConsumedMin, strings),
                         centerLabel = strings.usedToday,
-                        ringSize = 136.dp,
-                        strokeWidth = 11.dp,
-                        activeColor = if (usedRatio > 0.85f) tokens.danger else tokens.primary
+                        ringSize = 186.dp,
+                        strokeWidth = 12.dp,
+                        activeColor = ringColor
                     )
+
+                    Spacer(modifier = Modifier.height(22.dp))
+
                     Column(
-                        modifier = Modifier
-                            .weight(1f)
-                            .padding(start = FocusSpacing.lg),
-                        verticalArrangement = Arrangement.spacedBy(FocusSpacing.sm)
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalArrangement = Arrangement.spacedBy(2.dp)
                     ) {
-                        HomeMetricTile(
-                            label = strings.remaining,
-                            value = formatDuration(remainingMin, strings),
-                            color = if (remainingMin == 0L) tokens.danger else tokens.online
+                        Text(
+                            text = strings.dashboardHeroTitle,
+                            style = MaterialTheme.typography.labelLarge,
+                            color = tokens.textSecondary
                         )
-                        HomeMetricTile(
-                            label = strings.unlocksTodayLabel,
-                            value = "${usageSummary.unlockCountToday}",
-                            color = tokens.accent
-                        )
-                        FocusStatusBadge(
-                            text = "${enabledPolicies.size} ${strings.restrictedAppsTitle}",
-                            color = tokens.tertiary,
-                            icon = Icons.Filled.Shield,
-                            onClick = onOpenLimits
-                        )
-                    }
-                }
-                Spacer(modifier = Modifier.height(FocusSpacing.md))
-                LinearProgressIndicator(
-                    progress = { usedRatio },
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(6.dp)
-                        .clip(RoundedCornerShape(FocusRadius.pill)),
-                    color = if (usedRatio > 0.85f) tokens.danger else tokens.primary,
-                    trackColor = MaterialTheme.colorScheme.surfaceContainerHighest
-                )
-            }
-        }
-
-        // Smart Profile selector (Study / Work / Sleep / Personal)
-        item {
-            Column(verticalArrangement = Arrangement.spacedBy(FocusSpacing.xs)) {
-                Text(
-                    text = strings.smartProfileTitle,
-                    style = MaterialTheme.typography.labelLarge,
-                    color = tokens.textSecondary
-                )
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(FocusSpacing.sm)
-                ) {
-                    FocusProfile.entries.forEach { profile ->
-                        FilterChip(
-                            selected = prefs.activeProfile == profile,
-                            onClick = { onSelectProfile(profile) },
-                            label = {
-                                Text(if (lang == AppLanguage.FA) profile.labelFa else profile.labelEn)
-                            }
-                        )
-                    }
-                }
-            }
-        }
-
-        // Focus status + Quick Focus 1-tap presets
-        item {
-            FocusCard(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .testTag("dashboard_focus_card"),
-                onClick = onOpenFocus,
-                accentBorderColor = if (activeFocus != null) tokens.accent.copy(alpha = 0.55f) else null
-            ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(FocusSpacing.md),
-                        modifier = Modifier.weight(1f)
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .size(44.dp)
-                                .clip(RoundedCornerShape(FocusRadius.sm))
-                                .background(
-                                    (if (activeFocus != null) tokens.accent else tokens.primary).copy(alpha = 0.14f)
-                                ),
-                            contentAlignment = Alignment.Center
+                        Row(
+                            verticalAlignment = Alignment.Bottom,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
-                            Icon(
-                                imageVector = Icons.Filled.SelfImprovement,
-                                contentDescription = null,
-                                tint = if (activeFocus != null) tokens.accent else tokens.primary
-                            )
-                        }
-                        Column {
                             Text(
-                                text = if (activeFocus != null) strings.activeFocusBanner else strings.noActiveFocus,
-                                style = MaterialTheme.typography.titleSmall,
+                                text = formatDuration(remainingMin, strings),
+                                style = MaterialTheme.typography.headlineLarge,
+                                fontWeight = FontWeight.Bold,
                                 color = tokens.textPrimary
                             )
                             Text(
-                                text = if (activeFocus != null) {
-                                    val mins = focusSecondsLeft / 60L
-                                    val secs = focusSecondsLeft % 60L
-                                    "${activeFocus.title} • %02d:%02d".format(mins, secs)
-                                } else {
-                                    strings.focusSubtitle
-                                },
-                                style = MaterialTheme.typography.bodySmall,
+                                text = strings.remaining,
+                                style = MaterialTheme.typography.bodyMedium,
                                 color = tokens.textSecondary,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
+                                modifier = Modifier.padding(bottom = 4.dp)
                             )
                         }
                     }
-                    FocusStatusBadge(
-                        text = if (activeFocus != null) strings.active else strings.startFocusNow,
-                        color = if (activeFocus != null) tokens.online else tokens.primary,
-                        icon = if (activeFocus == null) Icons.Filled.PlayArrow else null
-                    )
-                }
-                if (activeFocus == null) {
-                    Spacer(modifier = Modifier.height(FocusSpacing.md))
+
+                    Spacer(modifier = Modifier.height(14.dp))
+
+                    // 3 soft gray stat tiles inside the Hero card
                     Row(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(FocusSpacing.sm),
-                        verticalAlignment = Alignment.CenterVertically
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
-                        Text(
-                            text = strings.quickFocusTitle,
-                            style = MaterialTheme.typography.labelMedium,
-                            color = tokens.textSecondary
+                        HeroMiniTile(
+                            label = strings.sharedQuotaPool,
+                            value = formatDuration(totalDailyQuotaMin, strings),
+                            modifier = Modifier.weight(1f)
                         )
-                        listOf(15L, 25L, 50L).forEach { mins ->
-                            SuggestionChip(
-                                onClick = { onQuickStartFocus(mins) },
-                                label = { Text("$mins ${strings.minutesShort}") },
-                                modifier = Modifier.testTag("quick_focus_${mins}_chip")
-                            )
-                        }
+                        HeroMiniTile(
+                            label = strings.unlocksTodayLabel,
+                            value = "${usageSummary.unlockCountToday}",
+                            modifier = Modifier.weight(1f)
+                        )
+                        HeroMiniTile(
+                            label = strings.launchesTodayLabel,
+                            value = "${usageSummary.totalLaunchesToday}",
+                            modifier = Modifier.weight(1f)
+                        )
                     }
                 }
             }
         }
 
-        // Sleep & Bedtime compact control
+        // EXACT Combined Quick Start + Bedtime Card
         item {
-            FocusCard(modifier = Modifier.fillMaxWidth(), contentPadding = FocusSpacing.md) {
+            val isRunning = activeFocus != null
+            FocusGroupCard(cornerRadius = FocusRadius.hero) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable(onClick = onOpenFocus)
+                        .padding(18.dp)
+                        .testTag("dashboard_focus_card")
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Bolt,
+                            contentDescription = null,
+                            tint = tokens.primary,
+                            modifier = Modifier.size(20.dp)
+                        )
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = if (isRunning) strings.activeFocusBanner else strings.quickFocusTitle,
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = tokens.textPrimary
+                            )
+                            Text(
+                                text = if (isRunning) {
+                                    val mins = focusSecondsLeft / 60L
+                                    val secs = focusSecondsLeft % 60L
+                                    "${activeFocus!!.title} • %02d:%02d".format(mins, secs)
+                                } else {
+                                    strings.noActiveFocus
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = tokens.textSecondary
+                            )
+                        }
+                        if (isRunning) {
+                            FocusStatusBadge(text = strings.active, color = tokens.online)
+                        }
+                    }
+
+                    if (!isRunning) {
+                        Spacer(modifier = Modifier.height(14.dp))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            listOf(15L, 25L, 50L).forEach { mins ->
+                                Surface(
+                                    shape = RoundedCornerShape(16.dp),
+                                    color = MaterialTheme.colorScheme.surfaceContainer,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .clip(RoundedCornerShape(16.dp))
+                                        .clickable { onQuickStartFocus(mins) }
+                                        .testTag("quick_focus_${mins}_chip")
+                                ) {
+                                    Column(
+                                        modifier = Modifier.padding(vertical = 12.dp),
+                                        horizontalAlignment = Alignment.CenterHorizontally,
+                                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.PlayArrow,
+                                            contentDescription = null,
+                                            tint = tokens.primary,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                        Text(
+                                            text = "${mins}m",
+                                            style = MaterialTheme.typography.labelLarge,
+                                            fontWeight = FontWeight.Bold,
+                                            color = tokens.textPrimary
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                FocusRowDivider()
                 Row(
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 18.dp, vertical = 14.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(FocusSpacing.md),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
                         modifier = Modifier.weight(1f)
                     ) {
-                        Box(
-                            modifier = Modifier
-                                .size(40.dp)
-                                .clip(RoundedCornerShape(FocusRadius.sm))
-                                .background(tokens.tertiary.copy(alpha = 0.14f)),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Icon(Icons.Filled.Bedtime, contentDescription = null, tint = tokens.tertiary)
-                        }
+                        FocusIconBadge(
+                            icon = Icons.Rounded.Bedtime,
+                            tint = tokens.tertiary,
+                            size = 38.dp,
+                            iconSize = 20.dp
+                        )
                         Column {
-                            Text(strings.bedtimeTitle, style = MaterialTheme.typography.titleSmall, color = tokens.textPrimary)
+                            Text(
+                                text = strings.bedtimeTitle,
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = tokens.textPrimary
+                            )
                             Text(
                                 text = strings.bedtimeWindowFmt.format(
                                     prefs.bedtimeStartMin / 60,
@@ -522,34 +602,94 @@ fun DashboardScreen(
             }
         }
 
-        // Hourly usage chart
+        // EXACT Smart Profile Pill Strip
         item {
-            FocusCard(modifier = Modifier.fillMaxWidth()) {
-                FocusSectionHeader(
-                    title = strings.hourlyUsageTitle,
-                    icon = Icons.Filled.Schedule
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    text = strings.smartProfileTitle,
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    color = tokens.textPrimary,
+                    modifier = Modifier.padding(horizontal = 4.dp)
                 )
-                Spacer(modifier = Modifier.height(FocusSpacing.md))
-                val bucketed = (0 until 12).map { i ->
-                    val h1 = usageSummary.hourlyMinutes.getOrElse(i * 2) { 0L }
-                    val h2 = usageSummary.hourlyMinutes.getOrElse(i * 2 + 1) { 0L }
-                    h1 + h2
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    FocusProfile.entries.forEach { profile ->
+                        val selected = prefs.activeProfile == profile
+                        Surface(
+                            shape = RoundedCornerShape(FocusRadius.pill),
+                            color = if (selected) tokens.primary else MaterialTheme.colorScheme.surfaceContainerLow,
+                            border = if (selected) null else BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(FocusRadius.pill))
+                                .clickable { onSelectProfile(profile) }
+                        ) {
+                            Text(
+                                text = if (isFa) profile.labelFa else profile.labelEn,
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.SemiBold,
+                                color = if (selected) MaterialTheme.colorScheme.onPrimary else tokens.textPrimary,
+                                modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp)
+                            )
+                        }
+                    }
                 }
-                FocusBarChart(
-                    values = bucketed,
-                    labels = listOf("00", "04", "08", "12", "16", "20", "24"),
-                    barColor = tokens.primary
+            }
+        }
+
+        // EXACT Hourly Usage Trend Card with Peak Highlight Badge
+        item {
+            FocusCard(
+                modifier = Modifier.fillMaxWidth(),
+                cornerRadius = FocusRadius.hero,
+                contentPadding = 18.dp
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = strings.hourlyUsageTitle,
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = tokens.textPrimary
+                    )
+                    if (peakHourMin > 0L) {
+                        Text(
+                            text = "%02d:00 • ${formatDuration(peakHourMin, strings)}".format(peakHourIndex),
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = tokens.primary
+                        )
+                    }
+                }
+                Spacer(modifier = Modifier.height(16.dp))
+                HourlyPeakBarChart(
+                    hourlyMinutes = usageSummary.hourlyMinutes,
+                    peakIndex = peakHourIndex,
+                    primaryColor = tokens.primary,
+                    mutedColor = tokens.primary.copy(alpha = 0.24f),
+                    gridColor = MaterialTheme.colorScheme.outlineVariant
                 )
             }
         }
 
-        // Restricted apps summary with real icons
+        // Restricted apps summary
         item {
             FocusSectionHeader(
                 title = strings.restrictedAppsTitle,
-                icon = Icons.Filled.Block,
+                icon = Icons.Rounded.Shield,
                 trailing = {
-                    FocusStatusBadge(text = strings.navLimits, color = tokens.primary, onClick = onOpenLimits)
+                    FocusStatusBadge(
+                        text = strings.navLimits,
+                        color = tokens.primary,
+                        onClick = onOpenLimits
+                    )
                 }
             )
         }
@@ -557,75 +697,92 @@ fun DashboardScreen(
         if (enabledPolicies.isEmpty()) {
             item {
                 FocusEmptyState(
-                    icon = Icons.Filled.Shield,
+                    icon = Icons.Rounded.Shield,
                     title = strings.noLimitsYet,
                     actionLabel = strings.addFirstLimit,
                     onAction = onOpenLimits
                 )
             }
         } else {
-            items(enabledPolicies.take(4), key = { it.id.ifBlank { it.packageId } }) { policy ->
-                val quota = quotas.firstOrNull { it.packageId == policy.packageId }
-                val used = quota?.consumedMinutes ?: usageSummary.perAppMinutes[policy.packageId] ?: 0L
-                val limit = policy.dailyLimitMinutes.coerceAtLeast(1L)
-                val ratio = (used.toFloat() / limit.toFloat()).coerceIn(0f, 1f)
-                val barColor = when {
-                    ratio >= 1f -> tokens.danger
-                    ratio >= 0.8f -> tokens.warning
-                    else -> tokens.primary
-                }
-                FocusCard(
-                    modifier = Modifier.fillMaxWidth(),
-                    contentPadding = FocusSpacing.md,
-                    onClick = {
-                        if (prefs.mindfulPauseEnabled && used < limit) mindfulTarget = policy
-                        else onPreviewShield(policy)
-                    }
-                ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(FocusSpacing.md),
-                            modifier = Modifier.weight(1f)
+            item {
+                val preview = enabledPolicies.take(4)
+                FocusGroupCard(cornerRadius = FocusRadius.hero) {
+                    preview.forEachIndexed { idx, policy ->
+                        val quota = quotas.firstOrNull { it.packageId == policy.packageId }
+                        val used = quota?.consumedMinutes ?: usageSummary.perAppMinutes[policy.packageId] ?: 0L
+                        val isZeroBlock = policy.dailyLimitMinutes == 0L
+                        val limit = policy.dailyLimitMinutes.coerceAtLeast(1L)
+                        val ratio = if (isZeroBlock) 1f else (used.toFloat() / limit.toFloat()).coerceIn(0f, 1f)
+                        val barColor = when {
+                            isZeroBlock || used >= limit -> tokens.danger
+                            ratio >= 0.8f -> tokens.warning
+                            else -> tokens.primary
+                        }
+                        val remaining = (policy.dailyLimitMinutes - used).coerceAtLeast(0L)
+
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable {
+                                    if (prefs.mindfulPauseEnabled && !isZeroBlock && used < limit) {
+                                        mindfulTarget = policy
+                                    } else {
+                                        onPreviewShield(policy)
+                                    }
+                                }
+                                .padding(horizontal = 16.dp, vertical = 14.dp)
                         ) {
-                            FocusAppIcon(packageId = policy.packageId, label = policy.appLabel, size = 40.dp)
-                            Column {
-                                Text(
-                                    text = policy.appLabel,
-                                    style = MaterialTheme.typography.titleSmall,
-                                    color = tokens.textPrimary
-                                )
-                                val reservedNote = if (syncState == SyncState.OFFLINE && policy.sharedQuota) {
-                                    val r = reservedQuotas[policy.packageId] ?: 0L
-                                    " • ${strings.reservedPoolLabel} $r ${strings.minutesShort}"
-                                } else ""
-                                Text(
-                                    text = "${if (policy.sharedQuota) strings.sharedQuotaPool else strings.deviceSpecificLabel} • $used / $limit ${strings.minutesShort}$reservedNote",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = tokens.textSecondary
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    FocusAppIcon(packageId = policy.packageId, label = policy.appLabel, size = 40.dp)
+                                    Column {
+                                        Text(
+                                            text = policy.appLabel,
+                                            style = MaterialTheme.typography.titleSmall,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = tokens.textPrimary
+                                        )
+                                        Text(
+                                            text = if (isZeroBlock) {
+                                                if (isFa) "مسدودسازی فوری (۰ دقیقه)" else "Instant block (0 min)"
+                                            } else {
+                                                "${if (policy.sharedQuota) strings.sharedQuotaPool else strings.deviceSpecificLabel} • $used / ${policy.dailyLimitMinutes} ${strings.minutesShort}"
+                                            },
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = tokens.textSecondary,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                }
+                                FocusStatusBadge(
+                                    text = if (isZeroBlock || remaining == 0L) strings.locked else "$remaining ${strings.minutesShort}",
+                                    color = barColor
                                 )
                             }
+                            Spacer(modifier = Modifier.height(10.dp))
+                            LinearProgressIndicator(
+                                progress = { ratio },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(5.dp)
+                                    .clip(RoundedCornerShape(FocusRadius.pill)),
+                                color = barColor,
+                                trackColor = MaterialTheme.colorScheme.surfaceContainerHighest
+                            )
                         }
-                        if (used >= limit) {
-                            FocusStatusBadge(text = strings.locked, color = tokens.danger)
-                        } else {
-                            FocusStatusBadge(text = "${limit - used} ${strings.minutesShort}", color = barColor)
+                        if (idx < preview.lastIndex) {
+                            FocusRowDivider(startIndent = 68.dp)
                         }
                     }
-                    Spacer(modifier = Modifier.height(FocusSpacing.sm))
-                    LinearProgressIndicator(
-                        progress = { ratio },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(6.dp)
-                            .clip(RoundedCornerShape(FocusRadius.pill)),
-                        color = barColor,
-                        trackColor = MaterialTheme.colorScheme.surfaceContainerHighest
-                    )
                 }
             }
         }
@@ -634,7 +791,7 @@ fun DashboardScreen(
         item {
             FocusSectionHeader(
                 title = strings.smartRecsTitle,
-                icon = Icons.Filled.AutoAwesome,
+                icon = Icons.Rounded.AutoAwesome,
                 trailing = {
                     Button(
                         onClick = onAnalyzeHabits,
@@ -644,10 +801,14 @@ fun DashboardScreen(
                         modifier = Modifier.testTag("analyze_habits_button")
                     ) {
                         if (isAnalyzingRecs) {
-                            CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = MaterialTheme.colorScheme.onPrimary)
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(16.dp),
+                                strokeWidth = 2.dp,
+                                color = MaterialTheme.colorScheme.onPrimary
+                            )
                         } else {
-                            Icon(Icons.Filled.AutoAwesome, contentDescription = null, modifier = Modifier.size(15.dp))
-                            Spacer(modifier = Modifier.size(6.dp))
+                            Icon(Icons.Rounded.AutoAwesome, contentDescription = null, modifier = Modifier.size(15.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
                             Text(strings.analyzeHabits, style = MaterialTheme.typography.labelLarge)
                         }
                     }
@@ -657,7 +818,7 @@ fun DashboardScreen(
 
         if (newRecs.isEmpty()) {
             item {
-                FocusCard(modifier = Modifier.fillMaxWidth(), contentPadding = FocusSpacing.lg) {
+                FocusCard(modifier = Modifier.fillMaxWidth(), cornerRadius = FocusRadius.hero) {
                     Text(
                         text = strings.apiKeyHint,
                         style = MaterialTheme.typography.bodySmall,
@@ -667,7 +828,7 @@ fun DashboardScreen(
             }
         } else {
             items(newRecs.take(3), key = { it.id }) { rec ->
-                FocusCard(modifier = Modifier.fillMaxWidth(), contentPadding = FocusSpacing.lg) {
+                FocusCard(modifier = Modifier.fillMaxWidth(), cornerRadius = FocusRadius.hero) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
@@ -676,6 +837,7 @@ fun DashboardScreen(
                         Text(
                             text = rec.title,
                             style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.SemiBold,
                             color = tokens.textPrimary,
                             modifier = Modifier.weight(1f)
                         )
@@ -690,25 +852,25 @@ fun DashboardScreen(
                         style = MaterialTheme.typography.bodySmall,
                         color = tokens.textSecondary
                     )
-                    Spacer(modifier = Modifier.height(10.dp))
-                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Spacer(modifier = Modifier.height(12.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Button(
                             onClick = { onApplyRecommendation(rec) },
-                            shape = RoundedCornerShape(FocusRadius.sm),
-                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
+                            shape = RoundedCornerShape(FocusRadius.pill),
+                            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
                             modifier = Modifier.testTag("apply_rec_button")
                         ) {
-                            Icon(Icons.Filled.Check, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Spacer(modifier = Modifier.size(6.dp))
+                            Icon(Icons.Rounded.Check, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
                             Text(strings.applyLimit)
                         }
                         OutlinedButton(
                             onClick = { onDismissRecommendation(rec.id) },
-                            shape = RoundedCornerShape(FocusRadius.sm),
-                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp)
+                            shape = RoundedCornerShape(FocusRadius.pill),
+                            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp)
                         ) {
-                            Icon(Icons.Filled.Close, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Spacer(modifier = Modifier.size(4.dp))
+                            Icon(Icons.Rounded.Close, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(4.dp))
                             Text(strings.dismiss)
                         }
                     }
@@ -725,10 +887,13 @@ fun DashboardScreen(
             title = { Text(strings.mindfulPromptTitle) },
             text = { Text("${strings.mindfulPromptBody}\n\n${policy.appLabel}") },
             confirmButton = {
-                Button(onClick = {
-                    mindfulTarget = null
-                    onPreviewShield(policy)
-                }) { Text(strings.confirm) }
+                Button(
+                    onClick = {
+                        mindfulTarget = null
+                        onPreviewShield(policy)
+                    },
+                    shape = RoundedCornerShape(FocusRadius.pill)
+                ) { Text(strings.confirm) }
             },
             dismissButton = {
                 TextButton(onClick = { mindfulTarget = null }) { Text(strings.cancel) }
@@ -738,24 +903,103 @@ fun DashboardScreen(
 }
 
 @Composable
-private fun HomeMetricTile(
+private fun HeroMiniTile(
     label: String,
     value: String,
-    color: Color
+    modifier: Modifier = Modifier
 ) {
     val tokens = LocalGlassTokens.current
-    FocusCard(
-        modifier = Modifier.fillMaxWidth(),
-        cornerRadius = FocusRadius.md,
-        contentPadding = 10.dp,
-        containerColor = MaterialTheme.colorScheme.surfaceContainer
+    Column(
+        modifier = modifier
+            .clip(RoundedCornerShape(16.dp))
+            .background(MaterialTheme.colorScheme.surfaceContainer)
+            .padding(horizontal = 10.dp, vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp)
     ) {
-        Text(text = label, style = MaterialTheme.typography.labelSmall, color = tokens.textSecondary)
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall,
+            color = tokens.textSecondary,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
         Text(
             text = value,
-            style = MaterialTheme.typography.titleMedium,
+            style = MaterialTheme.typography.titleSmall,
             fontWeight = FontWeight.Bold,
-            color = color
+            color = tokens.textPrimary,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
         )
+    }
+}
+
+@Composable
+private fun HourlyPeakBarChart(
+    hourlyMinutes: List<Long>,
+    peakIndex: Int,
+    primaryColor: Color,
+    mutedColor: Color,
+    gridColor: Color
+) {
+    val data = if (hourlyMinutes.size >= 24) hourlyMinutes.take(24)
+    else List(24) { i -> hourlyMinutes.getOrElse(i) { 0L } }
+    val maxVal = (data.maxOrNull() ?: 0L).coerceAtLeast(1L)
+
+    Column(modifier = Modifier.fillMaxWidth()) {
+        Canvas(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(124.dp)
+        ) {
+            val dash = PathEffect.dashPathEffect(floatArrayOf(6f, 6f), 0f)
+            // 2 subtle horizontal guide lines
+            listOf(0.25f, 0.62f).forEach { frac ->
+                drawLine(
+                    color = gridColor,
+                    start = Offset(0f, size.height * frac),
+                    end = Offset(size.width, size.height * frac),
+                    strokeWidth = 1.5f,
+                    pathEffect = dash
+                )
+            }
+            // Baseline
+            drawLine(
+                color = gridColor,
+                start = Offset(0f, size.height),
+                end = Offset(size.width, size.height),
+                strokeWidth = 1.8f
+            )
+            val slotW = size.width / 24f
+            val barW = (slotW * 0.56f).coerceIn(4f, 16f)
+            data.forEachIndexed { i, value ->
+                val ratio = (value.toFloat() / maxVal.toFloat()).coerceIn(0f, 1f)
+                val barH = if (value == 0L) 6f else (ratio * (size.height - 8f)).coerceAtLeast(8f)
+                val left = i * slotW + (slotW - barW) / 2f
+                drawRoundRect(
+                    color = when {
+                        i == peakIndex && value > 0L -> primaryColor
+                        value == 0L -> gridColor
+                        else -> mutedColor
+                    },
+                    topLeft = Offset(left, size.height - barH),
+                    size = Size(barW, barH),
+                    cornerRadius = CornerRadius(barW / 2f, barW / 2f)
+                )
+            }
+        }
+        Spacer(modifier = Modifier.height(6.dp))
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            listOf("00", "04", "08", "12", "16", "20", "23").forEach { lbl ->
+                Text(
+                    text = lbl,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        }
     }
 }

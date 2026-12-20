@@ -215,7 +215,7 @@ data class AppStrings(
 )
 
 val PersianStrings = AppStrings(
-    appName = "FocusSync",
+    appName = "Focus",
     tagline = "یک حساب. تمام دستگاه‌ها. یک تمرکز.",
     authSubtitle = "مدیریت هوشمند زمان، سهمیه مشترک بین تمام گوشی‌ها و تمرکز عمیق هماهنگ.",
     signInWithGoogle = "ورود با حساب Google",
@@ -420,7 +420,7 @@ val PersianStrings = AppStrings(
 )
 
 val EnglishStrings = AppStrings(
-    appName = "FocusSync",
+    appName = "Focus",
     tagline = "One Account. All Devices. One Focus.",
     authSubtitle = "Smart screen-time control, shared quotas across every phone, and synchronized deep focus.",
     signInWithGoogle = "Sign in with Google",
@@ -474,7 +474,7 @@ val EnglishStrings = AppStrings(
     sourceGemini = "Gemini",
     sourceLocal = "Local Analysis",
     usagePermBannerTitle = "Usage Access Required",
-    usagePermBannerBody = "Enable Usage Access so FocusSync can track real app usage on this device.",
+    usagePermBannerBody = "Enable Usage Access so Focus can track real app usage on this device.",
     grantAccess = "Enable Access",
     bedtimeTitle = "Sleep & Bedtime Schedule",
     bedtimeSubtitle = "Auto-limit distracting apps and wind down at night",

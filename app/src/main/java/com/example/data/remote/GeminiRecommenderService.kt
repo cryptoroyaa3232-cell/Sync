@@ -62,7 +62,7 @@ class GeminiRecommenderService {
 
         val langLabel = if (language == AppLanguage.FA) "Persian (Farsi)" else "English"
         val prompt = """
-You are a concise digital wellbeing analyst inside FocusSync.
+You are a concise digital wellbeing analyst inside Focus.
 Analyze these anonymized multi-device usage aggregates (never request or assume private content):
 - Connected devices: $deviceCount
 - Total daily usage across devices: $totalDailyMinutes minutes

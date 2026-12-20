@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -43,6 +44,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -147,136 +149,95 @@ fun LimitsDashboardView(
         contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
-        // Minimal Header
+        // Video Frame 00:01 Header: bold title + solid green "+ محدودیت جدید" pill
         item {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 4.dp, vertical = 4.dp),
+                    .padding(horizontal = 2.dp, vertical = 4.dp),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
-                    text = if (isFa) "محدودیت‌ها" else "Limits",
+                    text = if (isFa) "محدودیت برنامه‌ها" else "App limits",
                     style = MaterialTheme.typography.headlineMedium,
                     fontWeight = FontWeight.Bold,
-                    color = WellbeingPalette.primaryText()
+                    color = WellbeingPalette.primaryText(),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
                 )
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    IconButton(
-                        onClick = onCreateTimer,
-                        modifier = Modifier.testTag("limits_add_timer_icon")
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Add,
-                            contentDescription = if (isFa) "ایجاد محدودیت جدید" else "Add limit",
-                            tint = WellbeingPalette.primaryText()
-                        )
-                    }
-                    IconButton(
-                        onClick = onOpenActiveLimits,
-                        modifier = Modifier.testTag("limits_view_all_icon")
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Tune,
-                            contentDescription = if (isFa) "مدیریت محدودیت‌ها" else "Manage limits",
-                            tint = WellbeingPalette.primaryText()
-                        )
-                    }
+                Spacer(modifier = Modifier.width(8.dp))
+                Button(
+                    onClick = onCreateTimer,
+                    shape = RoundedCornerShape(999.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = WellbeingPalette.addGreen,
+                        contentColor = Color.White
+                    ),
+                    elevation = ButtonDefaults.buttonElevation(0.dp, 0.dp),
+                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("limits_quick_create_button")
+                ) {
+                    Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        text = if (isFa) "محدودیت جدید" else "New limit",
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1
+                    )
                 }
             }
         }
 
-        // Quick Screen-Time Goal Banner (like reference top card)
+        // Video Card 1: Centered thick multi-segment donut + Most used apps inside same card
         item {
             WellbeingCard {
                 Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(vertical = 8.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(18.dp)
                 ) {
-                    Text(
-                        text = if (totalToday >= dailyGoalMinutes) {
-                            if (isFa) "به سقف هدف روزانه رسیدید" else "Daily screen time goal reached"
-                        } else {
-                            if (isFa) "زمان باقی‌مانده از هدف امروز" else "Remaining in today's goal"
-                        },
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.Bold,
-                        color = WellbeingPalette.selectedBlue
-                    )
-                    Text(
-                        text = if (isFa) {
-                            "${formatDuration(goalRemaining, strings)} از ${formatDuration(dailyGoalMinutes, strings)} باقی مانده"
-                        } else {
-                            "${formatDuration(goalRemaining, strings)} left of ${formatDuration(dailyGoalMinutes, strings)}"
-                        },
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = WellbeingPalette.secondaryText()
-                    )
-                    Spacer(modifier = Modifier.height(2.dp))
-                    Button(
-                        onClick = onCreateTimer,
-                        shape = RoundedCornerShape(999.dp),
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = WellbeingPalette.subtleSurface(),
-                            contentColor = WellbeingPalette.primaryText()
-                        ),
-                        elevation = ButtonDefaults.buttonElevation(0.dp, 0.dp),
+                    Box(
                         modifier = Modifier
-                            .height(44.dp)
-                            .testTag("limits_quick_create_button")
+                            .fillMaxWidth()
+                            .padding(top = 6.dp, bottom = 2.dp),
+                        contentAlignment = Alignment.Center
                     ) {
-                        Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text(
-                            text = if (isFa) "ایجاد محدودیت جدید" else "Set new timer",
-                            fontWeight = FontWeight.SemiBold
+                        WellbeingDonutChart(
+                            slices = donutSlices,
+                            modifier = Modifier.size(196.dp),
+                            strokeWidth = 22.dp
                         )
-                    }
-                }
-            }
-        }
-
-        // Screen time today + Donut chart + Top 3 apps
-        item {
-            WellbeingCard {
-                Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
-                    Text(
-                        text = if (isFa) "زمان استفاده امروز" else "Screen time today",
-                        style = MaterialTheme.typography.labelLarge,
-                        color = WellbeingPalette.secondaryText()
-                    )
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
                             Text(
                                 text = formatDuration(totalToday, strings),
-                                fontSize = 32.sp,
-                                lineHeight = 36.sp,
+                                fontSize = 26.sp,
+                                lineHeight = 30.sp,
                                 fontWeight = FontWeight.Bold,
                                 color = WellbeingPalette.primaryText()
                             )
+                            Spacer(modifier = Modifier.height(2.dp))
                             Text(
-                                text = if (isFa) "${activeRules.size} محدودیت فعال" else "${activeRules.size} active timers",
-                                style = MaterialTheme.typography.bodySmall,
+                                text = if (isFa) "مصرف امروز" else "Used today",
+                                style = MaterialTheme.typography.labelMedium,
                                 color = WellbeingPalette.secondaryText()
                             )
                         }
-                        WellbeingDonutChart(
-                            slices = donutSlices,
-                            modifier = Modifier.size(104.dp),
-                            strokeWidth = 17.dp
-                        )
                     }
 
-                    if (topApps.isNotEmpty()) {
-                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    HorizontalDivider(color = WellbeingPalette.hairlineDivider())
+
+                    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                        Text(
+                            text = if (isFa) "پرمصرف‌ترین برنامه‌ها" else "Most used apps",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = WellbeingPalette.primaryText()
+                        )
+                        if (topApps.isNotEmpty()) {
                             topApps.forEachIndexed { idx, (app, mins) ->
                                 val barColor = WellbeingPalette.segmentColors.getOrElse(idx) { Color(0xFF94A3B8) }
                                 Row(
@@ -285,43 +246,123 @@ fun LimitsDashboardView(
                                 ) {
                                     Box(
                                         modifier = Modifier
-                                            .width(4.dp)
-                                            .height(22.dp)
-                                            .clip(RoundedCornerShape(2.dp))
+                                            .size(8.dp)
+                                            .clip(CircleShape)
                                             .background(barColor)
                                     )
                                     Spacer(modifier = Modifier.width(10.dp))
                                     FocusAppIcon(
                                         packageId = app.packageId,
                                         label = app.label,
-                                        size = 24.dp
+                                        size = 32.dp
                                     )
                                     Spacer(modifier = Modifier.width(10.dp))
                                     Text(
                                         text = app.label,
                                         style = MaterialTheme.typography.bodyMedium,
+                                        fontWeight = FontWeight.Medium,
                                         color = WellbeingPalette.primaryText(),
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis,
                                         modifier = Modifier.weight(1f)
                                     )
+                                    Spacer(modifier = Modifier.width(8.dp))
                                     Text(
                                         text = formatDuration(mins, strings),
                                         style = MaterialTheme.typography.bodyMedium,
-                                        fontWeight = FontWeight.SemiBold,
-                                        color = WellbeingPalette.primaryText()
+                                        fontWeight = FontWeight.Bold,
+                                        color = WellbeingPalette.selectedBlue
                                     )
                                 }
                             }
+                        } else {
+                            Text(
+                                text = if (isFa) "با فعال‌سازی دسترسی مصرف، پرمصرف‌ترین برنامه‌ها نمایش داده می‌شوند."
+                                else "Grant Usage Access to see your most used apps today.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = WellbeingPalette.secondaryText()
+                            )
                         }
-                    } else {
-                        Text(
-                            text = if (isFa) "با فعال‌سازی دسترسی مصرف، پرمصرف‌ترین برنامه‌ها نمایش داده می‌شوند."
-                            else "Grant Usage Access to see your most used apps today.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = WellbeingPalette.secondaryText()
-                        )
                     }
+                }
+            }
+        }
+
+        // Video Card 2: Screen time goal arc gauge immediately below Card 1
+        item {
+            WellbeingCard {
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = if (isFa) "هدف زمان صفحه‌نمایش" else "Screen time goal",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = WellbeingPalette.primaryText()
+                        )
+                        Surface(
+                            onClick = { showGoalEditor = true },
+                            shape = RoundedCornerShape(999.dp),
+                            color = WellbeingPalette.subtleSurface(),
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .testTag("limits_goal_pill")
+                        ) {
+                            Text(
+                                text = if (isFa) "ویرایش" else "Edit",
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.SemiBold,
+                                color = WellbeingPalette.primaryText(),
+                                modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
+                            )
+                        }
+                    }
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(150.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        ScreenTimeGoalArc(
+                            progress = goalProgress,
+                            modifier = Modifier.size(width = 224.dp, height = 142.dp),
+                            strokeWidth = 18.dp,
+                            arcColor = if (goalProgress >= 1f) Color(0xFFEF4444) else Color(0xFFF59E0B)
+                        )
+                        Column(
+                            modifier = Modifier.padding(top = 24.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally
+                        ) {
+                            Text(
+                                text = formatDuration(dailyGoalMinutes, strings),
+                                fontSize = 26.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = WellbeingPalette.primaryText()
+                            )
+                            Text(
+                                text = if (isFa) "سقف روزانه" else "Daily limit",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = WellbeingPalette.secondaryText()
+                            )
+                        }
+                    }
+                    Text(
+                        text = if (totalToday >= dailyGoalMinutes) {
+                            if (isFa) "به سقف هدف روزانه رسیدید" else "Daily screen time goal reached"
+                        } else {
+                            if (isFa) "${formatDuration(goalRemaining, strings)} از هدف امروز باقی مانده"
+                            else "${formatDuration(goalRemaining, strings)} remaining in today's goal"
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = WellbeingPalette.secondaryText()
+                    )
                 }
             }
         }
@@ -528,66 +569,7 @@ fun LimitsDashboardView(
             }
         }
 
-        // Screen time goal arc gauge card (matching reference!)
-        item {
-            WellbeingCard {
-                Column(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Text(
-                        text = if (isFa) "هدف زمان صفحه" else "Screen time goal",
-                        style = MaterialTheme.typography.labelLarge,
-                        color = WellbeingPalette.secondaryText(),
-                        modifier = Modifier.align(Alignment.Start)
-                    )
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(150.dp),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        ScreenTimeGoalArc(
-                            progress = goalProgress,
-                            modifier = Modifier.size(width = 220.dp, height = 140.dp),
-                            strokeWidth = 18.dp
-                        )
-                        Column(
-                            modifier = Modifier.padding(top = 28.dp),
-                            horizontalAlignment = Alignment.CenterHorizontally
-                        ) {
-                            Text(
-                                text = formatDuration(goalRemaining, strings),
-                                fontSize = 26.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = WellbeingPalette.primaryText()
-                            )
-                            Text(
-                                text = if (isFa) "باقی‌مانده" else "Remaining",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = WellbeingPalette.secondaryText()
-                            )
-                        }
-                    }
-                    Surface(
-                        onClick = { showGoalEditor = true },
-                        shape = RoundedCornerShape(999.dp),
-                        color = WellbeingPalette.subtleSurface(),
-                        modifier = Modifier.testTag("limits_goal_pill")
-                    ) {
-                        Text(
-                            text = if (isFa) "هدف ${formatDuration(dailyGoalMinutes, strings)}"
-                            else "Goal ${formatDuration(dailyGoalMinutes, strings)}",
-                            style = MaterialTheme.typography.titleSmall,
-                            fontWeight = FontWeight.SemiBold,
-                            color = WellbeingPalette.primaryText(),
-                            modifier = Modifier.padding(horizontal = 24.dp, vertical = 12.dp)
-                        )
-                    }
-                }
-            }
-        }
+        // (Screen time goal arc card moved immediately below Card 1 to match video frame 00:01)
 
         // Active Schedules & Advanced Tools (clean, uncluttered)
         item {

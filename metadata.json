@@ -1,6 +1,6 @@
 {
-  "name": "FocusSync",
-  "description": "Multi-device digital wellbeing platform with shared app quotas, remote blocking, cross-device focus sessions, offline enforcement, and Liquid Glass Persian RTL/English LTR UI.",
+  "name": "Focus",
+  "description": "Unified native Android digital wellbeing app with shared app quotas, 0-minute instant limits, cross-device focus sessions, offline Room enforcement, Firebase sync, and a glassmorphic Jetpack Compose Design System with adaptive dynamic blur and light/dark color tokens.",
   "requestFramePermissions": [],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
 }

@@ -54,6 +54,7 @@ import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.material3.VerticalDivider
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -65,13 +66,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.drawWithContent
-import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.layer.drawLayer
-import androidx.compose.ui.graphics.rememberGraphicsLayer
-import androidx.compose.ui.layout.onGloballyPositioned
-import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
@@ -101,8 +96,10 @@ import com.example.enforcement.NetworkMonitor
 import com.example.enforcement.NotificationHelper
 import com.example.enforcement.UsageMonitor
 import com.example.ui.components.CapsuleNavItem
+import com.example.ui.components.DockedNavBar
 import com.example.ui.components.FloatingNavCapsule
 import com.example.ui.components.FocusSurfaceBackground
+import com.example.ui.components.backdropSource
 import com.example.ui.screens.AnalyticsScreen
 import com.example.ui.screens.AuthScreen
 import com.example.ui.screens.BlockShieldDialog
@@ -115,6 +112,10 @@ import com.example.ui.screens.signOutUser
 import com.example.ui.theme.FocusMotion
 import com.example.ui.theme.FocusSyncTheme
 import com.example.ui.theme.LocalAppStrings
+import com.example.ui.theme.LocalBackdropState
+import com.example.ui.theme.LocalBlurEnabled
+import com.example.ui.theme.LocalReduceMotion
+import com.example.ui.theme.rememberFocusBackdropState
 import com.example.viewmodel.FocusSyncViewModel
 import com.google.firebase.Firebase
 import com.google.firebase.auth.FirebaseAuth
@@ -163,7 +164,7 @@ private fun FocusSyncAppRoot() {
         themeMode = prefs.themeMode,
         language = prefs.language,
         reduceMotion = prefs.reduceMotion,
-        blurEnabled = true
+        blurEnabled = prefs.blurEnabled
     ) {
         val user = currentUser
         val strings = LocalAppStrings.current
@@ -344,11 +345,20 @@ private fun FocusSyncMainShell(
 
     val directionSign = if (layoutDirection == LayoutDirection.Rtl) -1 else 1
 
+    val backdropState = rememberFocusBackdropState()
+
+    CompositionLocalProvider(
+        LocalBlurEnabled provides effectiveBlurEnabled,
+        LocalReduceMotion provides effectiveReduceMotion,
+        LocalBackdropState provides backdropState
+    ) {
     FocusSurfaceBackground {
         BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
             val useRail = maxWidth >= 600.dp
-            val backdropLayer = rememberGraphicsLayer()
-            var backdropOriginInRoot by remember { mutableStateOf(Offset.Zero) }
+
+            val showCapsule = !useRail && secondaryRoute == SecondaryRoute.NONE && !(pagerState.currentPage == 1 && inLimitsSubScreen)
+            val showDockedSettingsBar = !useRail && secondaryRoute == SecondaryRoute.SETTINGS
+            val shouldCaptureBackdrop = effectiveBlurEnabled && (showCapsule || shieldApp != null)
 
             Scaffold(
                 containerColor = Color.Transparent,
@@ -356,7 +366,13 @@ private fun FocusSyncMainShell(
                 snackbarHost = {
                     SnackbarHost(
                         hostState = snackbarHostState,
-                        modifier = Modifier.padding(bottom = if (useRail || secondaryRoute != SecondaryRoute.NONE) 0.dp else 94.dp)
+                        modifier = Modifier.padding(
+                            bottom = when {
+                                showCapsule -> 94.dp
+                                showDockedSettingsBar -> 76.dp
+                                else -> 0.dp
+                            }
+                        )
                     )
                 }
             ) { innerPadding ->
@@ -365,27 +381,10 @@ private fun FocusSyncMainShell(
                         .fillMaxSize()
                         .padding(innerPadding)
                 ) {
-                val showCapsule = !useRail && secondaryRoute == SecondaryRoute.NONE && !(pagerState.currentPage == 1 && inLimitsSubScreen)
-                val shouldCaptureBackdrop = showCapsule && effectiveBlurEnabled
                 Row(
                     modifier = Modifier
                         .fillMaxSize()
-                        .onGloballyPositioned { coords ->
-                            if (shouldCaptureBackdrop) {
-                                backdropOriginInRoot = coords.positionInRoot()
-                            }
-                        }
-                        .drawWithContent {
-                            if (shouldCaptureBackdrop) {
-                                backdropLayer.record {
-                                    this@drawWithContent.drawContent()
-                                }
-                                drawLayer(backdropLayer)
-                            } else {
-                                drawContent()
-                            }
-                        }
-                        .background(MaterialTheme.colorScheme.background)
+                        .backdropSource(backdropState, enabled = shouldCaptureBackdrop)
                         .statusBarsPadding()
                 ) {
                     if (useRail) {
@@ -656,10 +655,15 @@ private fun FocusSyncMainShell(
                         selectedPage = pagerState.currentPage,
                         pageFraction = pagerState.currentPage + pagerState.currentPageOffsetFraction,
                         onSelectPage = navigateToPage,
-                        backdropLayer = backdropLayer,
-                        backdropOriginInRoot = backdropOriginInRoot,
-                        blurEnabled = effectiveBlurEnabled,
                         reduceMotion = effectiveReduceMotion,
+                        blurEnabled = effectiveBlurEnabled,
+                        modifier = Modifier.align(Alignment.BottomCenter)
+                    )
+                } else if (showDockedSettingsBar) {
+                    DockedNavBar(
+                        items = navItems,
+                        selectedPage = -1,
+                        onSelectPage = navigateToPage,
                         modifier = Modifier.align(Alignment.BottomCenter)
                     )
                 }
@@ -674,5 +678,6 @@ private fun FocusSyncMainShell(
             onDismiss = viewModel::dismissShieldPreview,
             onRequestOverride = viewModel::logEmergencyOverride
         )
+    }
     }
 }

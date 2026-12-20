@@ -8,6 +8,7 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
@@ -65,6 +66,7 @@ import com.example.data.model.SyncState
 import com.example.ui.theme.FocusMotion
 import com.example.ui.theme.FocusRadius
 import com.example.ui.theme.FocusSpacing
+import com.example.ui.theme.GlassTier
 import com.example.ui.theme.LocalAppStrings
 import com.example.ui.theme.LocalGlassTokens
 import com.example.ui.theme.LocalReduceMotion
@@ -72,49 +74,124 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
 /**
- * Unified Material 3 Expressive background surface (no glass/blur/wallpaper clutter).
+ * Unified Design System ambient canvas with subtle layered radial depth
+ * so frosted glass surfaces and floating chrome naturally refract color and light.
  */
 @Composable
 fun FocusSurfaceBackground(
     modifier: Modifier = Modifier,
     content: @Composable BoxScope.() -> Unit
 ) {
-    Box(
-        modifier = modifier
-            .fillMaxSize()
-            .background(MaterialTheme.colorScheme.background)
-    ) {
-        content()
-    }
+    GlassAmbientCanvas(modifier = modifier, content = content)
 }
 
 /**
- * Standard FocusSync tonal card with crisp rounded corners and controlled surface depth.
+ * Standard Focus card supporting both crisp M3 tonal surfaces and optional layered glassmorphism
+ * (specular border, frosted gradient fill, and tactile spring press scale).
  */
 @Composable
 fun FocusCard(
     modifier: Modifier = Modifier,
-    cornerRadius: Dp = FocusRadius.lg,
+    cornerRadius: Dp = FocusRadius.xl,
     contentPadding: Dp = FocusSpacing.lg,
     containerColor: Color = MaterialTheme.colorScheme.surfaceContainerLow,
+    glassTier: GlassTier = GlassTier.NONE,
     onClick: (() -> Unit)? = null,
     accentBorderColor: Color? = null,
     content: @Composable ColumnScope.() -> Unit
 ) {
+    if (glassTier != GlassTier.NONE) {
+        GlassCardSurface(
+            modifier = modifier,
+            tier = glassTier,
+            cornerRadius = cornerRadius,
+            contentPadding = contentPadding,
+            accentBorderColor = accentBorderColor,
+            enableBackdropBlur = (glassTier == GlassTier.STRONG),
+            onClick = onClick,
+            content = content
+        )
+        return
+    }
     val shape = RoundedCornerShape(cornerRadius)
-    val borderColor = accentBorderColor ?: MaterialTheme.colorScheme.outlineVariant
+    val reduceMotion = LocalReduceMotion.current
+    val interactionSource = remember { MutableInteractionSource() }
     Surface(
         modifier = modifier
+            .then(if (onClick != null) Modifier.pressableScale(interactionSource, reduceMotion) else Modifier)
             .clip(shape)
-            .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier),
+            .then(
+                if (onClick != null) {
+                    Modifier.clickable(interactionSource = interactionSource, indication = androidx.compose.material3.ripple(bounded = true), onClick = onClick)
+                } else Modifier
+            ),
         shape = shape,
         color = containerColor,
-        border = BorderStroke(1.dp, borderColor),
-        tonalElevation = 0.dp
+        border = accentBorderColor?.let { BorderStroke(1.dp, it) },
+        tonalElevation = 0.dp,
+        shadowElevation = 0.dp
     ) {
         Column(
             modifier = Modifier.padding(contentPadding),
             content = content
+        )
+    }
+}
+
+/**
+ * Grouped list container card with full-bleed rows and indented hairline dividers.
+ */
+@Composable
+fun FocusGroupCard(
+    modifier: Modifier = Modifier,
+    cornerRadius: Dp = FocusRadius.xl,
+    containerColor: Color = MaterialTheme.colorScheme.surfaceContainerLow,
+    content: @Composable ColumnScope.() -> Unit
+) {
+    Surface(
+        modifier = modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(cornerRadius),
+        color = containerColor,
+        tonalElevation = 0.dp,
+        shadowElevation = 0.dp
+    ) {
+        Column(modifier = Modifier.fillMaxWidth(), content = content)
+    }
+}
+
+@Composable
+fun FocusRowDivider(
+    modifier: Modifier = Modifier,
+    startIndent: Dp = FocusSpacing.lg,
+    endIndent: Dp = FocusSpacing.lg
+) {
+    androidx.compose.material3.HorizontalDivider(
+        color = MaterialTheme.colorScheme.outlineVariant,
+        modifier = modifier.padding(start = startIndent, end = endIndent)
+    )
+}
+
+@Composable
+fun FocusIconBadge(
+    icon: ImageVector,
+    tint: Color,
+    modifier: Modifier = Modifier,
+    size: Dp = 40.dp,
+    iconSize: Dp = 20.dp,
+    cornerRadius: Dp = 12.dp
+) {
+    Box(
+        modifier = modifier
+            .size(size)
+            .clip(RoundedCornerShape(cornerRadius))
+            .background(tint.copy(alpha = 0.13f)),
+        contentAlignment = Alignment.Center
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = null,
+            tint = tint,
+            modifier = Modifier.size(iconSize)
         )
     }
 }
@@ -132,14 +209,17 @@ fun FocusScreenHeader(
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .padding(top = FocusSpacing.xs, bottom = FocusSpacing.xs),
+            .padding(top = FocusSpacing.sm, bottom = FocusSpacing.xs),
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Column(modifier = Modifier.weight(1f)) {
+        Column(
+            modifier = Modifier.weight(1f),
+            verticalArrangement = Arrangement.spacedBy(2.dp)
+        ) {
             Text(
                 text = title,
-                style = MaterialTheme.typography.headlineMedium,
+                style = MaterialTheme.typography.headlineLarge,
                 color = MaterialTheme.colorScheme.onBackground,
                 fontWeight = FontWeight.Bold,
                 maxLines = 1,
@@ -348,9 +428,11 @@ fun FocusProgressRing(
     centerValue: String,
     centerLabel: String,
     modifier: Modifier = Modifier,
+    centerTopLabel: String? = null,
     ringSize: Dp = 148.dp,
     strokeWidth: Dp = 12.dp,
-    activeColor: Color = MaterialTheme.colorScheme.primary
+    activeColor: Color = MaterialTheme.colorScheme.primary,
+    onClick: (() -> Unit)? = null
 ) {
     val reduceMotion = LocalReduceMotion.current
     val safeProgress = progress.coerceIn(0f, 1f)
@@ -361,7 +443,10 @@ fun FocusProgressRing(
         label = "focus_ring_sweep"
     )
     Box(
-        modifier = modifier.size(ringSize),
+        modifier = modifier
+            .size(ringSize)
+            .clip(CircleShape)
+            .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier),
         contentAlignment = Alignment.Center
     ) {
         Canvas(modifier = Modifier.fillMaxSize()) {
@@ -389,13 +474,29 @@ fun FocusProgressRing(
                 )
             }
         }
-        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            modifier = Modifier.padding(horizontal = strokeWidth + 10.dp)
+        ) {
+            if (!centerTopLabel.isNullOrBlank()) {
+                Text(
+                    text = centerTopLabel,
+                    style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    fontWeight = FontWeight.Medium,
+                    textAlign = TextAlign.Center
+                )
+                Spacer(modifier = Modifier.height(2.dp))
+            }
             Text(
                 text = centerValue,
-                style = MaterialTheme.typography.headlineMedium,
+                style = if (ringSize >= 200.dp) MaterialTheme.typography.displayMedium
+                else if (ringSize >= 165.dp) MaterialTheme.typography.titleLarge
+                else MaterialTheme.typography.headlineMedium,
                 fontWeight = FontWeight.Bold,
                 color = MaterialTheme.colorScheme.onSurface,
-                textAlign = TextAlign.Center
+                textAlign = TextAlign.Center,
+                maxLines = 1
             )
             if (centerLabel.isNotBlank()) {
                 Spacer(modifier = Modifier.height(2.dp))
@@ -404,7 +505,7 @@ fun FocusProgressRing(
                     style = MaterialTheme.typography.labelMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     textAlign = TextAlign.Center,
-                    maxLines = 1,
+                    maxLines = 2,
                     overflow = TextOverflow.Ellipsis
                 )
             }
@@ -673,23 +774,25 @@ fun FocusEmptyState(
 
 @Composable
 fun FocusLoadingState(message: String, modifier: Modifier = Modifier) {
-    Box(
+    Column(
         modifier = modifier
             .fillMaxWidth()
             .padding(FocusSpacing.xxl),
-        contentAlignment = Alignment.Center
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(FocusSpacing.md)
     ) {
-        Column(
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(FocusSpacing.md)
-        ) {
-            CircularProgressIndicator(strokeWidth = 3.dp)
-            Text(
-                text = message,
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-        }
+        CircularProgressIndicator(strokeWidth = 3.dp)
+        GlassShimmerBox(
+            modifier = Modifier
+                .fillMaxWidth(0.68f)
+                .height(14.dp),
+            cornerRadius = FocusRadius.pill
+        )
+        Text(
+            text = message,
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
     }
 }
 

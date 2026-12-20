@@ -1,0 +1,351 @@
+package com.example.ui.components
+
+import android.graphics.RenderEffect
+import android.graphics.Shader
+import android.os.Build
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxScope
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.ripple
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.composed
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.asComposeRenderEffect
+import androidx.compose.ui.graphics.drawscope.translate
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.layer.drawLayer
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInRoot
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
+import com.example.ui.theme.FocusBackdropState
+import com.example.ui.theme.FocusBlur
+import com.example.ui.theme.FocusElevation
+import com.example.ui.theme.FocusMotion
+import com.example.ui.theme.FocusRadius
+import com.example.ui.theme.GlassTier
+import com.example.ui.theme.GlassTokens
+import com.example.ui.theme.LocalBackdropState
+import com.example.ui.theme.LocalBlurEnabled
+import com.example.ui.theme.LocalGlassTokens
+import com.example.ui.theme.LocalReduceMotion
+
+/**
+ * Records the live rendered subtree into [backdropState] so floating glass surfaces
+ * (navigation capsule, overlays, sheets) can sample and dynamically blur what scrolls behind them.
+ */
+fun Modifier.backdropSource(
+    backdropState: FocusBackdropState,
+    enabled: Boolean
+): Modifier = this
+    .onGloballyPositioned { coords ->
+        if (enabled && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            backdropState.originInRoot = coords.positionInRoot()
+        }
+    }
+    .drawWithContent {
+        if (enabled && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            backdropState.layer.record {
+                this@drawWithContent.drawContent()
+            }
+            drawLayer(backdropState.layer)
+        } else {
+            drawContent()
+        }
+    }
+
+/**
+ * Renders a live, coordinate-aligned GPU RenderEffect blur behind a glass surface on Android 12+.
+ * Gracefully renders nothing on older API levels or when adaptive blur is disabled.
+ */
+@Composable
+fun DynamicBlurBackdrop(
+    blurRadius: Dp = FocusBlur.strong,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = LocalBlurEnabled.current,
+    backdropState: FocusBackdropState? = LocalBackdropState.current
+) {
+    val supportsRealBlur = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && enabled && backdropState != null
+    if (!supportsRealBlur) return
+
+    val density = LocalDensity.current
+    val blurRadiusPx = with(density) { blurRadius.toPx() }
+    var surfaceOriginInRoot by remember { mutableStateOf(Offset.Zero) }
+
+    Box(
+        modifier = modifier
+            .fillMaxSize()
+            .onGloballyPositioned { coords ->
+                surfaceOriginInRoot = coords.positionInRoot()
+            }
+            .graphicsLayer {
+                renderEffect = RenderEffect
+                    .createBlurEffect(blurRadiusPx, blurRadiusPx, Shader.TileMode.CLAMP)
+                    .asComposeRenderEffect()
+                clip = true
+            }
+            .drawWithContent {
+                val dx = backdropState.originInRoot.x - surfaceOriginInRoot.x
+                val dy = backdropState.originInRoot.y - surfaceOriginInRoot.y
+                translate(left = dx, top = dy) {
+                    drawLayer(backdropState.layer)
+                }
+            }
+    )
+}
+
+/**
+ * Applies tactile spring press scaling for cards, chips, and floating interactive pills.
+ */
+fun Modifier.pressableScale(
+    interactionSource: MutableInteractionSource,
+    reduceMotion: Boolean,
+    targetScale: Float = FocusMotion.PRESS_SCALE
+): Modifier = composed {
+    val pressed by interactionSource.collectIsPressedAsState()
+    val scale by animateFloatAsState(
+        targetValue = if (pressed) targetScale else 1f,
+        animationSpec = FocusMotion.pressSpring(reduceMotion),
+        label = "glass_press_scale"
+    )
+    this.graphicsLayer {
+        scaleX = scale
+        scaleY = scale
+    }
+}
+
+/**
+ * Builds the frosted vertical fill brush for a given [GlassTier] and [GlassTokens].
+ */
+fun glassFillBrush(tokens: GlassTokens, tier: GlassTier): Brush = when (tier) {
+    GlassTier.NONE -> Brush.verticalGradient(listOf(tokens.glassSurface, tokens.glassSurface))
+    GlassTier.SUBTLE -> Brush.verticalGradient(listOf(tokens.glassSubtleFill, tokens.glassSubtleFillBottom))
+    GlassTier.MEDIUM -> Brush.verticalGradient(listOf(tokens.glassMediumFill, tokens.glassMediumFillBottom))
+    GlassTier.STRONG -> Brush.verticalGradient(listOf(tokens.glassStrongFill, tokens.glassStrongFillBottom))
+}
+
+/**
+ * Builds the specular top-to-bottom highlight rim brush for crisp glass edges.
+ */
+fun specularBorderBrush(tokens: GlassTokens, accentBorderColor: Color? = null): Brush =
+    if (accentBorderColor != null) {
+        Brush.verticalGradient(
+            listOf(
+                accentBorderColor.copy(alpha = 0.72f),
+                accentBorderColor.copy(alpha = 0.30f)
+            )
+        )
+    } else {
+        Brush.verticalGradient(
+            listOf(
+                tokens.specularBorderTop,
+                tokens.specularBorderBottom
+            )
+        )
+    }
+
+/**
+ * Subtle multi-stop radial ambient atmosphere drawn behind scrollable content so glassmorphism
+ * layers genuinely refract light and color in both Light and Dark themes.
+ */
+@Composable
+fun GlassAmbientCanvas(
+    modifier: Modifier = Modifier,
+    content: @Composable BoxScope.() -> Unit
+) {
+    val tokens = LocalGlassTokens.current
+    Box(
+        modifier = modifier
+            .fillMaxSize()
+            .background(tokens.background)
+    ) {
+        Canvas(modifier = Modifier.fillMaxSize()) {
+            val w = size.width
+            val h = size.height
+            drawCircle(
+                brush = Brush.radialGradient(
+                    colors = listOf(tokens.ambientPrimary, Color.Transparent),
+                    center = Offset(w * 0.14f, h * 0.10f),
+                    radius = w * 0.72f
+                ),
+                center = Offset(w * 0.14f, h * 0.10f),
+                radius = w * 0.72f
+            )
+            drawCircle(
+                brush = Brush.radialGradient(
+                    colors = listOf(tokens.ambientSecondary, Color.Transparent),
+                    center = Offset(w * 0.90f, h * 0.36f),
+                    radius = w * 0.62f
+                ),
+                center = Offset(w * 0.90f, h * 0.36f),
+                radius = w * 0.62f
+            )
+            drawCircle(
+                brush = Brush.radialGradient(
+                    colors = listOf(tokens.ambientTertiary, Color.Transparent),
+                    center = Offset(w * 0.42f, h * 0.88f),
+                    radius = w * 0.68f
+                ),
+                center = Offset(w * 0.42f, h * 0.88f),
+                radius = w * 0.68f
+            )
+        }
+        content()
+    }
+}
+
+/**
+ * Reusable layered glassmorphism surface with optional live backdrop blur (API 31+),
+ * specular gradient rim, soft depth shadow, ripple feedback, and spring press scaling.
+ */
+@Composable
+fun GlassCardSurface(
+    modifier: Modifier = Modifier,
+    tier: GlassTier = GlassTier.MEDIUM,
+    cornerRadius: Dp = FocusRadius.xl,
+    contentPadding: Dp = 16.dp,
+    accentBorderColor: Color? = null,
+    enableBackdropBlur: Boolean = (tier == GlassTier.STRONG),
+    blurRadius: Dp = FocusBlur.medium,
+    onClick: (() -> Unit)? = null,
+    content: @Composable ColumnScope.() -> Unit
+) {
+    val tokens = LocalGlassTokens.current
+    val blurEnabled = LocalBlurEnabled.current
+    val reduceMotion = LocalReduceMotion.current
+    val shape: Shape = RoundedCornerShape(cornerRadius)
+    val interactionSource = remember { MutableInteractionSource() }
+
+    val elevation = when (tier) {
+        GlassTier.NONE -> FocusElevation.flat
+        GlassTier.SUBTLE -> 2.dp
+        GlassTier.MEDIUM -> FocusElevation.glass
+        GlassTier.STRONG -> FocusElevation.chrome
+    }
+    val shadowAlpha = if (tokens.isDark) 0.32f else 0.08f
+    val clickMod = if (onClick != null) {
+        Modifier
+            .pressableScale(interactionSource, reduceMotion)
+            .clickable(
+                interactionSource = interactionSource,
+                indication = ripple(bounded = true),
+                onClick = onClick
+            )
+    } else {
+        Modifier
+    }
+
+    Box(
+        modifier = modifier
+            .then(
+                if (elevation > 0.dp) {
+                    Modifier.shadow(
+                        elevation = elevation,
+                        shape = shape,
+                        ambientColor = Color.Black.copy(alpha = shadowAlpha),
+                        spotColor = Color.Black.copy(alpha = shadowAlpha)
+                    )
+                } else Modifier
+            )
+            .clip(shape)
+            .then(clickMod),
+        propagateMinConstraints = true
+    ) {
+        if (enableBackdropBlur && blurEnabled && tier != GlassTier.NONE) {
+            DynamicBlurBackdrop(
+                blurRadius = blurRadius,
+                modifier = Modifier.matchParentSize()
+            )
+        }
+        Box(
+            modifier = Modifier
+                .background(brush = glassFillBrush(tokens, tier), shape = shape)
+                .border(
+                    width = 1.dp,
+                    brush = specularBorderBrush(tokens, accentBorderColor),
+                    shape = shape
+                )
+        ) {
+            Column(
+                modifier = Modifier.padding(contentPadding),
+                content = content
+            )
+        }
+    }
+}
+
+/**
+ * Animated frosted shimmer placeholder for loading states, automatically static under Reduce Motion.
+ */
+@Composable
+fun GlassShimmerBox(
+    modifier: Modifier = Modifier,
+    cornerRadius: Dp = FocusRadius.md
+) {
+    val tokens = LocalGlassTokens.current
+    val reduceMotion = LocalReduceMotion.current
+    val base = if (tokens.isDark) Color(0xFF1F2733) else Color(0xFFE4E9F1)
+    val highlight = if (tokens.isDark) Color(0xFF2D3849) else Color(0xFFF6F8FC)
+    val shape = RoundedCornerShape(cornerRadius)
+
+    if (reduceMotion) {
+        Box(
+            modifier = modifier
+                .clip(shape)
+                .background(base)
+        )
+        return
+    }
+
+    val transition = rememberInfiniteTransition(label = "glass_shimmer")
+    val offsetX by transition.animateFloat(
+        initialValue = -300f,
+        targetValue = 900f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = FocusMotion.SHIMMER_MS, easing = LinearEasing),
+            repeatMode = RepeatMode.Restart
+        ),
+        label = "shimmer_x"
+    )
+
+    Box(
+        modifier = modifier
+            .clip(shape)
+            .background(
+                brush = Brush.linearGradient(
+                    colors = listOf(base, highlight, base),
+                    start = Offset(offsetX - 240f, 0f),
+                    end = Offset(offsetX + 240f, 180f)
+                )
+            )
+    )
+}

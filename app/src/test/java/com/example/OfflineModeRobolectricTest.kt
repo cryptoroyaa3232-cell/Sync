@@ -476,4 +476,46 @@ class OfflineModeRobolectricTest {
             ).reason
         )
     }
+
+    @Test
+    fun zeroMinuteLimit_blocksImmediatelyOnlineAndOffline() {
+        val now = 1_700_000_000_000L
+        val zeroLimitPolicy = AppPolicy(
+            packageId = "com.instagram.android",
+            listType = PolicyListType.LIMITED.name,
+            dailyLimitMinutes = 0L,
+            weeklyLimitMinutes = 0L,
+            sharedQuota = true,
+            enabled = true
+        )
+        val onlineRes = OfflineEnforcementEngine.evaluate(
+            packageId = zeroLimitPolicy.packageId,
+            policy = zeroLimitPolicy,
+            cachedQuota = null,
+            activeFocus = null,
+            isOnline = true,
+            offlinePolicy = OfflinePolicy.FLEXIBLE,
+            nowEpochMs = now,
+            nowMinuteOfDay = 600,
+            dayBitIndex = 2
+        )
+        assertTrue(onlineRes.isBlocked)
+        assertEquals(BlockReason.DAILY_LIMIT, onlineRes.reason)
+        assertEquals(0L, onlineRes.remainingMinutes)
+
+        val offlineRes = OfflineEnforcementEngine.evaluate(
+            packageId = zeroLimitPolicy.packageId,
+            policy = zeroLimitPolicy,
+            cachedQuota = null,
+            activeFocus = null,
+            isOnline = false,
+            offlinePolicy = OfflinePolicy.STRICT,
+            nowEpochMs = now,
+            nowMinuteOfDay = 600,
+            dayBitIndex = 2
+        )
+        assertTrue(offlineRes.isBlocked)
+        assertEquals(BlockReason.DAILY_LIMIT, offlineRes.reason)
+        assertEquals(0L, offlineRes.remainingMinutes)
+    }
 }

@@ -175,11 +175,23 @@ object OfflineEnforcementEngine {
             )
         }
 
-        // 9. Offline Quota Reservation vs Online Shared Quota
-        val dailyRemaining = if (policy.dailyLimitMinutes > 0L) {
-            (policy.dailyLimitMinutes - safeConsumedToday).coerceAtLeast(0L)
-        } else {
-            Long.MAX_VALUE
+        // 9. Offline Quota Reservation vs Online Shared Quota (0 min = immediate block for LIMITED rules)
+        val isZeroMinuteLimit = listType == PolicyListType.LIMITED && policy.dailyLimitMinutes == 0L
+        val dailyRemaining = when {
+            isZeroMinuteLimit -> 0L
+            policy.dailyLimitMinutes > 0L -> (policy.dailyLimitMinutes - safeConsumedToday).coerceAtLeast(0L)
+            else -> Long.MAX_VALUE
+        }
+
+        if (isZeroMinuteLimit) {
+            return PolicyEvaluationResult(
+                packageId = packageId,
+                isBlocked = true,
+                reason = BlockReason.DAILY_LIMIT,
+                remainingMinutes = 0L,
+                reservedMinutes = 0L,
+                shouldRemindBreak = false
+            )
         }
 
         if (!isOnline && policy.sharedQuota && policy.dailyLimitMinutes > 0L) {

@@ -7,6 +7,7 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -26,45 +27,35 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.Logout
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
-import androidx.compose.material.icons.filled.AccountCircle
-import androidx.compose.material.icons.filled.Alarm
-import androidx.compose.material.icons.filled.BatteryChargingFull
-import androidx.compose.material.icons.filled.Bedtime
-import androidx.compose.material.icons.filled.DeleteForever
-import androidx.compose.material.icons.filled.DoNotDisturbOn
-import androidx.compose.material.icons.filled.Flag
-import androidx.compose.material.icons.filled.Language
-import androidx.compose.material.icons.filled.Layers
-import androidx.compose.material.icons.filled.Notifications
-import androidx.compose.material.icons.filled.OpenInNew
-import androidx.compose.material.icons.filled.Palette
-import androidx.compose.material.icons.filled.PrivacyTip
-import androidx.compose.material.icons.filled.QueryStats
-import androidx.compose.material.icons.filled.Security
-import androidx.compose.material.icons.filled.Sync
-import androidx.compose.material.icons.filled.Tune
+import androidx.compose.material.icons.automirrored.rounded.Logout
+import androidx.compose.material.icons.rounded.Alarm
+import androidx.compose.material.icons.rounded.BatteryChargingFull
 import androidx.compose.material.icons.rounded.BatterySaver
-import androidx.compose.material.icons.rounded.CheckCircle
-import androidx.compose.material.icons.rounded.CloudDone
-import androidx.compose.material.icons.rounded.CloudOff
-import androidx.compose.material.icons.rounded.ErrorOutline
+import androidx.compose.material.icons.rounded.Bedtime
+import androidx.compose.material.icons.rounded.DeleteForever
+import androidx.compose.material.icons.rounded.DoNotDisturbOn
+import androidx.compose.material.icons.rounded.Layers
+import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material.icons.rounded.Notifications
+import androidx.compose.material.icons.rounded.OpenInNew
+import androidx.compose.material.icons.rounded.Palette
+import androidx.compose.material.icons.rounded.Person
+import androidx.compose.material.icons.rounded.QueryStats
+import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.Sync
+import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.SegmentedButton
-import androidx.compose.material3.SegmentedButtonDefaults
-import androidx.compose.material3.SingleChoiceSegmentedButtonRow
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -80,6 +71,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
@@ -91,17 +83,18 @@ import com.example.data.model.PermissionStatuses
 import com.example.data.model.SyncState
 import com.example.data.model.ThemeMode
 import com.example.ui.components.FocusSecondaryTopBar
+import com.example.ui.components.FocusStatusBadge
+import com.example.ui.components.FocusSyncPill
 import com.example.ui.components.FocusToggleRow
-import com.example.ui.components.GlassPill
-import com.example.ui.components.SyncStatusGlassPill
 import com.example.ui.i18n.formatTimeOfDay
-import com.example.ui.screens.limits.WellbeingPalette
 import com.example.ui.theme.FocusMotion
+import com.example.ui.theme.FocusRadius
 import com.example.ui.theme.LocalAppStrings
 import com.example.ui.theme.LocalGlassTokens
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import kotlin.math.roundToLong
 
 private enum class SettingsPage {
     HUB,
@@ -112,10 +105,6 @@ private enum class SettingsPage {
     PRIVACY
 }
 
-/**
- * Clean, uncluttered categorized Settings hub inspired by Samsung Digital Wellbeing & Material 3.
- * Keeps root view to a few scannable rows while moving detailed controls into focused sub-pages.
- */
 @Composable
 fun SettingsScreen(
     userEmail: String,
@@ -174,17 +163,17 @@ fun SettingsScreen(
 
     val topTitle = when (page) {
         SettingsPage.HUB -> strings.settingsTitle
-        SettingsPage.APPEARANCE -> if (isFa) "ظاهر و زبان" else "Appearance & language"
-        SettingsPage.WELLBEING -> if (isFa) "سلامت دیجیتال و خواب" else "Wellbeing & bedtime"
-        SettingsPage.BATTERY_SYNC -> if (isFa) "باتری و همگام‌سازی" else "Battery & sync"
-        SettingsPage.PERMISSIONS -> strings.permissionsTitle
+        SettingsPage.APPEARANCE -> if (isFa) "ظاهر و تجربه کاربری" else "Appearance & language"
+        SettingsPage.WELLBEING -> strings.bedtimeTitle
+        SettingsPage.BATTERY_SYNC -> if (isFa) "وضعیت همگام‌سازی" else "Sync & battery"
+        SettingsPage.PERMISSIONS -> if (isFa) "مجوزها و قابلیت‌های سیستم" else strings.permissionsTitle
         SettingsPage.PRIVACY -> strings.privacySection
     }
 
     Column(
         modifier = modifier
             .fillMaxSize()
-            .background(WellbeingPalette.pageBackground())
+            .background(MaterialTheme.colorScheme.background)
     ) {
         if (page != SettingsPage.HUB || onBack != null) {
             FocusSecondaryTopBar(
@@ -214,92 +203,100 @@ fun SettingsScreen(
         ) { currentPage ->
             when (currentPage) {
                 SettingsPage.HUB -> {
-                    val allPermsOk = permissionStatuses.grantedCount == permissionStatuses.totalCount
-                    val themeLabel = when (prefs.themeMode) {
-                        ThemeMode.SYSTEM -> strings.themeSystem
-                        ThemeMode.LIGHT -> strings.themeLight
-                        ThemeMode.DARK -> strings.themeDark
+                    val langLabel = if (isFa) "فارسی (RTL)" else "English (LTR)"
+                    val themeCode = prefs.themeMode.name
+                    val syncStatusText = when (syncState) {
+                        SyncState.ONLINE -> strings.syncOnline
+                        SyncState.OFFLINE -> strings.syncOffline
+                        SyncState.SYNCING -> strings.syncSyncing
+                        SyncState.SYNC_PENDING -> strings.syncPendingFmt.format(pendingQueueCount)
+                        SyncState.SYNC_FAILED -> strings.syncFailed
                     }
-                    val langLabel = if (isFa) "فارسی" else "English"
-                    val batterySummary = buildString {
-                        append(if (isFa) prefs.batteryProfile.labelFa else prefs.batteryProfile.labelEn)
-                        if (isSystemPowerSaveMode) {
-                            append(if (isFa) " • ذخیره انرژی سیستم فعال" else " • System saver on")
-                        }
-                    }
-                    val wellbeingSummary = if (prefs.bedtimeEnabled) {
-                        "${formatTimeOfDay(prefs.bedtimeStartMin)}–${formatTimeOfDay(prefs.bedtimeEndMin)} • ${prefs.dailyFocusGoalMinutes} ${strings.minutesShort}"
-                    } else {
-                        if (isFa) "هدف تمرکز: ${prefs.dailyFocusGoalMinutes} دقیقه" else "Focus goal: ${prefs.dailyFocusGoalMinutes}m"
-                    }
+                    val policyCode = prefs.offlinePolicy.name
 
                     LazyColumn(
                         modifier = Modifier
                             .fillMaxSize()
                             .widthIn(max = 720.dp),
-                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
-                        verticalArrangement = Arrangement.spacedBy(14.dp)
+                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
-                        // Compact Account Card
+                        // EXACT Account Card with soft red sign-out pill
                         item {
-                            SettingsGroupCard {
+                            SettingsCard {
                                 Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .padding(horizontal = 16.dp, vertical = 14.dp),
+                                        .padding(horizontal = 16.dp, vertical = 16.dp),
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
                                     Box(
                                         modifier = Modifier
-                                            .size(46.dp)
+                                            .size(48.dp)
                                             .clip(CircleShape)
-                                            .background(WellbeingPalette.selectedBlue.copy(alpha = 0.14f)),
+                                            .background(tokens.primary.copy(alpha = 0.14f)),
                                         contentAlignment = Alignment.Center
                                     ) {
                                         Icon(
-                                            imageVector = Icons.Filled.AccountCircle,
+                                            imageVector = Icons.Rounded.Person,
                                             contentDescription = null,
-                                            tint = WellbeingPalette.selectedBlue,
-                                            modifier = Modifier.size(30.dp)
+                                            tint = tokens.primary,
+                                            modifier = Modifier.size(26.dp)
                                         )
                                     }
                                     Spacer(modifier = Modifier.width(12.dp))
                                     Column(modifier = Modifier.weight(1f)) {
                                         Text(
-                                            text = userName.ifBlank { "FocusSync" },
+                                            text = userName.ifBlank { if (isSignedIn) "Focus" else "Local Mode" },
                                             style = MaterialTheme.typography.titleMedium,
-                                            fontWeight = FontWeight.SemiBold,
-                                            color = WellbeingPalette.primaryText(),
+                                            fontWeight = FontWeight.Bold,
+                                            color = tokens.textPrimary,
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis
                                         )
                                         Text(
                                             text = if (isSignedIn && userEmail.isNotBlank()) userEmail
-                                            else if (isFa) "حالت محلی آفلاین" else "Local offline mode",
+                                            else if (isFa) "حالت آفلاین محلی" else "Local offline mode",
                                             style = MaterialTheme.typography.bodySmall,
-                                            color = WellbeingPalette.secondaryText(),
+                                            color = tokens.textSecondary,
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis
                                         )
                                     }
+                                    Spacer(modifier = Modifier.width(8.dp))
                                     if (isSignedIn) {
-                                        TextButton(
-                                            onClick = onSignOut,
-                                            modifier = Modifier.testTag("sign_out_button")
+                                        Surface(
+                                            shape = RoundedCornerShape(FocusRadius.pill),
+                                            color = tokens.danger.copy(alpha = 0.12f),
+                                            modifier = Modifier
+                                                .clip(RoundedCornerShape(FocusRadius.pill))
+                                                .clickable(onClick = onSignOut)
+                                                .testTag("sign_out_button")
                                         ) {
-                                            Icon(
-                                                imageVector = Icons.AutoMirrored.Filled.Logout,
-                                                contentDescription = null,
-                                                modifier = Modifier.size(16.dp)
-                                            )
-                                            Spacer(modifier = Modifier.width(4.dp))
-                                            Text(strings.signOut)
+                                            Row(
+                                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 9.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.AutoMirrored.Rounded.Logout,
+                                                    contentDescription = null,
+                                                    tint = tokens.danger,
+                                                    modifier = Modifier.size(15.dp)
+                                                )
+                                                Text(
+                                                    text = strings.signOut,
+                                                    style = MaterialTheme.typography.labelLarge,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    color = tokens.danger
+                                                )
+                                            }
                                         }
                                     } else {
                                         Button(
                                             onClick = onSignOut,
-                                            shape = RoundedCornerShape(999.dp),
-                                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
+                                            shape = RoundedCornerShape(FocusRadius.pill),
+                                            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
                                             modifier = Modifier.testTag("settings_sign_in_button")
                                         ) {
                                             Text(if (isFa) "ورود" else "Sign in")
@@ -309,182 +306,142 @@ fun SettingsScreen(
                             }
                         }
 
-                        // Battery & Performance Card (Clean & Highlighted)
+                        // EXACT 5 Separate Floating White Cards with Colorful Circle Icon Badges
                         item {
-                            SettingsGroupCard {
-                                SettingsNavRow(
-                                    icon = Icons.Rounded.BatterySaver,
-                                    iconTint = Color(0xFF10B981),
-                                    title = if (isFa) "باتری و همگام‌سازی" else "Battery & sync",
-                                    subtitle = batterySummary,
-                                    trailing = {
-                                        val (syncTint, syncIcon) = when (syncState) {
-                                            SyncState.ONLINE -> Color(0xFF10B981) to Icons.Rounded.CloudDone
-                                            SyncState.SYNCING -> WellbeingPalette.selectedBlue to Icons.Rounded.Sync
-                                            SyncState.SYNC_PENDING -> Color(0xFFF59E0B) to Icons.Rounded.Sync
-                                            SyncState.SYNC_FAILED -> Color(0xFFEF4444) to Icons.Rounded.ErrorOutline
-                                            SyncState.OFFLINE -> WellbeingPalette.secondaryText() to Icons.Rounded.CloudOff
-                                        }
-                                        Icon(syncIcon, contentDescription = null, tint = syncTint, modifier = Modifier.size(20.dp))
-                                    },
-                                    onClick = { page = SettingsPage.BATTERY_SYNC },
-                                    tag = "settings_nav_battery_sync"
-                                )
-                                RowDivider()
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(horizontal = 16.dp, vertical = 10.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.CheckCircle,
-                                        contentDescription = null,
-                                        tint = Color(0xFF10B981),
-                                        modifier = Modifier.size(16.dp)
-                                    )
-                                    Text(
-                                        text = if (isFa) "بدون اجرا و اسکن مداوم پس‌زمینه • همگام‌سازی هوشمند بر اساس تغییر"
-                                        else "Zero continuous background polling • Delta-only smart sync",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = WellbeingPalette.secondaryText()
-                                    )
-                                }
-                            }
+                            SettingsFloatingRowCard(
+                                icon = Icons.Rounded.Palette,
+                                iconTint = tokens.primary,
+                                title = if (isFa) "ظاهر و تجربه کاربری" else "Appearance & language",
+                                subtitle = "$themeCode · $langLabel",
+                                onClick = { page = SettingsPage.APPEARANCE },
+                                tag = "settings_nav_appearance"
+                            )
+                        }
+                        item {
+                            SettingsFloatingRowCard(
+                                icon = Icons.Rounded.Bedtime,
+                                iconTint = tokens.tertiary,
+                                title = strings.bedtimeTitle,
+                                subtitle = if (isFa) "محدودسازی خودکار برنامه‌ها و آرامش قبل از خواب"
+                                else "Automatic wind-down & daily focus goal",
+                                onClick = { page = SettingsPage.WELLBEING },
+                                tag = "settings_nav_wellbeing"
+                            )
+                        }
+                        item {
+                            SettingsFloatingRowCard(
+                                icon = Icons.Rounded.Sync,
+                                iconTint = tokens.accent,
+                                title = if (isFa) "وضعیت همگام‌سازی" else "Sync & battery",
+                                subtitle = "$policyCode · $syncStatusText · ${if (isFa) prefs.batteryProfile.labelFa else prefs.batteryProfile.labelEn}",
+                                onClick = { page = SettingsPage.BATTERY_SYNC },
+                                tag = "settings_nav_battery_sync"
+                            )
+                        }
+                        item {
+                            SettingsFloatingRowCard(
+                                icon = Icons.Rounded.Shield,
+                                iconTint = tokens.online,
+                                title = if (isFa) "مجوزها و قابلیت‌های سیستم" else strings.permissionsTitle,
+                                subtitle = if (isFa) "${permissionStatuses.grantedCount} از ${permissionStatuses.totalCount} فعال"
+                                else "${permissionStatuses.grantedCount} of ${permissionStatuses.totalCount} active",
+                                onClick = { page = SettingsPage.PERMISSIONS },
+                                tag = "settings_nav_permissions"
+                            )
+                        }
+                        item {
+                            SettingsFloatingRowCard(
+                                icon = Icons.Rounded.Lock,
+                                iconTint = tokens.textSecondary,
+                                title = strings.privacySection,
+                                subtitle = strings.privacyPromise,
+                                onClick = { page = SettingsPage.PRIVACY },
+                                tag = "settings_nav_privacy"
+                            )
                         }
 
-                        // Core Preferences Card (Only 3 crisp rows!)
-                        item {
-                            SettingsGroupCard {
-                                SettingsNavRow(
-                                    icon = Icons.Filled.Security,
-                                    iconTint = if (allPermsOk) Color(0xFF10B981) else Color(0xFFF59E0B),
-                                    title = strings.permissionsTitle,
-                                    subtitle = if (allPermsOk) {
-                                        if (isFa) "همه مجوزها فعال است" else "All permissions granted"
-                                    } else {
-                                        if (isFa) "برای مسدودسازی و دقت کامل بررسی کنید" else "Review for full accuracy"
-                                    },
-                                    trailing = {
-                                        GlassPill(
-                                            text = "${permissionStatuses.grantedCount}/${permissionStatuses.totalCount}",
-                                            color = if (allPermsOk) tokens.online else tokens.warning
-                                        )
-                                    },
-                                    onClick = { page = SettingsPage.PERMISSIONS },
-                                    tag = "settings_nav_permissions"
-                                )
-                                RowDivider()
-                                SettingsNavRow(
-                                    icon = Icons.Filled.Bedtime,
-                                    iconTint = Color(0xFF6366F1),
-                                    title = if (isFa) "سلامت دیجیتال و خواب" else "Wellbeing & bedtime",
-                                    subtitle = wellbeingSummary,
-                                    onClick = { page = SettingsPage.WELLBEING },
-                                    tag = "settings_nav_wellbeing"
-                                )
-                                RowDivider()
-                                SettingsNavRow(
-                                    icon = Icons.Filled.Palette,
-                                    iconTint = WellbeingPalette.selectedBlue,
-                                    title = if (isFa) "ظاهر و زبان" else "Appearance & language",
-                                    subtitle = "$langLabel • $themeLabel",
-                                    onClick = { page = SettingsPage.APPEARANCE },
-                                    tag = "settings_nav_appearance"
-                                )
-                            }
-                        }
-
-                        // Privacy Card
-                        item {
-                            SettingsGroupCard {
-                                SettingsNavRow(
-                                    icon = Icons.Filled.PrivacyTip,
-                                    iconTint = WellbeingPalette.secondaryText(),
-                                    title = strings.privacySection,
-                                    subtitle = if (isFa) "مدیریت گزارش‌ها و حذف اطلاعات" else "Manage reports & account data",
-                                    onClick = { page = SettingsPage.PRIVACY },
-                                    tag = "settings_nav_privacy"
-                                )
-                            }
-                        }
-
-                        item { Spacer(modifier = Modifier.height(28.dp)) }
+                        item { Spacer(modifier = Modifier.height(92.dp)) }
                     }
                 }
 
+                // EXACT Sub-page: ظاهر و تجربه کاربری (00:11)
                 SettingsPage.APPEARANCE -> {
                     LazyColumn(
                         modifier = Modifier
                             .fillMaxSize()
                             .widthIn(max = 720.dp),
-                        contentPadding = PaddingValues(16.dp),
+                        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 92.dp),
                         verticalArrangement = Arrangement.spacedBy(14.dp)
                     ) {
                         item {
-                            SettingsGroupCard {
+                            SettingsCard {
                                 Column(
-                                    modifier = Modifier.padding(16.dp),
-                                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                                    modifier = Modifier.padding(18.dp),
+                                    verticalArrangement = Arrangement.spacedBy(14.dp)
                                 ) {
-                                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                        Icon(Icons.Filled.Language, contentDescription = null, tint = WellbeingPalette.selectedBlue, modifier = Modifier.size(20.dp))
-                                        Text(strings.languageSection, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, color = WellbeingPalette.primaryText())
-                                    }
-                                    val langs = listOf(AppLanguage.FA to "فارسی (RTL)", AppLanguage.EN to "English (LTR)")
-                                    SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
-                                        langs.forEachIndexed { idx, (lang, label) ->
-                                            SegmentedButton(
-                                                selected = prefs.language == lang,
-                                                onClick = { onSetLanguage(lang) },
-                                                shape = SegmentedButtonDefaults.itemShape(index = idx, count = langs.size),
-                                                modifier = Modifier.testTag(if (lang == AppLanguage.FA) "lang_fa_pill" else "lang_en_pill")
-                                            ) {
-                                                Text(label, maxLines = 1)
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                        item {
-                            SettingsGroupCard {
-                                Column(
-                                    modifier = Modifier.padding(16.dp),
-                                    verticalArrangement = Arrangement.spacedBy(12.dp)
-                                ) {
-                                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                        Icon(Icons.Filled.Palette, contentDescription = null, tint = WellbeingPalette.selectedBlue, modifier = Modifier.size(20.dp))
-                                        Text(strings.appearanceSection, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, color = WellbeingPalette.primaryText())
-                                    }
+                                    Text(
+                                        text = strings.appearanceSection,
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.Bold,
+                                        color = tokens.textPrimary
+                                    )
                                     val themes = listOf(
                                         ThemeMode.SYSTEM to strings.themeSystem,
                                         ThemeMode.LIGHT to strings.themeLight,
                                         ThemeMode.DARK to strings.themeDark
                                     )
-                                    SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
-                                        themes.forEachIndexed { idx, (mode, label) ->
-                                            SegmentedButton(
-                                                selected = prefs.themeMode == mode,
-                                                onClick = { onSetThemeMode(mode) },
-                                                shape = SegmentedButtonDefaults.itemShape(index = idx, count = themes.size)
+                                    PillOptionGroup(
+                                        options = themes.map { it.second },
+                                        selectedIndex = themes.indexOfFirst { it.first == prefs.themeMode }.coerceAtLeast(0),
+                                        onSelect = { idx -> onSetThemeMode(themes[idx].first) }
+                                    )
+
+                                    Spacer(modifier = Modifier.height(2.dp))
+
+                                    Text(
+                                        text = if (isFa) "زبان / Language" else "Language / زبان",
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.Bold,
+                                        color = tokens.textPrimary
+                                    )
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                    ) {
+                                        listOf(AppLanguage.FA to "فارسی (RTL)", AppLanguage.EN to "English (LTR)").forEach { (lang, label) ->
+                                            val selected = prefs.language == lang
+                                            Surface(
+                                                shape = RoundedCornerShape(FocusRadius.pill),
+                                                color = if (selected) tokens.primary else MaterialTheme.colorScheme.surfaceContainer,
+                                                modifier = Modifier
+                                                    .weight(1f)
+                                                    .clip(RoundedCornerShape(FocusRadius.pill))
+                                                    .clickable { onSetLanguage(lang) }
+                                                    .testTag(if (lang == AppLanguage.FA) "lang_fa_pill" else "lang_en_pill")
                                             ) {
-                                                Text(label, maxLines = 1)
+                                                Text(
+                                                    text = label,
+                                                    style = MaterialTheme.typography.labelLarge,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    color = if (selected) MaterialTheme.colorScheme.onPrimary else tokens.textPrimary,
+                                                    textAlign = TextAlign.Center,
+                                                    modifier = Modifier.padding(vertical = 12.dp)
+                                                )
                                             }
                                         }
                                     }
-                                    HorizontalDivider(color = WellbeingPalette.hairlineDivider())
+
+                                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+
                                     FocusToggleRow(
                                         title = strings.reduceMotionLabel,
-                                        subtitle = if (isFa) "کاهش مصرف GPU و انیمیشن‌های سنگین" else "Reduces GPU load & animations",
                                         checked = prefs.reduceMotion,
                                         onCheckedChange = onSetReduceMotion
                                     )
-                                    HorizontalDivider(color = WellbeingPalette.hairlineDivider())
                                     FocusToggleRow(
-                                        title = if (isFa) "افکت بلور کپسول ناوبری" else "Capsule backdrop blur",
-                                        subtitle = if (isFa) "در حالت فوق‌اقتصادی برای صرفه‌جویی باتری خاموش می‌شود" else "Auto-disabled in Ultra Saver mode to save GPU battery",
+                                        title = if (isFa) "جلوه شیشه‌ای و بلور پویا" else "Glassmorphism & dynamic blur",
+                                        subtitle = if (isFa) "روی اندروید ۱۲+ و خارج از ذخیره باتری فعال است"
+                                        else "Active on Android 12+ outside Power Saver",
                                         checked = prefs.blurEnabled,
                                         onCheckedChange = onSetBlurEnabled
                                     )
@@ -494,17 +451,21 @@ fun SettingsScreen(
                     }
                 }
 
+                // EXACT Sub-page: برنامه خواب و استراحت شبانه (00:15)
                 SettingsPage.WELLBEING -> {
                     LazyColumn(
                         modifier = Modifier
                             .fillMaxSize()
                             .widthIn(max = 720.dp),
-                        contentPadding = PaddingValues(16.dp),
+                        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 92.dp),
                         verticalArrangement = Arrangement.spacedBy(14.dp)
                     ) {
                         item {
-                            SettingsGroupCard {
-                                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            SettingsCard {
+                                Column(
+                                    modifier = Modifier.padding(18.dp),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
                                     FocusToggleRow(
                                         title = strings.bedtimeTitle,
                                         subtitle = "${formatTimeOfDay(prefs.bedtimeStartMin)} – ${formatTimeOfDay(prefs.bedtimeEndMin)}",
@@ -513,7 +474,6 @@ fun SettingsScreen(
                                             onSetBedtimeConfig(it, prefs.bedtimeStartMin, prefs.bedtimeEndMin, prefs.bedtimeDndEnabled)
                                         }
                                     )
-                                    HorizontalDivider(color = WellbeingPalette.hairlineDivider())
                                     FocusToggleRow(
                                         title = strings.bedtimeDndLabel,
                                         checked = prefs.bedtimeDndEnabled,
@@ -521,72 +481,89 @@ fun SettingsScreen(
                                             onSetBedtimeConfig(prefs.bedtimeEnabled, prefs.bedtimeStartMin, prefs.bedtimeEndMin, it)
                                         }
                                     )
-                                    HorizontalDivider(color = WellbeingPalette.hairlineDivider())
                                     FocusToggleRow(
                                         title = strings.mindfulPauseLabel,
                                         subtitle = strings.mindfulPauseDesc,
                                         checked = prefs.mindfulPauseEnabled,
                                         onCheckedChange = onSetMindfulPauseEnabled
                                     )
-                                }
-                            }
-                        }
-                        item {
-                            SettingsGroupCard {
-                                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                        Icon(Icons.Filled.Flag, contentDescription = null, tint = WellbeingPalette.selectedBlue, modifier = Modifier.size(18.dp))
-                                        Text(strings.dailyFocusGoalTitle, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, color = WellbeingPalette.primaryText())
+
+                                    HorizontalDivider(
+                                        color = MaterialTheme.colorScheme.outlineVariant,
+                                        modifier = Modifier.padding(vertical = 6.dp)
+                                    )
+
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Text(
+                                            text = strings.dailyFocusGoalTitle,
+                                            style = MaterialTheme.typography.titleSmall,
+                                            fontWeight = FontWeight.Bold,
+                                            color = tokens.textPrimary
+                                        )
+                                        Text(
+                                            text = "${prefs.dailyFocusGoalMinutes} ${strings.minutesShort}",
+                                            style = MaterialTheme.typography.labelLarge,
+                                            fontWeight = FontWeight.Bold,
+                                            color = tokens.primary
+                                        )
                                     }
-                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                        listOf(30L, 60L, 90L, 120L).forEach { mins ->
-                                            FilterChip(
-                                                selected = prefs.dailyFocusGoalMinutes == mins,
-                                                onClick = { onSetDailyFocusGoalMinutes(mins) },
-                                                label = { Text("$mins ${strings.minutesShort}") }
-                                            )
-                                        }
-                                    }
+                                    Slider(
+                                        value = prefs.dailyFocusGoalMinutes.toFloat().coerceIn(30f, 240f),
+                                        onValueChange = { raw ->
+                                            val snapped = ((raw / 15f).roundToLong() * 15L).coerceIn(30L, 240L)
+                                            onSetDailyFocusGoalMinutes(snapped)
+                                        },
+                                        valueRange = 30f..240f,
+                                        steps = 13,
+                                        colors = SliderDefaults.colors(
+                                            thumbColor = tokens.primary,
+                                            activeTrackColor = tokens.primary
+                                        )
+                                    )
                                 }
                             }
                         }
                     }
                 }
 
+                // Sync & Battery Profile Sub-page
                 SettingsPage.BATTERY_SYNC -> {
                     LazyColumn(
                         modifier = Modifier
                             .fillMaxSize()
                             .widthIn(max = 720.dp),
-                        contentPadding = PaddingValues(16.dp),
+                        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 92.dp),
                         verticalArrangement = Arrangement.spacedBy(14.dp)
                     ) {
-                        // Battery Optimization Profile Card
                         item {
-                            SettingsGroupCard {
-                                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                        Icon(Icons.Rounded.BatterySaver, contentDescription = null, tint = Color(0xFF10B981), modifier = Modifier.size(22.dp))
+                            SettingsCard {
+                                Column(
+                                    modifier = Modifier.padding(18.dp),
+                                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        Icon(Icons.Rounded.BatterySaver, contentDescription = null, tint = tokens.accent, modifier = Modifier.size(22.dp))
                                         Text(
                                             text = if (isFa) "پروفایل مصرف باتری" else "Battery profile",
                                             style = MaterialTheme.typography.titleMedium,
-                                            fontWeight = FontWeight.SemiBold,
-                                            color = WellbeingPalette.primaryText()
+                                            fontWeight = FontWeight.Bold,
+                                            color = tokens.textPrimary
                                         )
                                     }
                                     val profiles = BatteryProfile.entries
-                                    SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
-                                        profiles.forEachIndexed { idx, profile ->
-                                            SegmentedButton(
-                                                selected = prefs.batteryProfile == profile,
-                                                onClick = { onSetBatteryProfile(profile) },
-                                                shape = SegmentedButtonDefaults.itemShape(index = idx, count = profiles.size),
-                                                modifier = Modifier.testTag("battery_profile_${profile.name}")
-                                            ) {
-                                                Text(if (isFa) profile.labelFa else profile.labelEn, maxLines = 1)
-                                            }
-                                        }
-                                    }
+                                    PillOptionGroup(
+                                        options = profiles.map { if (isFa) it.labelFa else it.labelEn },
+                                        selectedIndex = profiles.indexOf(prefs.batteryProfile).coerceAtLeast(0),
+                                        onSelect = { onSetBatteryProfile(profiles[it]) },
+                                        tagPrefix = "battery_profile_"
+                                    )
                                     val desc = when (prefs.batteryProfile) {
                                         BatteryProfile.ECO -> if (isFa) {
                                             "به‌روزرسانی آمار حداکثر هر ۶۰ ثانیه هنگام باز بودن اپ، تایمر در پس‌زمینه متوقف می‌شود و آپلود فقط هنگام تغییر واقعی مصرف انجام می‌گیرد."
@@ -599,22 +576,22 @@ fun SettingsScreen(
                                             "Refreshes every 30s in foreground while keeping background ticker paused and 10-min app icon/category caching."
                                         }
                                         BatteryProfile.ULTRA -> if (isFa) {
-                                            "حداکثر صرفه‌جویی: به‌روزرسانی ۱۲۰ ثانیه‌ای، غیرفعال‌سازی خودکار بلور GPU و اسکن تاریخچه ۱۴ روزه برای کمترین مصرف انرژی."
+                                            "حداکثر صرفه‌جویی: به‌روزرسانی ۱۲۰ ثانیه‌ای، غیرفعال‌سازی خودکار بلور پویا و توقف اسکن‌های سنگین تاریخچه ۱۴ روزه."
                                         } else {
-                                            "Max savings: 120s refresh, GPU capsule blur auto-off, and heavy 14-day history scans skipped."
+                                            "Max savings: 120s refresh, dynamic blur auto-off, and heavy 14-day history scans skipped."
                                         }
                                     }
-                                    Text(text = desc, style = MaterialTheme.typography.bodySmall, color = WellbeingPalette.secondaryText())
+                                    Text(text = desc, style = MaterialTheme.typography.bodySmall, color = tokens.textSecondary)
                                     if (isSystemPowerSaveMode) {
                                         Surface(
                                             shape = RoundedCornerShape(12.dp),
-                                            color = Color(0xFF10B981).copy(alpha = 0.12f)
+                                            color = tokens.accent.copy(alpha = 0.12f)
                                         ) {
                                             Text(
                                                 text = if (isFa) "حالت ذخیره باتری اندروید فعال است — بهینه‌سازی فوق‌اقتصادی به‌طور خودکار اعمال شد."
                                                 else "Android Power Saver detected — extra battery savings applied automatically.",
                                                 style = MaterialTheme.typography.bodySmall,
-                                                color = Color(0xFF047857),
+                                                color = tokens.online,
                                                 modifier = Modifier.padding(12.dp)
                                             )
                                         }
@@ -623,33 +600,34 @@ fun SettingsScreen(
                             }
                         }
 
-                        // Offline Policy & Sync Diagnostics Card
                         item {
-                            SettingsGroupCard {
-                                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                                    Text(strings.offlinePolicyLabel, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, color = WellbeingPalette.primaryText())
+                            SettingsCard {
+                                Column(
+                                    modifier = Modifier.padding(18.dp),
+                                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                                ) {
+                                    Text(
+                                        strings.offlinePolicyLabel,
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.Bold,
+                                        color = tokens.textPrimary
+                                    )
                                     val policies = listOf(
                                         OfflinePolicy.STRICT to strings.offlineStrict,
                                         OfflinePolicy.FLEXIBLE to strings.offlineFlexible
                                     )
-                                    SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
-                                        policies.forEachIndexed { idx, (policy, label) ->
-                                            SegmentedButton(
-                                                selected = prefs.offlinePolicy == policy,
-                                                onClick = { onSetOfflinePolicy(policy) },
-                                                shape = SegmentedButtonDefaults.itemShape(index = idx, count = policies.size)
-                                            ) {
-                                                Text(label, maxLines = 1)
-                                            }
-                                        }
-                                    }
-                                    HorizontalDivider(color = WellbeingPalette.hairlineDivider())
+                                    PillOptionGroup(
+                                        options = policies.map { it.second },
+                                        selectedIndex = policies.indexOfFirst { it.first == prefs.offlinePolicy }.coerceAtLeast(0),
+                                        onSelect = { onSetOfflinePolicy(policies[it].first) }
+                                    )
+                                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                                     Row(
                                         modifier = Modifier.fillMaxWidth(),
                                         horizontalArrangement = Arrangement.SpaceBetween,
                                         verticalAlignment = Alignment.CenterVertically
                                     ) {
-                                        SyncStatusGlassPill(
+                                        FocusSyncPill(
                                             syncState = syncState,
                                             pendingCount = pendingQueueCount,
                                             onClick = onForceSync,
@@ -662,7 +640,7 @@ fun SettingsScreen(
                                             Text(
                                                 text = "${strings.lastSyncLabel} $formatted",
                                                 style = MaterialTheme.typography.labelMedium,
-                                                color = WellbeingPalette.secondaryText()
+                                                color = tokens.textSecondary
                                             )
                                         }
                                     }
@@ -672,14 +650,14 @@ fun SettingsScreen(
                                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                         Button(
                                             onClick = onForceSync,
-                                            shape = RoundedCornerShape(999.dp),
+                                            shape = RoundedCornerShape(FocusRadius.pill),
                                             modifier = Modifier.testTag("settings_sync_now_button")
                                         ) {
-                                            Icon(Icons.Filled.Sync, contentDescription = null, modifier = Modifier.size(16.dp))
+                                            Icon(Icons.Rounded.Sync, contentDescription = null, modifier = Modifier.size(16.dp))
                                             Spacer(modifier = Modifier.width(6.dp))
                                             Text(strings.syncNow)
                                         }
-                                        OutlinedButton(onClick = onRefreshReservations, shape = RoundedCornerShape(999.dp)) {
+                                        OutlinedButton(onClick = onRefreshReservations, shape = RoundedCornerShape(FocusRadius.pill)) {
                                             Text(strings.refreshReservations)
                                         }
                                     }
@@ -689,19 +667,20 @@ fun SettingsScreen(
                     }
                 }
 
+                // Permissions Sub-page
                 SettingsPage.PERMISSIONS -> {
                     LazyColumn(
                         modifier = Modifier
                             .fillMaxSize()
                             .widthIn(max = 720.dp),
-                        contentPadding = PaddingValues(16.dp),
+                        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 92.dp),
                         verticalArrangement = Arrangement.spacedBy(14.dp)
                     ) {
                         item {
-                            SettingsGroupCard {
+                            SettingsCard {
                                 Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
                                     PermissionActionRow(
-                                        icon = Icons.Filled.QueryStats,
+                                        icon = Icons.Rounded.QueryStats,
                                         title = strings.usageAccessLabel,
                                         description = strings.usageAccessDesc,
                                         granted = permissionStatuses.usageAccess,
@@ -710,9 +689,9 @@ fun SettingsScreen(
                                         onClick = onGrantUsageAccess,
                                         tag = "perm_usage_access"
                                     )
-                                    HorizontalDivider(color = WellbeingPalette.hairlineDivider())
+                                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                                     PermissionActionRow(
-                                        icon = Icons.Filled.Notifications,
+                                        icon = Icons.Rounded.Notifications,
                                         title = strings.notifPermLabel,
                                         description = strings.notifPermDesc,
                                         granted = permissionStatuses.notifications,
@@ -721,9 +700,9 @@ fun SettingsScreen(
                                         onClick = onRequestNotifPermission,
                                         tag = "perm_notifications"
                                     )
-                                    HorizontalDivider(color = WellbeingPalette.hairlineDivider())
+                                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                                     PermissionActionRow(
-                                        icon = Icons.Filled.Layers,
+                                        icon = Icons.Rounded.Layers,
                                         title = strings.overlayPermLabel,
                                         description = strings.overlayPermDesc,
                                         granted = permissionStatuses.overlay,
@@ -732,9 +711,9 @@ fun SettingsScreen(
                                         onClick = onGrantOverlayAccess,
                                         tag = "perm_overlay"
                                     )
-                                    HorizontalDivider(color = WellbeingPalette.hairlineDivider())
+                                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                                     PermissionActionRow(
-                                        icon = Icons.Filled.BatteryChargingFull,
+                                        icon = Icons.Rounded.BatteryChargingFull,
                                         title = strings.batteryPermLabel,
                                         description = strings.batteryPermDesc,
                                         granted = permissionStatuses.batteryUnrestricted,
@@ -743,9 +722,9 @@ fun SettingsScreen(
                                         onClick = onGrantBatteryUnrestricted,
                                         tag = "perm_battery"
                                     )
-                                    HorizontalDivider(color = WellbeingPalette.hairlineDivider())
+                                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                                     PermissionActionRow(
-                                        icon = Icons.Filled.Alarm,
+                                        icon = Icons.Rounded.Alarm,
                                         title = strings.exactAlarmPermLabel,
                                         description = strings.exactAlarmPermDesc,
                                         granted = permissionStatuses.exactAlarms,
@@ -754,9 +733,9 @@ fun SettingsScreen(
                                         onClick = onGrantExactAlarms,
                                         tag = "perm_exact_alarms"
                                     )
-                                    HorizontalDivider(color = WellbeingPalette.hairlineDivider())
+                                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                                     PermissionActionRow(
-                                        icon = Icons.Filled.DoNotDisturbOn,
+                                        icon = Icons.Rounded.DoNotDisturbOn,
                                         title = strings.dndPermLabel,
                                         description = strings.dndPermDesc,
                                         granted = permissionStatuses.dndAccess,
@@ -765,7 +744,7 @@ fun SettingsScreen(
                                         onClick = onGrantDndAccess,
                                         tag = "perm_dnd"
                                     )
-                                    HorizontalDivider(color = WellbeingPalette.hairlineDivider())
+                                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                                     Row(
                                         modifier = Modifier
                                             .fillMaxWidth()
@@ -779,28 +758,28 @@ fun SettingsScreen(
                                             verticalAlignment = Alignment.CenterVertically,
                                             horizontalArrangement = Arrangement.spacedBy(10.dp)
                                         ) {
-                                            Icon(Icons.Filled.Tune, contentDescription = null, tint = WellbeingPalette.secondaryText(), modifier = Modifier.size(20.dp))
+                                            Icon(Icons.Rounded.Tune, contentDescription = null, tint = tokens.textSecondary, modifier = Modifier.size(20.dp))
                                             Column {
-                                                Text(strings.openAppSettingsLabel, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium, color = WellbeingPalette.primaryText())
-                                                Text(strings.openAppSettingsDesc, style = MaterialTheme.typography.bodySmall, color = WellbeingPalette.secondaryText())
+                                                Text(strings.openAppSettingsLabel, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium, color = tokens.textPrimary)
+                                                Text(strings.openAppSettingsDesc, style = MaterialTheme.typography.bodySmall, color = tokens.textSecondary)
                                             }
                                         }
                                         IconButton(onClick = onOpenAppSettings, modifier = Modifier.testTag("open_app_settings_button")) {
-                                            Icon(Icons.Filled.OpenInNew, contentDescription = strings.openAppSettingsLabel, tint = WellbeingPalette.selectedBlue)
+                                            Icon(Icons.Rounded.OpenInNew, contentDescription = strings.openAppSettingsLabel, tint = tokens.primary)
                                         }
                                     }
                                 }
                             }
                         }
                         item {
-                            SettingsGroupCard {
+                            SettingsCard {
                                 Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)) {
                                     FocusToggleRow(
                                         title = strings.notificationsToggle,
                                         checked = prefs.notificationsEnabled,
                                         onCheckedChange = onSetNotificationsEnabled
                                     )
-                                    HorizontalDivider(color = WellbeingPalette.hairlineDivider())
+                                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                                     FocusToggleRow(
                                         title = strings.breakReminderToggle,
                                         checked = prefs.breakRemindersEnabled,
@@ -812,28 +791,32 @@ fun SettingsScreen(
                     }
                 }
 
+                // Privacy Sub-page
                 SettingsPage.PRIVACY -> {
                     LazyColumn(
                         modifier = Modifier
                             .fillMaxSize()
                             .widthIn(max = 720.dp),
-                        contentPadding = PaddingValues(16.dp),
+                        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 92.dp),
                         verticalArrangement = Arrangement.spacedBy(14.dp)
                     ) {
                         item {
-                            SettingsGroupCard {
-                                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                                    Text(strings.privacyPromise, style = MaterialTheme.typography.bodyMedium, color = WellbeingPalette.secondaryText())
+                            SettingsCard {
+                                Column(
+                                    modifier = Modifier.padding(18.dp),
+                                    verticalArrangement = Arrangement.spacedBy(14.dp)
+                                ) {
+                                    Text(strings.privacyPromise, style = MaterialTheme.typography.bodyMedium, color = tokens.textSecondary)
                                     Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                                        OutlinedButton(onClick = onDeleteReports, shape = RoundedCornerShape(999.dp)) {
+                                        OutlinedButton(onClick = onDeleteReports, shape = RoundedCornerShape(FocusRadius.pill)) {
                                             Text(strings.deleteReports)
                                         }
                                         Button(
                                             onClick = { showDeleteConfirm = true },
-                                            shape = RoundedCornerShape(999.dp),
+                                            shape = RoundedCornerShape(FocusRadius.pill),
                                             colors = ButtonDefaults.buttonColors(containerColor = tokens.danger)
                                         ) {
-                                            Icon(Icons.Filled.DeleteForever, contentDescription = null, modifier = Modifier.size(16.dp))
+                                            Icon(Icons.Rounded.DeleteForever, contentDescription = null, modifier = Modifier.size(16.dp))
                                             Spacer(modifier = Modifier.width(4.dp))
                                             Text(strings.deleteAccount)
                                         }
@@ -858,6 +841,7 @@ fun SettingsScreen(
                         showDeleteConfirm = false
                         onDeleteAccountData()
                     },
+                    shape = RoundedCornerShape(FocusRadius.pill),
                     colors = ButtonDefaults.buttonColors(containerColor = tokens.danger)
                 ) { Text(strings.confirm) }
             },
@@ -869,10 +853,11 @@ fun SettingsScreen(
 }
 
 @Composable
-private fun SettingsGroupCard(content: @Composable () -> Unit) {
+private fun SettingsCard(content: @Composable () -> Unit) {
     Surface(
-        shape = RoundedCornerShape(24.dp),
-        color = WellbeingPalette.cardSurface(),
+        shape = RoundedCornerShape(FocusRadius.xl),
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)),
         tonalElevation = 0.dp,
         shadowElevation = 0.dp,
         modifier = Modifier.fillMaxWidth()
@@ -884,66 +869,115 @@ private fun SettingsGroupCard(content: @Composable () -> Unit) {
 }
 
 @Composable
-private fun RowDivider() {
-    HorizontalDivider(
-        color = WellbeingPalette.hairlineDivider(),
-        modifier = Modifier.padding(start = 58.dp, end = 16.dp)
-    )
-}
-
-@Composable
-private fun SettingsNavRow(
+private fun SettingsFloatingRowCard(
     icon: ImageVector,
     iconTint: Color,
     title: String,
     subtitle: String,
     onClick: () -> Unit,
-    tag: String,
-    trailing: (@Composable () -> Unit)? = null
+    tag: String
 ) {
-    Row(
+    val tokens = LocalGlassTokens.current
+    Surface(
+        shape = RoundedCornerShape(FocusRadius.xl),
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)),
+        tonalElevation = 0.dp,
+        shadowElevation = 0.dp,
         modifier = Modifier
             .fillMaxWidth()
+            .clip(RoundedCornerShape(FocusRadius.xl))
             .clickable(onClick = onClick)
-            .padding(horizontal = 16.dp, vertical = 14.dp)
-            .testTag(tag),
-        verticalAlignment = Alignment.CenterVertically
+            .testTag(tag)
     ) {
-        Box(
+        Row(
             modifier = Modifier
-                .size(34.dp)
-                .clip(RoundedCornerShape(10.dp))
-                .background(iconTint.copy(alpha = 0.14f)),
-            contentAlignment = Alignment.Center
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 16.dp),
+            verticalAlignment = Alignment.CenterVertically
         ) {
-            Icon(imageVector = icon, contentDescription = null, tint = iconTint, modifier = Modifier.size(19.dp))
-        }
-        Spacer(modifier = Modifier.width(12.dp))
-        Column(modifier = Modifier.weight(1f)) {
-            Text(
-                text = title,
-                style = MaterialTheme.typography.titleSmall,
-                fontWeight = FontWeight.SemiBold,
-                color = WellbeingPalette.primaryText()
-            )
-            Text(
-                text = subtitle,
-                style = MaterialTheme.typography.bodySmall,
-                color = WellbeingPalette.secondaryText(),
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
-        }
-        if (trailing != null) {
+            Box(
+                modifier = Modifier
+                    .size(44.dp)
+                    .clip(CircleShape)
+                    .background(iconTint.copy(alpha = 0.14f)),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(imageVector = icon, contentDescription = null, tint = iconTint, modifier = Modifier.size(22.dp))
+            }
+            Spacer(modifier = Modifier.width(14.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.Bold,
+                    color = tokens.textPrimary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Spacer(modifier = Modifier.height(2.dp))
+                Text(
+                    text = subtitle,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = tokens.textSecondary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
             Spacer(modifier = Modifier.width(8.dp))
-            trailing()
+            Icon(
+                imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                contentDescription = null,
+                tint = tokens.textSecondary,
+                modifier = Modifier.size(22.dp)
+            )
         }
-        Icon(
-            imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
-            contentDescription = null,
-            tint = WellbeingPalette.secondaryText(),
-            modifier = Modifier.size(20.dp)
-        )
+    }
+}
+
+@Composable
+private fun PillOptionGroup(
+    options: List<String>,
+    selectedIndex: Int,
+    onSelect: (Int) -> Unit,
+    tagPrefix: String? = null
+) {
+    val tokens = LocalGlassTokens.current
+    Surface(
+        shape = RoundedCornerShape(FocusRadius.pill),
+        color = MaterialTheme.colorScheme.surfaceContainer,
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(4.dp),
+            horizontalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            options.forEachIndexed { idx, label ->
+                val selected = idx == selectedIndex
+                Surface(
+                    shape = RoundedCornerShape(FocusRadius.pill),
+                    color = if (selected) tokens.primary else Color.Transparent,
+                    modifier = Modifier
+                        .weight(1f)
+                        .clip(RoundedCornerShape(FocusRadius.pill))
+                        .clickable { onSelect(idx) }
+                        .then(if (tagPrefix != null) Modifier.testTag("${tagPrefix}$idx") else Modifier)
+                ) {
+                    Text(
+                        text = label,
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                        color = if (selected) MaterialTheme.colorScheme.onPrimary else tokens.textSecondary,
+                        textAlign = TextAlign.Center,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.padding(vertical = 10.dp, horizontal = 4.dp)
+                    )
+                }
+            }
+        }
     }
 }
 
@@ -976,7 +1010,7 @@ private fun PermissionActionRow(
             Icon(
                 imageVector = icon,
                 contentDescription = null,
-                tint = if (granted) tokens.online else WellbeingPalette.secondaryText(),
+                tint = if (granted) tokens.online else tokens.textSecondary,
                 modifier = Modifier
                     .padding(top = 2.dp)
                     .size(20.dp)
@@ -986,16 +1020,16 @@ private fun PermissionActionRow(
                     text = title,
                     style = MaterialTheme.typography.bodyMedium,
                     fontWeight = FontWeight.Medium,
-                    color = WellbeingPalette.primaryText()
+                    color = tokens.textPrimary
                 )
                 Text(
                     text = description,
                     style = MaterialTheme.typography.bodySmall,
-                    color = WellbeingPalette.secondaryText()
+                    color = tokens.textSecondary
                 )
             }
         }
-        GlassPill(
+        FocusStatusBadge(
             text = if (granted) okLabel else missingLabel,
             color = if (granted) tokens.online else tokens.warning,
             onClick = onClick,

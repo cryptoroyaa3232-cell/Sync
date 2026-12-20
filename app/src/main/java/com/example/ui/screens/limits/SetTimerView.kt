@@ -260,7 +260,7 @@ fun SetTimerView(
                                 Row(verticalAlignment = Alignment.CenterVertically) {
                                     IconButton(
                                         onClick = {
-                                            val next = (draftRule.dailyLimitMinutes - 15L).coerceAtLeast(5L)
+                                            val next = (draftRule.dailyLimitMinutes - 15L).coerceAtLeast(0L)
                                             onDraftChange(draftRule.copy(dailyLimitMinutes = next, weeklyLimitMinutes = (next * 7L).coerceAtMost(10080L)))
                                         }
                                     ) {
@@ -795,7 +795,7 @@ private fun DurationPickerSheet(
     val isFa = lang == AppLanguage.FA
     var hours by remember { mutableIntStateOf((currentMinutes / 60L).toInt().coerceIn(0, 12)) }
     var minutes by remember { mutableIntStateOf((currentMinutes % 60L).toInt().coerceIn(0, 55)) }
-    val totalMin = (hours * 60 + minutes).toLong().coerceAtLeast(5L)
+    val totalMin = (hours * 60 + minutes).toLong().coerceAtLeast(0L)
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -844,7 +844,7 @@ private fun DurationPickerSheet(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                listOf(15L, 30L, 60L, 120L).forEach { p ->
+                listOf(0L, 15L, 30L, 60L, 120L).forEach { p ->
                     Surface(
                         onClick = {
                             hours = (p / 60L).toInt()
