@@ -33,6 +33,16 @@ jobs:
           sed -i 's/release(37)/release(36)/' app/build.gradle.kts
           sed -i 's/targetSdk = 37/targetSdk = 36/' app/build.gradle.kts
 
+      - name: Create local debug keystore
+        run: |
+          keytool -genkeypair -v \
+            -keystore debug.keystore \
+            -storepass android \
+            -alias androiddebugkey \
+            -keypass android \
+            -dname "CN=Android Debug,O=Android,C=US" \
+            -keyalg RSA -keysize 2048 -validity 10000
+
       - name: Build debug APK
         run: bash ./gradlew --no-daemon assembleDebug
 
