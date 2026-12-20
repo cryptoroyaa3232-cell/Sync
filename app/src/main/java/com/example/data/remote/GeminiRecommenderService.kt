@@ -29,9 +29,14 @@ class GeminiRecommenderService {
         .readTimeout(25, TimeUnit.SECONDS)
         .build()
 
-    fun hasConfiguredApiKey(): Boolean {
-        val key = BuildConfig.GEMINI_API_KEY
-        return key.isNotBlank() && !key.startsWith("MY_GEMINI_API_KEY")
+    private fun resolveApiKey(overrideApiKey: String?): String {
+        val candidate = overrideApiKey?.takeIf { it.isNotBlank() } ?: BuildConfig.GEMINI_API_KEY
+        val clean = com.example.ai.GeminiAgentController.sanitizeApiKey(candidate)
+        return if (clean.isNotBlank() && !clean.startsWith("MY_GEMINI_API_KEY")) clean else ""
+    }
+
+    fun hasConfiguredApiKey(overrideApiKey: String? = null): Boolean {
+        return resolveApiKey(overrideApiKey).isNotBlank()
     }
 
     suspend fun generateRecommendations(
@@ -39,17 +44,19 @@ class GeminiRecommenderService {
         totalDailyMinutes: Long,
         deviceCount: Int,
         policies: List<AppPolicy>,
-        quotas: List<SharedQuota>
+        quotas: List<SharedQuota>,
+        overrideApiKey: String? = null,
+        overrideModel: String? = null
     ): RecommendationResult = withContext(Dispatchers.IO) {
-        val apiKey = BuildConfig.GEMINI_API_KEY
-        if (!hasConfiguredApiKey()) {
+        val apiKey = resolveApiKey(overrideApiKey)
+        if (apiKey.isBlank()) {
             return@withContext RecommendationResult(
                 recommendations = buildLocalHeuristicRecommendations(language, totalDailyMinutes, deviceCount, policies, quotas),
                 usedGeminiApi = false,
                 notice = if (language == AppLanguage.FA) {
-                    "کلید GEMINI_API_KEY در بخش Secrets تنظیم نشده است؛ پیشنهادهای هوشمند محلی نمایش داده شدند."
+                    "کلید API جمینای تنظیم نشده است؛ از تنظیمات کلید را اضافه کنید (پیشنهادهای محلی نمایش داده شدند)."
                 } else {
-                    "GEMINI_API_KEY is not configured in AI Studio Secrets; showing local behavioral recommendations."
+                    "No Gemini API key configured yet; add your key in Settings (showing local recommendations)."
                 }
             )
         }
@@ -79,94 +86,112 @@ Each object must have:
 }
 """.trimIndent()
 
-        return@withContext try {
-            val bodyJson = JSONObject().apply {
-                put("contents", JSONArray().apply {
-                    put(JSONObject().apply {
-                        put("parts", JSONArray().apply {
-                            put(JSONObject().apply { put("text", prompt) })
+        val candidates = com.example.ai.GeminiAgentController.modelCandidates(
+            overrideModel ?: com.example.ai.GeminiAgentController.DEFAULT_MODEL
+        )
+        var lastError: com.example.ai.GeminiApiException? = null
+
+        for (candidate in candidates) {
+            try {
+                val bodyJson = JSONObject().apply {
+                    put("contents", JSONArray().apply {
+                        put(JSONObject().apply {
+                            put("parts", JSONArray().apply {
+                                put(JSONObject().apply { put("text", prompt) })
+                            })
                         })
                     })
-                })
-                put("generationConfig", JSONObject().apply {
-                    put("temperature", 0.4)
-                    put("responseMimeType", "application/json")
-                })
-            }
-
-            val request = Request.Builder()
-                .url("https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=$apiKey")
-                .post(bodyJson.toString().toRequestBody("application/json".toMediaType()))
-                .build()
-
-            client.newCall(request).execute().use { response ->
-                if (!response.isSuccessful) {
-                    return@withContext RecommendationResult(
-                        recommendations = buildLocalHeuristicRecommendations(language, totalDailyMinutes, deviceCount, policies, quotas),
-                        usedGeminiApi = false,
-                        notice = if (language == AppLanguage.FA) {
-                            "خطای ارتباط با Gemini (کد ${response.code})؛ پیشنهادهای محلی جایگزین شدند."
-                        } else {
-                            "Gemini request failed (HTTP ${response.code}); showing local recommendations."
+                    put("generationConfig", JSONObject().apply {
+                        put("temperature", 0.4)
+                        put("responseMimeType", "application/json")
+                        if (candidate.startsWith("gemini-2.5-flash")) {
+                            put("thinkingConfig", JSONObject().apply { put("thinkingBudget", 0) })
                         }
-                    )
+                    })
                 }
-                val responseText = response.body?.string().orEmpty()
-                val parsed = parseGeminiArray(responseText)
-                if (parsed.isEmpty()) {
-                    RecommendationResult(
-                        recommendations = buildLocalHeuristicRecommendations(language, totalDailyMinutes, deviceCount, policies, quotas),
-                        usedGeminiApi = false,
-                        notice = null
-                    )
-                } else {
-                    RecommendationResult(recommendations = parsed, usedGeminiApi = true)
+
+                val request = Request.Builder()
+                    .url("https://generativelanguage.googleapis.com/v1beta/models/$candidate:generateContent")
+                    .header("x-goog-api-key", apiKey)
+                    .header("Content-Type", "application/json")
+                    .post(bodyJson.toString().toRequestBody("application/json".toMediaType()))
+                    .build()
+
+                client.newCall(request).execute().use { response ->
+                    val rawBody = response.body?.string().orEmpty()
+                    if (response.isSuccessful) {
+                        val parsed = parseGeminiArray(rawBody)
+                        return@withContext if (parsed.isEmpty()) {
+                            RecommendationResult(
+                                recommendations = buildLocalHeuristicRecommendations(language, totalDailyMinutes, deviceCount, policies, quotas),
+                                usedGeminiApi = false,
+                                notice = null
+                            )
+                        } else {
+                            RecommendationResult(recommendations = parsed, usedGeminiApi = true)
+                        }
+                    }
+                    val apiErr = com.example.ai.GeminiAgentController.parseApiError(response.code, rawBody)
+                    lastError = apiErr
+                    val retryable = response.code == 404 || response.code == 503 ||
+                        (response.code == 400 && apiErr.apiReason.lowercase().contains("thinking"))
+                    if (!retryable) break
                 }
+            } catch (_: Exception) {
+                return@withContext RecommendationResult(
+                    recommendations = buildLocalHeuristicRecommendations(language, totalDailyMinutes, deviceCount, policies, quotas),
+                    usedGeminiApi = false,
+                    notice = if (language == AppLanguage.FA) {
+                        "اتصال به جمینای ناموفق بود؛ پیشنهادهای محلی نمایش داده شدند."
+                    } else {
+                        "Could not reach Gemini; showing local recommendations."
+                    }
+                )
             }
-        } catch (e: Exception) {
-            RecommendationResult(
-                recommendations = buildLocalHeuristicRecommendations(language, totalDailyMinutes, deviceCount, policies, quotas),
-                usedGeminiApi = false,
-                notice = if (language == AppLanguage.FA) {
-                    "حالت آفلاین: پیشنهادها بر اساس تحلیل محلی تولید شدند."
-                } else {
-                    "Offline fallback: generated recommendations locally."
-                }
-            )
         }
+
+        val err = lastError
+        return@withContext RecommendationResult(
+            recommendations = buildLocalHeuristicRecommendations(language, totalDailyMinutes, deviceCount, policies, quotas),
+            usedGeminiApi = false,
+            notice = if (language == AppLanguage.FA) {
+                err?.friendlyFa ?: "خطا در ارتباط با جمینای؛ پیشنهادهای محلی جایگزین شدند."
+            } else {
+                err?.friendlyEn ?: "Gemini request failed; showing local recommendations."
+            }
+        )
     }
 
     private fun parseGeminiArray(rawJson: String): List<SmartRecommendation> {
-        val root = JSONObject(rawJson)
-        val candidates = root.optJSONArray("candidates") ?: return emptyList()
-        if (candidates.length() == 0) return emptyList()
-        val parts = candidates.getJSONObject(0)
-            .optJSONObject("content")
-            ?.optJSONArray("parts") ?: return emptyList()
-        if (parts.length() == 0) return emptyList()
-        val text = parts.getJSONObject(0).optString("text", "")
-            .trim()
-            .removePrefix("```json")
-            .removePrefix("```")
-            .removeSuffix("```")
-            .trim()
-        val arr = JSONArray(text)
-        val list = mutableListOf<SmartRecommendation>()
-        for (i in 0 until arr.length().coerceAtMost(4)) {
-            val obj = arr.optJSONObject(i) ?: continue
-            list.add(
-                SmartRecommendation(
-                    title = obj.optString("title", "Focus tip").take(120),
-                    rationale = obj.optString("rationale", "").take(500),
-                    suggestedPackageId = obj.optString("suggestedPackageId", "").take(150),
-                    suggestedAppLabel = obj.optString("suggestedAppLabel", "").take(100),
-                    suggestedLimitMinutes = obj.optLong("suggestedLimitMinutes", 30L).coerceIn(15L, 240L),
-                    source = RecommendationSource.GEMINI.name,
-                    status = RecommendationStatus.NEW.name
+        return runCatching {
+            val extracted = com.example.ai.GeminiAgentController.extractResponseText(rawJson)
+                .removePrefix("```json")
+                .removePrefix("```")
+                .removeSuffix("```")
+                .trim()
+            val startIdx = extracted.indexOf('[')
+            val endIdx = extracted.lastIndexOf(']')
+            val jsonArrText = if (startIdx >= 0 && endIdx > startIdx) {
+                extracted.substring(startIdx, endIdx + 1)
+            } else extracted
+            val arr = JSONArray(jsonArrText)
+            val list = mutableListOf<SmartRecommendation>()
+            for (i in 0 until arr.length().coerceAtMost(4)) {
+                val obj = arr.optJSONObject(i) ?: continue
+                list.add(
+                    SmartRecommendation(
+                        title = obj.optString("title", "Focus tip").take(120),
+                        rationale = obj.optString("rationale", "").take(500),
+                        suggestedPackageId = obj.optString("suggestedPackageId", "").take(150),
+                        suggestedAppLabel = obj.optString("suggestedAppLabel", "").take(100),
+                        suggestedLimitMinutes = obj.optLong("suggestedLimitMinutes", 30L).coerceIn(15L, 240L),
+                        source = RecommendationSource.GEMINI.name,
+                        status = RecommendationStatus.NEW.name
+                    )
                 )
-            )
-        }
-        return list
+            }
+            list
+        }.getOrDefault(emptyList())
     }
 
     private fun buildLocalHeuristicRecommendations(

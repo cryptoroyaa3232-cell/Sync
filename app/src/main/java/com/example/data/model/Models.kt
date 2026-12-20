@@ -243,6 +243,32 @@ data class UserProfile(
     @ServerTimestamp val updatedAt: Timestamp? = null
 )
 
+enum class DeviceMode(val labelFa: String, val labelEn: String, val descFa: String, val descEn: String) {
+    PARENT(
+        "گوشی والد (مدیریت)",
+        "Parent (Controller)",
+        "بدون محدودیت روی این گوشی؛ فقط دستگاه‌های کودک را مدیریت و پایش می‌کند.",
+        "No self-limits on this phone; monitors and controls child devices only."
+    ),
+    CHILD(
+        "گوشی کودک (تحت کنترل)",
+        "Child (Managed)",
+        "قوانین والد با قفل امن و محافظت ضدتقلب روی این دستگاه اجرا می‌شوند.",
+        "Parent rules and anti-tamper protection are enforced on this device."
+    ),
+    PERSONAL(
+        "استفاده شخصی",
+        "Personal Mode",
+        "مدیریت زمان و جلسات تمرکز مستقل روی همین دستگاه.",
+        "Manage your own screen time and focus sessions independently."
+    );
+
+    companion object {
+        fun fromRaw(raw: String?): DeviceMode =
+            entries.firstOrNull { it.name.equals(raw, ignoreCase = true) } ?: PERSONAL
+    }
+}
+
 @Keep
 @IgnoreExtraProperties
 data class DeviceRecord(
@@ -258,6 +284,12 @@ data class DeviceRecord(
     val policyVersion: Long = 1L,
     val pairingCode: String = "",
     val locked: Boolean = false,
+    val revoked: Boolean = false,
+    val lastSyncEpochMs: Long = 0L,
+    val batteryPct: Int = -1,
+    val isCharging: Boolean = false,
+    val lockSourceRole: String = "",
+    val lanAddress: String = "",
     @ServerTimestamp val lastSeenAt: Timestamp? = null,
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null

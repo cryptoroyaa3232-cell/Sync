@@ -91,8 +91,9 @@ tailrec fun Context?.findActivity(): Activity? = when (this) {
     else -> null
 }
 
-private fun resolveWebClientId(context: Context): String =
-    runCatching { context.getString(R.string.default_web_client_id) }.getOrDefault("")
+private fun resolveWebClientId(context: Context): String = runCatching {
+    context.getString(R.string.default_web_client_id)
+}.getOrDefault("")
 
 fun attemptAutoSignIn(
     context: Context,

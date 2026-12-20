@@ -31,7 +31,10 @@ object TamperGuardMatcher {
         "datetime",
         "uninstallapp",
         "uninstaller",
-        "deviceadmin"
+        "deviceadmin",
+        "developmentsettings",
+        "dualapp",
+        "parallelspace"
     )
 
     private val SENSITIVE_ACTION_KEYWORDS = listOf(
@@ -43,13 +46,21 @@ object TamperGuardMatcher {
         "accessibility",
         "date & time",
         "set time",
+        "automatic date",
+        "usb debugging",
+        "developer options",
         "توقف اجباری",
         "حذف نصب",
+        "حذف برنامه",
         "پاک کردن داده",
         "پاک کردن حافظه",
         "دسترسی‌پذیری",
         "دسترسی مصرف",
-        "تاریخ و زمان"
+        "تاریخ و زمان",
+        "تنظیم زمان",
+        "گزینه‌های برنامه‌نویس",
+        "اشکال‌زدایی usb",
+        "برنامه‌های دوگانه"
     )
 
     fun isSettingsOrInstallerPackage(packageName: String): Boolean =

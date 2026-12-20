@@ -78,23 +78,30 @@ import androidx.compose.ui.unit.dp
 import com.example.data.local.AppPreferences
 import com.example.data.local.BatteryProfile
 import com.example.data.model.AppLanguage
+import com.example.data.model.DeviceMode
 import com.example.data.model.ExtensionQuotaState
 import com.example.data.model.ExtensionTier
 import com.example.data.model.OfflinePolicy
 import com.example.data.model.PermissionStatuses
 import com.example.data.model.SyncState
 import com.example.data.model.ThemeMode
+import com.example.ui.components.AppUpdateCard
 import com.example.ui.components.ExtensionQuotaCard
 import com.example.ui.components.FocusSecondaryTopBar
 import com.example.ui.components.FocusStatusBadge
 import com.example.ui.components.FocusSyncPill
 import com.example.ui.components.FocusToggleRow
+import com.example.ui.components.GeminiApiKeyCard
 import com.example.ui.components.ProtectionStatusCard
+import com.example.ui.components.staggeredEntrance
+import com.example.update.UpdateCheckState
 import com.example.ui.i18n.formatTimeOfDay
 import com.example.ui.theme.FocusMotion
 import com.example.ui.theme.FocusRadius
 import com.example.ui.theme.LocalAppStrings
 import com.example.ui.theme.LocalGlassTokens
+import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.AdminPanelSettings
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -102,6 +109,7 @@ import kotlin.math.roundToLong
 
 private enum class SettingsPage {
     HUB,
+    AI_ASSISTANT,
     APPEARANCE,
     WELLBEING,
     BATTERY_SYNC,
@@ -154,6 +162,27 @@ fun SettingsScreen(
     isProtectionActive: Boolean = false,
     extensionQuotaState: ExtensionQuotaState = ExtensionQuotaState(),
     onSaveExtensionQuotas: (Map<ExtensionTier, Int>) -> Unit = {},
+    deviceMode: DeviceMode = DeviceMode.PERSONAL,
+    geminiApiKey: String = "",
+    geminiModel: String = "gemini-2.5-flash",
+    isTestingGeminiKey: Boolean = false,
+    geminiTestOk: Boolean? = null,
+    geminiTestMessage: String? = null,
+    onSaveGeminiKey: (String, String) -> Unit = { _, _ -> },
+    onTestGeminiKey: (String, String) -> Unit = { _, _ -> },
+    onClearGeminiKey: () -> Unit = {},
+    onOpenGeminiAssistant: () -> Unit = {},
+    onRequestRoleSwitch: () -> Unit = {},
+    onRequestChangePin: () -> Unit = {},
+    openAiKeyInitially: Boolean = false,
+    appVersionName: String = "2.0.0",
+    updateRepoSlug: String = "cryptoroyaa3232-cell/Sync",
+    updateLastCheckMs: Long = 0L,
+    updateState: UpdateCheckState = UpdateCheckState.Idle,
+    onCheckUpdateNow: () -> Unit = {},
+    onSaveUpdateRepo: (String) -> Unit = {},
+    onOpenUpdateUrl: (String) -> Unit = {},
+    onOpenReleasesPage: () -> Unit = {},
     onBack: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
@@ -163,7 +192,9 @@ fun SettingsScreen(
     val layoutDirection = LocalLayoutDirection.current
     val dirSign = if (layoutDirection == LayoutDirection.Rtl) -1 else 1
 
-    var page by remember { mutableStateOf(SettingsPage.HUB) }
+    var page by remember(openAiKeyInitially) {
+        mutableStateOf(if (openAiKeyInitially) SettingsPage.AI_ASSISTANT else SettingsPage.HUB)
+    }
     var showDeleteConfirm by remember { mutableStateOf(false) }
     var showBedtimePicker by remember { mutableStateOf(false) }
     var showAccessibilityDisclosure by remember { mutableStateOf(false) }
@@ -174,10 +205,11 @@ fun SettingsScreen(
 
     val topTitle = when (page) {
         SettingsPage.HUB -> strings.settingsTitle
-        SettingsPage.APPEARANCE -> if (isFa) "ظاهر و تجربه کاربری" else "Appearance & language"
+        SettingsPage.AI_ASSISTANT -> if (isFa) "دستیار جمینای و کلید API" else "Gemini Assistant & Key"
+        SettingsPage.APPEARANCE -> if (isFa) "ظاهر و زبان برنامه" else "Appearance & language"
         SettingsPage.WELLBEING -> strings.bedtimeTitle
-        SettingsPage.BATTERY_SYNC -> if (isFa) "وضعیت همگام‌سازی" else "Sync & battery"
-        SettingsPage.PERMISSIONS -> if (isFa) "مجوزها و قابلیت‌های سیستم" else strings.permissionsTitle
+        SettingsPage.BATTERY_SYNC -> if (isFa) "همگام‌سازی و باتری" else "Sync & battery"
+        SettingsPage.PERMISSIONS -> if (isFa) "مجوزها و ضدتقلب" else strings.permissionsTitle
         SettingsPage.PRIVACY -> strings.privacySection
     }
 
@@ -212,9 +244,37 @@ fun SettingsScreen(
             label = "settings_page_transition"
         ) { currentPage ->
             when (currentPage) {
+                SettingsPage.AI_ASSISTANT -> {
+                    LazyColumn(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .widthIn(max = 720.dp),
+                        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 112.dp),
+                        verticalArrangement = Arrangement.spacedBy(14.dp)
+                    ) {
+                        item {
+                            GeminiApiKeyCard(
+                                savedApiKey = geminiApiKey,
+                                savedModel = geminiModel,
+                                isTesting = isTestingGeminiKey,
+                                testResultOk = geminiTestOk,
+                                testResultMessage = geminiTestMessage,
+                                onSaveKey = onSaveGeminiKey,
+                                onTestKey = onTestGeminiKey,
+                                onClearKey = onClearGeminiKey,
+                                onOpenAssistant = onOpenGeminiAssistant
+                            )
+                        }
+                    }
+                }
+
                 SettingsPage.HUB -> {
-                    val langLabel = if (isFa) "فارسی (RTL)" else "English (LTR)"
-                    val themeCode = prefs.themeMode.name
+                    val langLabel = if (isFa) "فارسی" else "English"
+                    val themeLabel = when (prefs.themeMode) {
+                        ThemeMode.SYSTEM -> strings.themeSystem
+                        ThemeMode.LIGHT -> strings.themeLight
+                        ThemeMode.DARK -> strings.themeDark
+                    }
                     val syncStatusText = when (syncState) {
                         SyncState.ONLINE -> strings.syncOnline
                         SyncState.OFFLINE -> strings.syncOffline
@@ -222,7 +282,15 @@ fun SettingsScreen(
                         SyncState.SYNC_PENDING -> strings.syncPendingFmt.format(pendingQueueCount)
                         SyncState.SYNC_FAILED -> strings.syncFailed
                     }
-                    val policyCode = prefs.offlinePolicy.name
+                    val policyLabel = when (prefs.offlinePolicy) {
+                        OfflinePolicy.STRICT -> strings.offlineStrict
+                        OfflinePolicy.FLEXIBLE -> strings.offlineFlexible
+                    }
+                    val roleLabel = when (deviceMode) {
+                        DeviceMode.PARENT -> if (isFa) "گوشی والد (مدیریت)" else "Parent Phone"
+                        DeviceMode.CHILD -> if (isFa) "گوشی کودک (تحت کنترل)" else "Child Phone"
+                        DeviceMode.PERSONAL -> if (isFa) "استفاده شخصی" else "Personal Mode"
+                    }
 
                     LazyColumn(
                         modifier = Modifier
@@ -257,7 +325,9 @@ fun SettingsScreen(
                                     Spacer(modifier = Modifier.width(12.dp))
                                     Column(modifier = Modifier.weight(1f)) {
                                         Text(
-                                            text = userName.ifBlank { if (isSignedIn) "Focus" else "Local Mode" },
+                                            text = userName.ifBlank {
+                                                if (isSignedIn) strings.appName else strings.localOfflineAccountLabel
+                                            },
                                             style = MaterialTheme.typography.titleMedium,
                                             fontWeight = FontWeight.Bold,
                                             color = tokens.textPrimary,
@@ -316,14 +386,51 @@ fun SettingsScreen(
                             }
                         }
 
-                        // 5 Separate Frosted Liquid Glass Cards with 40x40 Gradient Icon Badges
+                        // Dedicated Gemini AI Assistant & API Key card
+                        item {
+                            SettingsFloatingRowCard(
+                                icon = Icons.Rounded.AutoAwesome,
+                                gradientStart = Color(0xFF2563EB),
+                                gradientEnd = Color(0xFF38BDF8),
+                                title = if (isFa) "دستیار جمینای و کلید API" else "Gemini Assistant & Key",
+                                subtitle = if (geminiApiKey.isNotBlank()) {
+                                    if (isFa) "کلید فعال — دسترسی کامل با تایید شما" else "Key active — confirmed full control"
+                                } else {
+                                    if (isFa) "کلید API خود را برای مدیریت کامل برنامه وارد کنید" else "Tap to add your Gemini API key"
+                                },
+                                onClick = { page = SettingsPage.AI_ASSISTANT },
+                                tag = "settings_nav_gemini"
+                            )
+                        }
+                        item {
+                            SettingsFloatingRowCard(
+                                icon = Icons.Rounded.AdminPanelSettings,
+                                gradientStart = Color(0xFF4F46E5),
+                                gradientEnd = Color(0xFF818CF8),
+                                title = if (isFa) "نقش دستگاه و رمز والد" else "Device Role & Parent PIN",
+                                subtitle = roleLabel,
+                                onClick = onRequestRoleSwitch,
+                                tag = "settings_nav_family_role"
+                            )
+                        }
+                        item {
+                            SettingsFloatingRowCard(
+                                icon = Icons.Rounded.Lock,
+                                gradientStart = Color(0xFF0284C7),
+                                gradientEnd = Color(0xFF38BDF8),
+                                title = if (isFa) "تغییر رمز والد" else "Change Parent PIN",
+                                subtitle = if (isFa) "محافظت از تنظیمات و جلوگیری از دور زدن قوانین" else "Protect settings and lock rules",
+                                onClick = onRequestChangePin,
+                                tag = "settings_nav_parent_pin"
+                            )
+                        }
                         item {
                             SettingsFloatingRowCard(
                                 icon = Icons.Rounded.Palette,
-                                gradientStart = Color(0xFF3E3A34),
-                                gradientEnd = Color(0xFF5D574E),
-                                title = if (isFa) "ظاهر و تجربه کاربری" else "Appearance & language",
-                                subtitle = "$themeCode · $langLabel",
+                                gradientStart = Color(0xFF7C3AED),
+                                gradientEnd = Color(0xFFA78BFA),
+                                title = if (isFa) "ظاهر و زبان برنامه" else "Appearance & language",
+                                subtitle = "$themeLabel · $langLabel",
                                 onClick = { page = SettingsPage.APPEARANCE },
                                 tag = "settings_nav_appearance"
                             )
@@ -331,8 +438,8 @@ fun SettingsScreen(
                         item {
                             SettingsFloatingRowCard(
                                 icon = Icons.Rounded.Bedtime,
-                                gradientStart = Color(0xFF5F564B),
-                                gradientEnd = Color(0xFF83786A),
+                                gradientStart = Color(0xFF0D9488),
+                                gradientEnd = Color(0xFF2DD4BF),
                                 title = strings.bedtimeTitle,
                                 subtitle = if (isFa) "محدودسازی خودکار برنامه‌ها و آرامش قبل از خواب"
                                 else "Automatic wind-down & daily focus goal",
@@ -343,10 +450,10 @@ fun SettingsScreen(
                         item {
                             SettingsFloatingRowCard(
                                 icon = Icons.Rounded.Sync,
-                                gradientStart = Color(0xFF52504B),
-                                gradientEnd = Color(0xFF76726A),
-                                title = if (isFa) "وضعیت همگام‌سازی" else "Sync & battery",
-                                subtitle = "$policyCode · $syncStatusText · ${if (isFa) prefs.batteryProfile.labelFa else prefs.batteryProfile.labelEn}",
+                                gradientStart = Color(0xFFD97706),
+                                gradientEnd = Color(0xFFFBBF24),
+                                title = if (isFa) "همگام‌سازی و باتری" else "Sync & battery",
+                                subtitle = "$policyLabel · $syncStatusText · ${if (isFa) prefs.batteryProfile.labelFa else prefs.batteryProfile.labelEn}",
                                 onClick = { page = SettingsPage.BATTERY_SYNC },
                                 tag = "settings_nav_battery_sync"
                             )
@@ -354,9 +461,9 @@ fun SettingsScreen(
                         item {
                             SettingsFloatingRowCard(
                                 icon = Icons.Rounded.Shield,
-                                gradientStart = Color(0xFF3F614C),
-                                gradientEnd = Color(0xFF5A7F68),
-                                title = if (isFa) "مجوزها و قابلیت‌های سیستم" else strings.permissionsTitle,
+                                gradientStart = Color(0xFF059669),
+                                gradientEnd = Color(0xFF34D399),
+                                title = if (isFa) "مجوزها و ضدتقلب" else strings.permissionsTitle,
                                 subtitle = if (isFa) "${permissionStatuses.grantedCount} از ${permissionStatuses.totalCount} فعال"
                                 else "${permissionStatuses.grantedCount} of ${permissionStatuses.totalCount} active",
                                 onClick = { page = SettingsPage.PERMISSIONS },
@@ -366,12 +473,26 @@ fun SettingsScreen(
                         item {
                             SettingsFloatingRowCard(
                                 icon = Icons.Rounded.Lock,
-                                gradientStart = Color(0xFF47443F),
-                                gradientEnd = Color(0xFF6B665E),
+                                gradientStart = Color(0xFF334155),
+                                gradientEnd = Color(0xFF64748B),
                                 title = strings.privacySection,
                                 subtitle = strings.privacyPromise,
                                 onClick = { page = SettingsPage.PRIVACY },
                                 tag = "settings_nav_privacy"
+                            )
+                        }
+
+                        item(key = "settings_update_card") {
+                            AppUpdateCard(
+                                currentVersion = appVersionName,
+                                repoSlug = updateRepoSlug,
+                                lastCheckMs = updateLastCheckMs,
+                                updateState = updateState,
+                                onCheckNow = onCheckUpdateNow,
+                                onSaveRepo = onSaveUpdateRepo,
+                                onOpenUrl = onOpenUpdateUrl,
+                                onOpenReleasesPage = onOpenReleasesPage,
+                                modifier = Modifier.staggeredEntrance(4)
                             )
                         }
 
@@ -385,7 +506,7 @@ fun SettingsScreen(
                         modifier = Modifier
                             .fillMaxSize()
                             .widthIn(max = 720.dp),
-                        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 92.dp),
+                        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 112.dp),
                         verticalArrangement = Arrangement.spacedBy(14.dp)
                     ) {
                         item {
@@ -414,7 +535,7 @@ fun SettingsScreen(
                                     Spacer(modifier = Modifier.height(2.dp))
 
                                     Text(
-                                        text = if (isFa) "زبان / Language" else "Language / زبان",
+                                        text = strings.languageSection,
                                         style = MaterialTheme.typography.titleSmall,
                                         fontWeight = FontWeight.Bold,
                                         color = tokens.textPrimary
@@ -423,7 +544,7 @@ fun SettingsScreen(
                                         modifier = Modifier.fillMaxWidth(),
                                         horizontalArrangement = Arrangement.spacedBy(10.dp)
                                     ) {
-                                        listOf(AppLanguage.FA to "فارسی (RTL)", AppLanguage.EN to "English (LTR)").forEach { (lang, label) ->
+                                        listOf(AppLanguage.FA to "فارسی", AppLanguage.EN to "English").forEach { (lang, label) ->
                                             val selected = prefs.language == lang
                                             Surface(
                                                 shape = RoundedCornerShape(FocusRadius.pill),
@@ -472,7 +593,7 @@ fun SettingsScreen(
                         modifier = Modifier
                             .fillMaxSize()
                             .widthIn(max = 720.dp),
-                        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 92.dp),
+                        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 112.dp),
                         verticalArrangement = Arrangement.spacedBy(14.dp)
                     ) {
                         item {
@@ -599,7 +720,7 @@ fun SettingsScreen(
                         modifier = Modifier
                             .fillMaxSize()
                             .widthIn(max = 720.dp),
-                        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 92.dp),
+                        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 112.dp),
                         verticalArrangement = Arrangement.spacedBy(14.dp)
                     ) {
                         item {
@@ -736,7 +857,7 @@ fun SettingsScreen(
                         modifier = Modifier
                             .fillMaxSize()
                             .widthIn(max = 720.dp),
-                        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 92.dp),
+                        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 112.dp),
                         verticalArrangement = Arrangement.spacedBy(14.dp)
                     ) {
                         item {
@@ -887,7 +1008,7 @@ fun SettingsScreen(
                         modifier = Modifier
                             .fillMaxSize()
                             .widthIn(max = 720.dp),
-                        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 92.dp),
+                        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 112.dp),
                         verticalArrangement = Arrangement.spacedBy(14.dp)
                     ) {
                         item {
@@ -1135,6 +1256,7 @@ private fun PermissionActionRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
+            .clickable(onClick = onClick)
             .padding(vertical = 10.dp),
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically

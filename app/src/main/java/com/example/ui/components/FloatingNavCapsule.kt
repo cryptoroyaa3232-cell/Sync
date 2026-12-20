@@ -19,7 +19,6 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
-import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -48,8 +47,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.shadow
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -60,16 +57,12 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.data.model.AppLanguage
-import com.example.ui.theme.FocusBlur
-import com.example.ui.theme.FocusElevation
 import com.example.ui.theme.FocusMotion
 import com.example.ui.theme.FocusRadius
-import com.example.ui.theme.GlassTier
 import com.example.ui.theme.LocalAppLanguage
 import com.example.ui.theme.LocalAppStrings
 import com.example.ui.theme.LocalBlurEnabled
@@ -85,18 +78,15 @@ data class CapsuleNavItem(
 )
 
 /**
- * Floating Telegram-style Liquid Glass capsule bottom navigation bar (mobile < 768.dp):
- * - maxWidth 396.dp, padding 5.dp, floating 12.dp above safe navigation inset
- * - Live GPU RenderEffect backdrop blur (28.dp) on API 31+ with translucent fallback
- * - Specular glass border + inset top sheen
- * - Sliding active glass pill synced to HorizontalPager AND supporting direct drag/scrub
- *   under the finger (RTL/LTR aware, safe try/catch pointer handling).
+ * Lightweight 120 FPS floating capsule navigation bar styled with Obsidian-Slate tokens.
+ * Compact centered width leaves comfortable empty space on both sides while reading pager offset
+ * strictly inside graphicsLayer for zero recompositions during swiping and tab changes.
  */
 @Composable
 fun FloatingNavCapsule(
     items: List<CapsuleNavItem>,
     selectedPage: Int,
-    pageFraction: Float,
+    pageFractionProvider: () -> Float,
     onSelectPage: (Int) -> Unit,
     reduceMotion: Boolean,
     modifier: Modifier = Modifier,
@@ -113,97 +103,35 @@ fun FloatingNavCapsule(
     val count = items.size.coerceAtLeast(1)
 
     var isDragging by remember { mutableStateOf(false) }
-    var dragFraction by remember { mutableFloatStateOf(pageFraction) }
+    var dragFraction by remember { mutableFloatStateOf(selectedPage.toFloat()) }
 
-    val targetFraction = if (isDragging) dragFraction else pageFraction
-    val animatedFraction by animateFloatAsState(
-        targetValue = targetFraction.coerceIn(0f, (count - 1).toFloat()),
-        animationSpec = if (isDragging || reduceMotion) FocusMotion.fastTween(true) else FocusMotion.capsuleSlide(false),
-        label = "capsule_slide_pill"
-    )
-
-    val pillFill = remember(isDark) {
-        if (isDark) {
-            Brush.verticalGradient(
-                listOf(
-                    Color(0xFF34312B).copy(alpha = 0.94f),
-                    Color(0xFF2B2823).copy(alpha = 0.90f)
-                )
-            )
-        } else {
-            Brush.verticalGradient(
-                listOf(
-                    Color(0xFFEBEEF2).copy(alpha = 0.96f),
-                    Color(0xFFE3E7EC).copy(alpha = 0.94f)
-                )
-            )
-        }
-    }
+    val capsuleBg = if (isDark) tokens.glassSurface.copy(alpha = 0.96f) else Color.White.copy(alpha = 0.96f)
+    val activePillBg = tokens.primarySoft
+    val activePillBorder = tokens.primary.copy(alpha = if (isDark) 0.42f else 0.25f)
 
     Box(
         modifier = modifier
             .fillMaxWidth()
             .navigationBarsPadding()
-            .padding(horizontal = 14.dp, vertical = 12.dp),
+            .padding(start = 32.dp, end = 32.dp, top = 8.dp, bottom = 18.dp),
         contentAlignment = Alignment.Center
     ) {
         Box(
             modifier = Modifier
-                .widthIn(max = 396.dp)
+                .widthIn(min = 248.dp, max = 304.dp)
                 .fillMaxWidth()
-                .height(64.dp)
-                .shadow(
-                    elevation = FocusElevation.chrome,
-                    shape = capsuleShape,
-                    ambientColor = Color(0xFF111827).copy(alpha = if (isDark) 0.44f else 0.10f),
-                    spotColor = Color(0xFF111827).copy(alpha = if (isDark) 0.44f else 0.12f)
-                )
+                .height(58.dp)
                 .clip(capsuleShape)
+                .background(color = capsuleBg, shape = capsuleShape)
+                .border(width = 1.dp, color = tokens.glassBorder, shape = capsuleShape)
                 .testTag("bottom_navigation_bar")
         ) {
-            // Layer 1: Adaptive GPU backdrop blur behind capsule (Android 12+, 28.dp)
-            DynamicBlurBackdrop(
-                blurRadius = FocusBlur.strong,
-                enabled = blurEnabled,
-                modifier = Modifier.fillMaxSize()
-            )
-
-            // Layer 2: Translucent Liquid Glass tint + specular rim + inset top sheen
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(
-                        brush = glassFillBrush(
-                            tokens = tokens,
-                            tier = if (blurEnabled) GlassTier.STRONG else GlassTier.SUBTLE
-                        ),
-                        shape = capsuleShape
-                    )
-                    .border(
-                        width = 1.dp,
-                        brush = specularBorderBrush(tokens),
-                        shape = capsuleShape
-                    )
-            )
-
-            // Inset top glossy reflection line for authentic Liquid Glass depth
-            Box(
-                modifier = Modifier
-                    .align(Alignment.TopCenter)
-                    .padding(horizontal = 24.dp, vertical = 1.dp)
-                    .fillMaxWidth()
-                    .height(1.dp)
-                    .background(
-                        Color.White.copy(alpha = if (isDark) 0.22f else 0.92f)
-                    )
-            )
-
-            // Layer 3: Sliding glass pill + direct horizontal drag/scrubbing
             BoxWithConstraints(
                 modifier = Modifier
                     .fillMaxSize()
-                    .padding(5.dp)
-                    .pointerInput(count, layoutDirection) {
+                    .padding(4.dp)
+                    .pointerInput(count, layoutDirection, onScrubPage != null) {
+                        if (onScrubPage == null) return@pointerInput
                         val widthPx = size.width.toFloat().coerceAtLeast(1f)
                         val slotPx = widthPx / count
                         try {
@@ -249,20 +177,20 @@ fun FloatingNavCapsule(
                     dragFraction.roundToInt().coerceIn(0, count - 1)
                 } else selectedPage
 
+                val hasActiveTab = isDragging || selectedPage in 0 until count
                 Box(
                     modifier = Modifier
                         .graphicsLayer {
-                            translationX = slotWidthPx * animatedFraction * rtlSign
+                            alpha = if (hasActiveTab) 1f else 0f
+                            val raw = if (isDragging) dragFraction else pageFractionProvider()
+                            val clamped = raw.coerceIn(0f, (count - 1).toFloat())
+                            translationX = slotWidthPx * clamped * rtlSign
                         }
                         .width(slotWidth)
                         .fillMaxHeight()
                         .clip(innerPillShape)
-                        .background(brush = pillFill)
-                        .border(
-                            width = 1.dp,
-                            color = if (isDark) Color(0xFFF5F2EC).copy(alpha = 0.10f) else Color.White.copy(alpha = 0.85f),
-                            shape = innerPillShape
-                        )
+                        .background(color = activePillBg)
+                        .border(width = 1.dp, color = activePillBorder, shape = innerPillShape)
                 )
 
                 Row(
@@ -271,22 +199,31 @@ fun FloatingNavCapsule(
                 ) {
                     items.forEach { item ->
                         val selected = activeDisplayIndex == item.pageIndex
-                        val interactionSource = remember { MutableInteractionSource() }
-                        val tint by animateColorAsState(
-                            targetValue = if (selected) tokens.primary else tokens.textSecondary,
-                            animationSpec = FocusMotion.fastTween(reduceMotion),
-                            label = "capsule_item_tint"
-                        )
+                        val tint = if (selected) tokens.primary else tokens.textSecondary
+                        val iconPop = remember(item.pageIndex) { androidx.compose.animation.core.Animatable(1f) }
+                        androidx.compose.runtime.LaunchedEffect(selected, reduceMotion) {
+                            if (selected && !reduceMotion) {
+                                iconPop.snapTo(0.86f)
+                                iconPop.animateTo(
+                                    targetValue = 1f,
+                                    animationSpec = androidx.compose.animation.core.spring(
+                                        dampingRatio = androidx.compose.animation.core.Spring.DampingRatioMediumBouncy,
+                                        stiffness = androidx.compose.animation.core.Spring.StiffnessMedium
+                                    )
+                                )
+                            } else {
+                                iconPop.snapTo(1f)
+                            }
+                        }
 
                         Column(
                             modifier = Modifier
                                 .weight(1f)
                                 .fillMaxHeight()
-                                .pressableScale(interactionSource, reduceMotion, targetScale = 0.94f)
                                 .clip(innerPillShape)
                                 .clickable(
-                                    interactionSource = interactionSource,
-                                    indication = ripple(bounded = true, color = tokens.primary.copy(alpha = 0.12f)),
+                                    interactionSource = remember(item.pageIndex) { MutableInteractionSource() },
+                                    indication = ripple(bounded = true, color = tokens.primary.copy(alpha = 0.14f)),
                                     role = Role.Tab,
                                     onClick = { onSelectPage(item.pageIndex) }
                                 )
@@ -298,17 +235,23 @@ fun FloatingNavCapsule(
                                 imageVector = if (selected) item.selectedIcon else item.unselectedIcon,
                                 contentDescription = item.label,
                                 tint = tint,
-                                modifier = Modifier.size(21.dp)
+                                modifier = Modifier
+                                    .size(20.dp)
+                                    .graphicsLayer {
+                                        val s = iconPop.value
+                                        scaleX = s
+                                        scaleY = s
+                                    }
                             )
                             Text(
                                 text = item.label,
                                 color = tint,
-                                fontSize = 10.5.sp,
-                                lineHeight = 13.sp,
+                                fontSize = 10.sp,
+                                lineHeight = 12.sp,
                                 fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.padding(top = 2.dp, start = 4.dp, end = 4.dp)
+                                modifier = Modifier.padding(top = 1.dp, start = 2.dp, end = 2.dp)
                             )
                         }
                     }
@@ -319,11 +262,7 @@ fun FloatingNavCapsule(
 }
 
 /**
- * Wide-screen (>= 768.dp) 240.dp Liquid Glass sidebar with:
- * - Clickable brand logo returning to Dashboard
- * - Solid cobalt pill active navigation tabs
- * - Secondary routes below hairline divider (Devices, Settings)
- * - Circular Theme (Light/Dark) and Language (FA/EN) toggle buttons at the bottom.
+ * Wide-screen (>= 768.dp) Obsidian-Slate sidebar navigation rail.
  */
 @Composable
 fun GlassSidebar(
@@ -347,12 +286,11 @@ fun GlassSidebar(
         modifier = modifier
             .width(240.dp)
             .fillMaxHeight()
-            .background(brush = glassFillBrush(tokens, GlassTier.MEDIUM))
+            .background(color = tokens.glassSurface)
             .border(width = 1.dp, color = tokens.glassBorder)
             .padding(horizontal = 14.dp, vertical = 18.dp)
             .testTag("desktop_glass_sidebar")
     ) {
-        // Clickable brand logo
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -364,8 +302,8 @@ fun GlassSidebar(
         ) {
             FocusGradientIconBox(
                 icon = Icons.Rounded.Shield,
-                startColor = if (isDark) Color(0xFF3E3A33) else Color(0xFF111827),
-                endColor = if (isDark) Color(0xFF2B2823) else Color(0xFF374151),
+                startColor = tokens.primary,
+                endColor = tokens.accent,
                 size = 38.dp,
                 iconSize = 20.dp,
                 cornerRadius = FocusRadius.sm
@@ -390,7 +328,6 @@ fun GlassSidebar(
 
         Spacer(Modifier.height(18.dp))
 
-        // Primary pill tabs
         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
             items.forEach { item ->
                 val selected = !isDevicesSelected && !isSettingsSelected && selectedPage == item.pageIndex
@@ -408,7 +345,6 @@ fun GlassSidebar(
         HorizontalDivider(color = tokens.divider, modifier = Modifier.padding(horizontal = 6.dp))
         Spacer(Modifier.height(14.dp))
 
-        // Secondary routes
         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
             SidebarNavPill(
                 label = strings.navDevices,
@@ -428,7 +364,6 @@ fun GlassSidebar(
 
         Spacer(Modifier.weight(1f))
 
-        // Bottom circular theme + language toggles
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -449,7 +384,7 @@ fun GlassSidebar(
                 Box(contentAlignment = Alignment.Center) {
                     Icon(
                         imageVector = if (isDark) Icons.Rounded.LightMode else Icons.Rounded.DarkMode,
-                        contentDescription = if (isDark) "Switch to light theme" else "Switch to dark theme",
+                        contentDescription = if (isDark) strings.themeLight else strings.themeDark,
                         tint = tokens.primary,
                         modifier = Modifier.size(20.dp)
                     )
@@ -467,7 +402,7 @@ fun GlassSidebar(
             ) {
                 Box(contentAlignment = Alignment.Center) {
                     Text(
-                        text = if (language == AppLanguage.FA) "EN" else "FA",
+                        text = if (language == AppLanguage.FA) "EN" else "فا",
                         style = MaterialTheme.typography.labelLarge,
                         fontWeight = FontWeight.ExtraBold,
                         color = tokens.primary
@@ -532,7 +467,7 @@ private fun SidebarNavPill(
 }
 
 /**
- * Frosted docked bottom navigation bar shown on Settings screens using Liquid Glass tokens.
+ * Clean docked bottom navigation bar using solid Obsidian-Slate surface.
  */
 @Composable
 fun DockedNavBar(
@@ -546,7 +481,7 @@ fun DockedNavBar(
     Column(
         modifier = modifier
             .fillMaxWidth()
-            .background(brush = glassFillBrush(tokens, GlassTier.STRONG))
+            .background(color = tokens.glassSurface)
             .navigationBarsPadding()
             .testTag("settings_docked_nav_bar")
     ) {

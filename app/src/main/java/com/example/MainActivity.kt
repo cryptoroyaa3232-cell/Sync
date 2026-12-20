@@ -10,6 +10,8 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInHorizontally
@@ -22,6 +24,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -68,6 +71,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
@@ -97,11 +101,12 @@ import com.example.enforcement.NetworkMonitor
 import com.example.enforcement.NotificationHelper
 import com.example.enforcement.UsageMonitor
 import com.example.ui.components.CapsuleNavItem
-import com.example.ui.components.DockedNavBar
 import com.example.ui.components.FloatingNavCapsule
 import com.example.ui.components.FocusSurfaceBackground
 import com.example.ui.components.GlassSidebar
-import com.example.ui.components.backdropSource
+import com.example.ui.components.LaunchSplashOverlay
+import com.example.update.AppUpdateManager
+import com.example.update.UpdateCheckState
 import com.example.data.model.ThemeMode
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -126,7 +131,6 @@ import com.example.ui.theme.LocalAppStrings
 import com.example.ui.theme.LocalBackdropState
 import com.example.ui.theme.LocalBlurEnabled
 import com.example.ui.theme.LocalReduceMotion
-import com.example.ui.theme.rememberFocusBackdropState
 import com.example.viewmodel.FocusSyncViewModel
 import com.google.firebase.Firebase
 import com.google.firebase.FirebaseApp
@@ -135,10 +139,20 @@ import com.google.firebase.auth.auth
 import com.google.firebase.firestore.FirebaseFirestore
 import kotlinx.coroutines.launch
 
+import com.example.data.local.LocalLanStore
+import com.example.data.model.DeviceMode
+import com.example.security.ParentPinManager
+import com.example.ui.screens.FamilyOnboardingScreen
+import com.example.ui.screens.FamilySpaceScreen
+import com.example.ui.screens.GeminiAssistantScreen
+import com.example.ui.screens.ParentPinDialog
+import com.example.viewmodel.FamilyAndAiCoordinator
+
 private enum class SecondaryRoute {
     NONE,
     DEVICES,
-    SETTINGS
+    SETTINGS,
+    AI_ASSISTANT
 }
 
 class MainActivity : ComponentActivity() {
@@ -181,10 +195,14 @@ class MainActivity : ComponentActivity() {
 private fun FocusSyncAppRoot() {
     val context = LocalContext.current
     val prefsStore = remember(context) { LocalPreferencesStore(context.applicationContext) }
+    val lanStore = remember(context) { LocalLanStore(context.applicationContext) }
     val prefsOrNull by prefsStore.preferencesFlow.collectAsStateWithLifecycle(initialValue = null)
+    val familyCfgOrNull by lanStore.configFlow.collectAsStateWithLifecycle(initialValue = null)
     val prefs = prefsOrNull ?: AppPreferences()
     val scope = rememberCoroutineScope()
     val credentialManager = remember(context) { CredentialManager.create(context) }
+    val updateManager = remember(context) { AppUpdateManager(context.applicationContext) }
+    var showSplash by rememberSaveable { mutableStateOf(true) }
 
     val firebaseReady = remember(context) {
         runCatching { FirebaseApp.getApps(context).isNotEmpty() }.getOrDefault(false)
@@ -241,6 +259,12 @@ private fun FocusSyncAppRoot() {
         }
     }
 
+    LaunchedEffect(prefsOrNull != null) {
+        if (prefsOrNull != null) {
+            updateManager.autoCheckIfDue()
+        }
+    }
+
     FocusSyncTheme(
         themeMode = prefs.themeMode,
         language = prefs.language,
@@ -248,82 +272,109 @@ private fun FocusSyncAppRoot() {
         blurEnabled = prefs.blurEnabled
     ) {
         val loadedPrefs = prefsOrNull
-        if (loadedPrefs == null) {
-            FocusSurfaceBackground {
-                Box(modifier = Modifier.fillMaxSize())
-            }
-            return@FocusSyncTheme
-        }
-
-        val user = currentUser
-        val strings = LocalAppStrings.current
-        val isFirstRunPending = user == null && !loadedPrefs.onboardingDismissed
-        val shouldWaitForFirstRunAutoSignIn = isFirstRunPending && !autoSignInChecked && !showExplicitSignIn
-
-        when {
-            shouldWaitForFirstRunAutoSignIn -> {
+        val loadedFamily = familyCfgOrNull
+        Box(modifier = Modifier.fillMaxSize()) {
+            if (loadedPrefs == null || loadedFamily == null) {
                 FocusSurfaceBackground {
                     Box(modifier = Modifier.fillMaxSize())
                 }
-            }
+            } else {
+                val user = currentUser
+                val strings = LocalAppStrings.current
+                val needsFamilyOnboarding = !loadedFamily.setupCompleted && !showExplicitSignIn
 
-            showExplicitSignIn || isFirstRunPending -> {
-                BackHandler(enabled = showExplicitSignIn && loadedPrefs.onboardingDismissed) {
-                    showExplicitSignIn = false
-                }
-                AuthScreen(
-                    onToggleLanguage = { lang: AppLanguage ->
-                        scope.launch { prefsStore.setLanguage(lang) }
-                    },
-                    onAuthSuccess = {
-                        currentUser = firebaseAuth?.currentUser
-                        showExplicitSignIn = false
-                        scope.launch { prefsStore.setOnboardingDismissed(true) }
-                    },
-                    onContinueOffline = {
-                        showExplicitSignIn = false
-                        scope.launch { prefsStore.setOnboardingDismissed(true) }
-                    }
-                )
-            }
-
-            else -> {
-                val vmKey = user?.uid ?: "local_offline_session"
-                key(vmKey) {
-                    val vm: FocusSyncViewModel = viewModel(
-                        key = vmKey,
-                        factory = viewModelFactory {
-                            initializer {
-                                val app = checkNotNull(this[APPLICATION_KEY])
-                                val dbId = app.getString(R.string.firestore_database_id)
-                                val firestore = if (firebaseReady) {
-                                    runCatching { FirebaseFirestore.getInstance(dbId) }.getOrNull()
-                                } else null
-                                val localDb = FocusSyncDatabase.getInstance(app)
-                                FocusSyncViewModel(
-                                    repository = FocusSyncRepository(firestore, localDb, firebaseAuth),
-                                    prefsStore = LocalPreferencesStore(app),
-                                    usageMonitor = UsageMonitor(app),
-                                    recommender = GeminiRecommenderService(),
-                                    networkMonitor = NetworkMonitor(app),
-                                    currentUserId = user?.uid.orEmpty(),
-                                    displayName = user?.displayName ?: strings.localOfflineAccountLabel,
-                                    email = user?.email,
-                                    limitTimersStore = LimitTimersStore(app),
-                                    appContext = app,
-                                    extensionQuotaStore = ExtensionQuotaStore(app)
-                                )
-                            }
+                when {
+                    showExplicitSignIn -> {
+                        BackHandler {
+                            showExplicitSignIn = false
                         }
-                    )
-                    FocusSyncMainShell(
-                        viewModel = vm,
-                        userEmail = user?.email.orEmpty(),
-                        userName = user?.displayName ?: strings.localOfflineAccountLabel,
-                        isSignedIn = user != null,
-                        onRequestSignIn = { showExplicitSignIn = true }
-                    )
+                        AuthScreen(
+                            onToggleLanguage = { lang: AppLanguage ->
+                                scope.launch { prefsStore.setLanguage(lang) }
+                            },
+                            onAuthSuccess = {
+                                currentUser = firebaseAuth?.currentUser
+                                showExplicitSignIn = false
+                                scope.launch { prefsStore.setOnboardingDismissed(true) }
+                            },
+                            onContinueOffline = {
+                                showExplicitSignIn = false
+                                scope.launch { prefsStore.setOnboardingDismissed(true) }
+                            }
+                        )
+                    }
+
+                    needsFamilyOnboarding -> {
+                        FamilyOnboardingScreen(
+                            onToggleLanguage = { lang ->
+                                scope.launch { prefsStore.setLanguage(lang) }
+                            },
+                            onComplete = { mode, familyName, deviceName, rawPin ->
+                                scope.launch {
+                                    var salt = ""
+                                    var hash = ""
+                                    if (rawPin.isNotBlank() && ParentPinManager.isValidPinFormat(rawPin)) {
+                                        salt = ParentPinManager.generateSaltHex()
+                                        hash = ParentPinManager.hashPin(rawPin, salt)
+                                    }
+                                    lanStore.completeOnboarding(mode, familyName, deviceName, hash, salt)
+                                    prefsStore.setOnboardingDismissed(true)
+                                    if (mode == DeviceMode.PARENT) {
+                                        prefsStore.setRemoteDeviceLocked(false)
+                                    }
+                                }
+                            },
+                            onRequestGoogleSignIn = { showExplicitSignIn = true }
+                        )
+                    }
+
+                    else -> {
+                        val vmKey = user?.uid ?: "local_offline_session"
+                        key(vmKey) {
+                            val vm: FocusSyncViewModel = viewModel(
+                                key = vmKey,
+                                factory = viewModelFactory {
+                                    initializer {
+                                        val app = checkNotNull(this[APPLICATION_KEY])
+                                        val dbId = app.getString(R.string.firestore_database_id)
+                                        val firestore = if (firebaseReady) {
+                                            runCatching { FirebaseFirestore.getInstance(dbId) }.getOrNull()
+                                        } else null
+                                        val localDb = FocusSyncDatabase.getInstance(app)
+                                        FocusSyncViewModel(
+                                            repository = FocusSyncRepository(firestore, localDb, firebaseAuth),
+                                            prefsStore = LocalPreferencesStore(app),
+                                            usageMonitor = UsageMonitor(app),
+                                            recommender = GeminiRecommenderService(),
+                                            networkMonitor = NetworkMonitor(app),
+                                            currentUserId = user?.uid.orEmpty(),
+                                            displayName = user?.displayName ?: strings.localOfflineAccountLabel,
+                                            email = user?.email,
+                                            limitTimersStore = LimitTimersStore(app),
+                                            appContext = app,
+                                            extensionQuotaStore = ExtensionQuotaStore(app)
+                                        )
+                                    }
+                                }
+                            )
+                            FocusSyncMainShell(
+                                viewModel = vm,
+                                updateManager = updateManager,
+                                userEmail = user?.email.orEmpty(),
+                                userName = user?.displayName ?: strings.localOfflineAccountLabel,
+                                isSignedIn = user != null,
+                                onRequestSignIn = { showExplicitSignIn = true }
+                            )
+                        }
+                    }
                 }
+            }
+
+            if (showSplash) {
+                LaunchSplashOverlay(
+                    readyToDismiss = loadedPrefs != null && loadedFamily != null,
+                    onFinished = { showSplash = false }
+                )
             }
         }
     }
@@ -332,6 +383,7 @@ private fun FocusSyncAppRoot() {
 @Composable
 private fun FocusSyncMainShell(
     viewModel: FocusSyncViewModel,
+    updateManager: AppUpdateManager,
     userEmail: String,
     userName: String,
     isSignedIn: Boolean = true,
@@ -349,47 +401,34 @@ private fun FocusSyncMainShell(
     val snackbarHostState = remember { SnackbarHostState() }
 
     val prefs by viewModel.preferences.collectAsStateWithLifecycle()
-    val limitTimers by viewModel.limitTimers.collectAsStateWithLifecycle()
-    val devicesState by viewModel.devicesState.collectAsStateWithLifecycle()
-    val groupsState by viewModel.groupsState.collectAsStateWithLifecycle()
-    val policiesState by viewModel.policiesState.collectAsStateWithLifecycle()
-    val quotasState by viewModel.quotasState.collectAsStateWithLifecycle()
-    val commandsState by viewModel.commandsState.collectAsStateWithLifecycle()
-    val focusState by viewModel.focusSessionsState.collectAsStateWithLifecycle()
-    val goalsState by viewModel.goalsState.collectAsStateWithLifecycle()
-    val tamperState by viewModel.tamperEventsState.collectAsStateWithLifecycle()
-    val overrideState by viewModel.overrideLogsState.collectAsStateWithLifecycle()
-    val recsState by viewModel.recommendationsState.collectAsStateWithLifecycle()
-    val activeHousehold by viewModel.activeHousehold.collectAsStateWithLifecycle()
-    val activePairingToken by viewModel.activePairingToken.collectAsStateWithLifecycle()
-    val isPairingBusy by viewModel.isPairingBusy.collectAsStateWithLifecycle()
-    val pairingError by viewModel.pairingError.collectAsStateWithLifecycle()
-    val selectedDeviceApps by viewModel.selectedDeviceApps.collectAsStateWithLifecycle()
-
-    val currentDeviceId by viewModel.currentDeviceId.collectAsStateWithLifecycle()
-    val usageSummary by viewModel.usageSummary.collectAsStateWithLifecycle()
-    val installedApps by viewModel.installedApps.collectAsStateWithLifecycle()
-    val pendingQueueCount by viewModel.pendingQueueCount.collectAsStateWithLifecycle()
-    val syncState by viewModel.syncState.collectAsStateWithLifecycle()
-    val lastSyncEpochMs by viewModel.lastSyncEpochMs.collectAsStateWithLifecycle()
-    val lastSyncError by viewModel.lastSyncError.collectAsStateWithLifecycle()
-    val reservedQuotas by viewModel.reservedQuotas.collectAsStateWithLifecycle()
-    val breakAlertPolicy by viewModel.breakAlertPolicy.collectAsStateWithLifecycle()
-    val isAnalyzingRecs by viewModel.isAnalyzingRecs.collectAsStateWithLifecycle()
-    val isSyncing by viewModel.isSyncing.collectAsStateWithLifecycle()
-    val focusSecondsLeft by viewModel.focusSecondsLeft.collectAsStateWithLifecycle()
     val bannerMessage by viewModel.bannerMessage.collectAsStateWithLifecycle()
     val shieldApp by viewModel.shieldApp.collectAsStateWithLifecycle()
-    val hasUsagePerm by viewModel.hasUsagePermission.collectAsStateWithLifecycle()
-    val hasNotifPerm by viewModel.hasNotifPermission.collectAsStateWithLifecycle()
-    val permissionStatuses by viewModel.permissionStatuses.collectAsStateWithLifecycle()
     val isSystemPowerSave by viewModel.isSystemPowerSaveMode.collectAsStateWithLifecycle()
-    val isProtectionActive by viewModel.isProtectionActive.collectAsStateWithLifecycle()
     val extensionQuotaState by viewModel.extensionQuotaState.collectAsStateWithLifecycle()
 
-    val effectiveBlurEnabled = prefs.blurEnabled &&
-        prefs.batteryProfile != BatteryProfile.ULTRA &&
-        !isSystemPowerSave
+    val coordinator = remember(context, viewModel) {
+        FamilyAndAiCoordinator(
+            context = context.applicationContext,
+            scope = scope,
+            viewModel = viewModel,
+            prefsStore = LocalPreferencesStore(context.applicationContext),
+            extensionQuotaStore = ExtensionQuotaStore(context.applicationContext)
+        )
+    }
+    DisposableEffect(coordinator) {
+        onDispose { coordinator.release() }
+    }
+
+    val familyConfig by coordinator.familyConfig.collectAsStateWithLifecycle()
+    val coordinatorBanner by coordinator.statusBanner.collectAsStateWithLifecycle()
+
+    var openSettingsToAiKey by rememberSaveable { mutableStateOf(false) }
+    var showPinGateForRole by remember { mutableStateOf(false) }
+    var showRoleChooser by remember { mutableStateOf(false) }
+    var showSetPinDialog by remember { mutableStateOf(false) }
+    var pinGateError by remember { mutableStateOf<String?>(null) }
+
+    val effectiveBlurEnabled = false
     val effectiveReduceMotion = prefs.reduceMotion ||
         prefs.batteryProfile == BatteryProfile.ULTRA ||
         isSystemPowerSave
@@ -413,21 +452,28 @@ private fun FocusSyncMainShell(
         onResult = { viewModel.refreshLocalUsageAndPermissions() }
     )
 
-    LaunchedEffect(bannerMessage) {
-        bannerMessage?.let { msg ->
+    LaunchedEffect(bannerMessage, coordinatorBanner) {
+        val msg = coordinatorBanner ?: bannerMessage
+        if (msg != null) {
             snackbarHostState.showSnackbar(msg)
-            viewModel.clearBannerMessage()
+            if (coordinatorBanner != null) coordinator.consumeStatusBanner()
+            else viewModel.clearBannerMessage()
         }
     }
 
-    val navigateToPage: (Int) -> Unit = { page ->
-        secondaryRoute = SecondaryRoute.NONE
-        if (pagerState.currentPage != page) {
-            scope.launch {
-                if (effectiveReduceMotion) {
-                    pagerState.scrollToPage(page)
-                } else {
-                    pagerState.animateScrollToPage(page)
+    val navigateToPage: (Int) -> Unit = remember(pagerState, effectiveReduceMotion) {
+        { page ->
+            secondaryRoute = SecondaryRoute.NONE
+            if (pagerState.currentPage != page) {
+                scope.launch {
+                    if (effectiveReduceMotion) {
+                        pagerState.scrollToPage(page)
+                    } else {
+                        pagerState.animateScrollToPage(
+                            page = page,
+                            animationSpec = tween(durationMillis = 180, easing = FastOutSlowInEasing)
+                        )
+                    }
                 }
             }
         }
@@ -450,43 +496,26 @@ private fun FocusSyncMainShell(
         )
     }
 
-    val devices = (devicesState as? UiState.Success)?.data.orEmpty()
-    val groups = (groupsState as? UiState.Success)?.data.orEmpty()
-    val policies = (policiesState as? UiState.Success)?.data.orEmpty()
-    val quotas = (quotasState as? UiState.Success)?.data.orEmpty()
-    val commands = (commandsState as? UiState.Success)?.data.orEmpty()
-    val focusSessions = (focusState as? UiState.Success)?.data.orEmpty()
-    val goals = (goalsState as? UiState.Success)?.data.orEmpty()
-    val tamperEvents = (tamperState as? UiState.Success)?.data.orEmpty()
-    val overrideLogs = (overrideState as? UiState.Success)?.data.orEmpty()
-    val recommendations = (recsState as? UiState.Success)?.data.orEmpty()
-
     val directionSign = if (layoutDirection == LayoutDirection.Rtl) -1 else 1
-
-    val backdropState = rememberFocusBackdropState()
     val tokens = LocalGlassTokens.current
     val systemDark = isSystemInDarkTheme()
     var scrubFractionOverride by remember { mutableFloatStateOf(-1f) }
 
+    val density = LocalDensity.current
+    val isImeVisible = WindowInsets.ime.getBottom(density) > 0
+
     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
         val useSidebar = maxWidth >= 768.dp
-
-        val showCapsule = !useSidebar && secondaryRoute == SecondaryRoute.NONE && !(pagerState.currentPage == 1 && inLimitsSubScreen)
-        val showDockedSettingsBar = !useSidebar && secondaryRoute == SecondaryRoute.SETTINGS
-        val shouldCaptureBackdrop = effectiveBlurEnabled &&
-            Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
-            showCapsule
-
-        LaunchedEffect(shouldCaptureBackdrop) {
-            if (!shouldCaptureBackdrop) {
-                backdropState.reset()
-            }
-        }
+        val isInSettings = secondaryRoute == SecondaryRoute.SETTINGS
+        val showCapsule = !useSidebar && !isImeVisible && (
+            (secondaryRoute == SecondaryRoute.NONE && !(pagerState.currentPage == 1 && inLimitsSubScreen)) ||
+                isInSettings
+            )
 
         CompositionLocalProvider(
-            LocalBlurEnabled provides effectiveBlurEnabled,
+            LocalBlurEnabled provides false,
             LocalReduceMotion provides effectiveReduceMotion,
-            LocalBackdropState provides if (shouldCaptureBackdrop) backdropState else null
+            LocalBackdropState provides null
         ) {
             FocusSurfaceBackground {
 
@@ -498,24 +527,18 @@ private fun FocusSyncMainShell(
                         hostState = snackbarHostState,
                         modifier = Modifier.padding(
                             horizontal = 20.dp,
-                            vertical = when {
-                                showCapsule -> 96.dp
-                                showDockedSettingsBar -> 78.dp
-                                else -> 16.dp
-                            }
+                            vertical = if (showCapsule) 98.dp else 16.dp
                         )
                     ) { data ->
                         Surface(
                             shape = RoundedCornerShape(FocusRadius.pill),
-                            color = if (tokens.isDark) Color(0xFF2B2924).copy(alpha = 0.96f)
-                            else Color(0xFF111827).copy(alpha = 0.95f),
-                            border = BorderStroke(1.dp, tokens.glassBorder.copy(alpha = if (tokens.isDark) 0.7f else 0.16f)),
-                            shadowElevation = 6.dp
+                            color = if (tokens.isDark) tokens.tileSurface else Color(0xFF0F172A),
+                            border = BorderStroke(1.dp, tokens.glassBorder)
                         ) {
                             Text(
                                 text = data.visuals.message,
                                 style = MaterialTheme.typography.labelLarge,
-                                color = Color(0xFFF5F2EC),
+                                color = Color(0xFFF2F5FA),
                                 maxLines = 2,
                                 overflow = TextOverflow.Ellipsis,
                                 modifier = Modifier.padding(horizontal = 18.dp, vertical = 12.dp)
@@ -532,11 +555,6 @@ private fun FocusSyncMainShell(
                 Row(
                     modifier = Modifier
                         .fillMaxSize()
-                        .backdropSource(
-                            backdropState = backdropState,
-                            enabled = shouldCaptureBackdrop,
-                            pauseRecording = pagerState.isScrollInProgress
-                        )
                         .statusBarsPadding()
                 ) {
                     if (useSidebar) {
@@ -572,14 +590,14 @@ private fun FocusSyncMainShell(
                         AnimatedContent(
                             targetState = secondaryRoute,
                             transitionSpec = {
-                                if (prefs.reduceMotion) {
-                                    fadeIn(FocusMotion.fastTween(true)) togetherWith fadeOut(FocusMotion.fastTween(true))
+                                if (effectiveReduceMotion) {
+                                    fadeIn(tween(90)) togetherWith fadeOut(tween(90))
                                 } else if (targetState != SecondaryRoute.NONE) {
-                                    (slideInHorizontally(FocusMotion.standardSpring(false)) { it / 4 * directionSign } + fadeIn(FocusMotion.fastTween(false))) togetherWith
-                                        (slideOutHorizontally(FocusMotion.standardSpring(false)) { -it / 6 * directionSign } + fadeOut(FocusMotion.fastTween(false)))
+                                    (slideInHorizontally(tween(150, easing = FastOutSlowInEasing)) { it / 6 * directionSign } + fadeIn(tween(120))) togetherWith
+                                        fadeOut(tween(100))
                                 } else {
-                                    (slideInHorizontally(FocusMotion.standardSpring(false)) { -it / 6 * directionSign } + fadeIn(FocusMotion.fastTween(false))) togetherWith
-                                        (slideOutHorizontally(FocusMotion.standardSpring(false)) { it / 4 * directionSign } + fadeOut(FocusMotion.fastTween(false)))
+                                    fadeIn(tween(120)) togetherWith
+                                        (slideOutHorizontally(tween(140, easing = FastOutSlowInEasing)) { it / 6 * directionSign } + fadeOut(tween(100)))
                                 }
                             },
                             label = "secondary_route_transition"
@@ -588,209 +606,368 @@ private fun FocusSyncMainShell(
                                 SecondaryRoute.NONE -> {
                                     HorizontalPager(
                                         state = pagerState,
-                                        beyondViewportPageCount = 1,
+                                        beyondViewportPageCount = 0,
                                         userScrollEnabled = !(pagerState.currentPage == 1 && inLimitsSubScreen),
                                         modifier = Modifier
                                             .fillMaxSize()
                                             .testTag("main_horizontal_pager")
                                     ) { page ->
                                         when (page) {
-                                            0 -> DashboardScreen(
-                                                devices = devices,
-                                                policies = policies,
-                                                quotas = quotas,
-                                                focusSessions = focusSessions,
-                                                recommendations = recommendations,
-                                                usageSummary = usageSummary,
-                                                prefs = prefs,
-                                                hasUsagePermission = hasUsagePerm,
-                                                isProtectionActive = isProtectionActive,
-                                                permissionStatuses = permissionStatuses,
-                                                pendingQueueCount = pendingQueueCount,
-                                                syncState = syncState,
-                                                reservedQuotas = reservedQuotas,
-                                                breakAlertPolicy = breakAlertPolicy,
-                                                isAnalyzingRecs = isAnalyzingRecs,
-                                                isSyncing = isSyncing,
-                                                focusSecondsLeft = focusSecondsLeft,
-                                                onGrantUsageAccess = viewModel::openUsageAccessSettings,
-                                                onForceSync = { viewModel.forceSyncNow(silent = false) },
-                                                onDismissBreakAlert = viewModel::dismissBreakAlert,
-                                                onOpenFocus = { navigateToPage(2) },
-                                                onQuickStartFocus = { minutes ->
-                                                    viewModel.startFocusSession(
-                                                        title = strings.focusTitle,
-                                                        durationMinutes = minutes,
-                                                        blockedPackages = policies.filter { it.enabled }.map { it.packageId },
-                                                        allowedEssentials = emptyList(),
-                                                        strictMode = true,
-                                                        crossDevice = isSignedIn,
-                                                        participatingIds = if (isSignedIn) devices.map { it.id } else emptyList()
-                                                    )
-                                                    navigateToPage(2)
-                                                },
-                                                onOpenLimits = { navigateToPage(1) },
-                                                onOpenDevices = { secondaryRoute = SecondaryRoute.DEVICES },
-                                                onOpenSettings = { secondaryRoute = SecondaryRoute.SETTINGS },
-                                                onSelectProfile = viewModel::setActiveProfile,
-                                                onToggleBedtime = { enabled ->
-                                                    viewModel.setBedtimeConfig(
-                                                        enabled,
-                                                        prefs.bedtimeStartMin,
-                                                        prefs.bedtimeEndMin,
-                                                        prefs.bedtimeDndEnabled
-                                                    )
-                                                },
-                                                onPreviewShield = viewModel::openShieldPreview,
-                                                onAnalyzeHabits = viewModel::generateSmartRecommendations,
-                                                onApplyRecommendation = viewModel::applyRecommendation,
-                                                onDismissRecommendation = viewModel::dismissRecommendation
-                                            )
+                                            0 -> {
+                                                val devicesState by viewModel.devicesState.collectAsStateWithLifecycle()
+                                                val policiesState by viewModel.policiesState.collectAsStateWithLifecycle()
+                                                val quotasState by viewModel.quotasState.collectAsStateWithLifecycle()
+                                                val focusState by viewModel.focusSessionsState.collectAsStateWithLifecycle()
+                                                val recsState by viewModel.recommendationsState.collectAsStateWithLifecycle()
+                                                val usageSummary by viewModel.usageSummary.collectAsStateWithLifecycle()
+                                                val hasUsagePerm by viewModel.hasUsagePermission.collectAsStateWithLifecycle()
+                                                val isProtectionActive by viewModel.isProtectionActive.collectAsStateWithLifecycle()
+                                                val permissionStatuses by viewModel.permissionStatuses.collectAsStateWithLifecycle()
+                                                val pendingQueueCount by viewModel.pendingQueueCount.collectAsStateWithLifecycle()
+                                                val syncState by viewModel.syncState.collectAsStateWithLifecycle()
+                                                val reservedQuotas by viewModel.reservedQuotas.collectAsStateWithLifecycle()
+                                                val breakAlertPolicy by viewModel.breakAlertPolicy.collectAsStateWithLifecycle()
+                                                val isAnalyzingRecs by viewModel.isAnalyzingRecs.collectAsStateWithLifecycle()
+                                                val isSyncing by viewModel.isSyncing.collectAsStateWithLifecycle()
+                                                val focusSecondsLeft by viewModel.focusSecondsLeft.collectAsStateWithLifecycle()
+                                                val updateState by updateManager.state.collectAsStateWithLifecycle()
+                                                val dismissedUpdateTag by updateManager.dismissedTag.collectAsStateWithLifecycle()
+                                                val availableUpdate = (updateState as? UpdateCheckState.UpdateAvailable)
+                                                    ?.release
+                                                    ?.takeIf { it.tagName != dismissedUpdateTag }
 
-                                            1 -> LimitsScreen(
-                                                installedApps = installedApps,
-                                                policies = policies,
-                                                quotas = quotas,
-                                                limitRules = limitTimers,
-                                                usageSummary = usageSummary,
-                                                dailyScreenTimeGoalMinutes = prefs.dailyScreenTimeGoalMinutes,
-                                                reduceMotion = prefs.reduceMotion,
-                                                onSetDailyScreenTimeGoal = viewModel::setDailyScreenTimeGoalMinutes,
-                                                onSaveRule = viewModel::saveLimitTimerRule,
-                                                onToggleRule = viewModel::toggleLimitTimerRule,
-                                                onDuplicateRule = viewModel::duplicateLimitTimerRule,
-                                                onDeleteRule = viewModel::deleteLimitTimerRule,
-                                                onRequestOverride = viewModel::logEmergencyOverride,
-                                                onSavePolicy = viewModel::savePolicy,
-                                                onDeletePolicy = viewModel::deletePolicy,
-                                                onApplyGroupLimit = viewModel::applyGroupLimit,
-                                                extensionQuotaState = extensionQuotaState,
-                                                onSaveExtensionQuotas = viewModel::updateExtensionWeeklyQuotas,
-                                                onSubScreenChanged = { inSub -> inLimitsSubScreen = inSub }
-                                            )
+                                                val devices = (devicesState as? UiState.Success)?.data.orEmpty()
+                                                val policies = (policiesState as? UiState.Success)?.data.orEmpty()
+                                                val quotas = (quotasState as? UiState.Success)?.data.orEmpty()
+                                                val focusSessions = (focusState as? UiState.Success)?.data.orEmpty()
+                                                val recommendations = (recsState as? UiState.Success)?.data.orEmpty()
 
-                                            2 -> FocusScreen(
-                                                focusSessions = focusSessions,
-                                                devices = devices,
-                                                policies = policies,
-                                                overrideLogs = overrideLogs,
-                                                focusSecondsLeft = focusSecondsLeft,
-                                                prefs = prefs,
-                                                onStartSession = viewModel::startFocusSession,
-                                                onUpdateSessionStatus = viewModel::updateFocusStatus,
-                                                onLogOverride = viewModel::logEmergencyOverride
-                                            )
+                                                DashboardScreen(
+                                                    devices = devices,
+                                                    policies = policies,
+                                                    quotas = quotas,
+                                                    focusSessions = focusSessions,
+                                                    recommendations = recommendations,
+                                                    usageSummary = usageSummary,
+                                                    prefs = prefs,
+                                                    hasUsagePermission = hasUsagePerm,
+                                                    isProtectionActive = isProtectionActive,
+                                                    permissionStatuses = permissionStatuses,
+                                                    pendingQueueCount = pendingQueueCount,
+                                                    syncState = syncState,
+                                                    reservedQuotas = reservedQuotas,
+                                                    breakAlertPolicy = breakAlertPolicy,
+                                                    isAnalyzingRecs = isAnalyzingRecs,
+                                                    isSyncing = isSyncing,
+                                                    focusSecondsLeft = focusSecondsLeft,
+                                                    onGrantUsageAccess = viewModel::openUsageAccessSettings,
+                                                    onForceSync = { viewModel.forceSyncNow(silent = false) },
+                                                    onDismissBreakAlert = viewModel::dismissBreakAlert,
+                                                    onOpenFocus = { navigateToPage(2) },
+                                                    onQuickStartFocus = { minutes ->
+                                                        viewModel.startFocusSession(
+                                                            title = strings.focusTitle,
+                                                            durationMinutes = minutes,
+                                                            blockedPackages = policies.filter { it.enabled }.map { it.packageId },
+                                                            allowedEssentials = emptyList(),
+                                                            strictMode = true,
+                                                            crossDevice = isSignedIn,
+                                                            participatingIds = if (isSignedIn) devices.map { it.id } else emptyList()
+                                                        )
+                                                        navigateToPage(2)
+                                                    },
+                                                    onOpenLimits = { navigateToPage(1) },
+                                                    onOpenDevices = { secondaryRoute = SecondaryRoute.DEVICES },
+                                                    onOpenSettings = {
+                                                        openSettingsToAiKey = false
+                                                        secondaryRoute = SecondaryRoute.SETTINGS
+                                                    },
+                                                    onOpenAnalytics = { navigateToPage(3) },
+                                                    onOpenGeminiAssistant = { secondaryRoute = SecondaryRoute.AI_ASSISTANT },
+                                                    onSelectProfile = viewModel::setActiveProfile,
+                                                    onToggleBedtime = { enabled ->
+                                                        viewModel.setBedtimeConfig(
+                                                            enabled,
+                                                            prefs.bedtimeStartMin,
+                                                            prefs.bedtimeEndMin,
+                                                            prefs.bedtimeDndEnabled
+                                                        )
+                                                    },
+                                                    onPreviewShield = viewModel::openShieldPreview,
+                                                    onAnalyzeHabits = {
+                                                        viewModel.generateSmartRecommendations(
+                                                            overrideApiKey = familyConfig.geminiApiKey,
+                                                            overrideModel = familyConfig.geminiModel
+                                                        )
+                                                    },
+                                                    onApplyRecommendation = viewModel::applyRecommendation,
+                                                    onDismissRecommendation = viewModel::dismissRecommendation,
+                                                    availableUpdate = availableUpdate,
+                                                    onOpenUpdate = {
+                                                        openSettingsToAiKey = false
+                                                        secondaryRoute = SecondaryRoute.SETTINGS
+                                                    },
+                                                    onDismissUpdate = {
+                                                        availableUpdate?.let { updateManager.dismissBannerForTag(it.tagName) }
+                                                    }
+                                                )
+                                            }
 
-                                            else -> AnalyticsScreen(
-                                                devices = devices,
-                                                policies = policies,
-                                                quotas = quotas,
-                                                goals = goals,
-                                                overrideLogs = overrideLogs,
-                                                usageSummary = usageSummary,
-                                                prefs = prefs,
-                                                onOpenSettings = { secondaryRoute = SecondaryRoute.SETTINGS }
-                                            )
+                                            1 -> {
+                                                val installedApps by viewModel.installedApps.collectAsStateWithLifecycle()
+                                                val policiesState by viewModel.policiesState.collectAsStateWithLifecycle()
+                                                val quotasState by viewModel.quotasState.collectAsStateWithLifecycle()
+                                                val limitTimers by viewModel.limitTimers.collectAsStateWithLifecycle()
+                                                val usageSummary by viewModel.usageSummary.collectAsStateWithLifecycle()
+
+                                                LimitsScreen(
+                                                    installedApps = installedApps,
+                                                    policies = (policiesState as? UiState.Success)?.data.orEmpty(),
+                                                    quotas = (quotasState as? UiState.Success)?.data.orEmpty(),
+                                                    limitRules = limitTimers,
+                                                    usageSummary = usageSummary,
+                                                    dailyScreenTimeGoalMinutes = prefs.dailyScreenTimeGoalMinutes,
+                                                    reduceMotion = effectiveReduceMotion,
+                                                    onSetDailyScreenTimeGoal = viewModel::setDailyScreenTimeGoalMinutes,
+                                                    onSaveRule = viewModel::saveLimitTimerRule,
+                                                    onToggleRule = viewModel::toggleLimitTimerRule,
+                                                    onDuplicateRule = viewModel::duplicateLimitTimerRule,
+                                                    onDeleteRule = viewModel::deleteLimitTimerRule,
+                                                    onRequestOverride = viewModel::logEmergencyOverride,
+                                                    onSavePolicy = viewModel::savePolicy,
+                                                    onDeletePolicy = viewModel::deletePolicy,
+                                                    onApplyGroupLimit = viewModel::applyGroupLimit,
+                                                    extensionQuotaState = extensionQuotaState,
+                                                    onSaveExtensionQuotas = viewModel::updateExtensionWeeklyQuotas,
+                                                    onSubScreenChanged = { inSub -> inLimitsSubScreen = inSub }
+                                                )
+                                            }
+
+                                            2 -> {
+                                                val focusState by viewModel.focusSessionsState.collectAsStateWithLifecycle()
+                                                val devicesState by viewModel.devicesState.collectAsStateWithLifecycle()
+                                                val policiesState by viewModel.policiesState.collectAsStateWithLifecycle()
+                                                val overrideState by viewModel.overrideLogsState.collectAsStateWithLifecycle()
+                                                val focusSecondsLeft by viewModel.focusSecondsLeft.collectAsStateWithLifecycle()
+
+                                                FocusScreen(
+                                                    focusSessions = (focusState as? UiState.Success)?.data.orEmpty(),
+                                                    devices = (devicesState as? UiState.Success)?.data.orEmpty(),
+                                                    policies = (policiesState as? UiState.Success)?.data.orEmpty(),
+                                                    overrideLogs = (overrideState as? UiState.Success)?.data.orEmpty(),
+                                                    focusSecondsLeft = focusSecondsLeft,
+                                                    prefs = prefs,
+                                                    onStartSession = viewModel::startFocusSession,
+                                                    onUpdateSessionStatus = viewModel::updateFocusStatus,
+                                                    onLogOverride = viewModel::logEmergencyOverride
+                                                )
+                                            }
+
+                                            else -> {
+                                                val devicesState by viewModel.devicesState.collectAsStateWithLifecycle()
+                                                val policiesState by viewModel.policiesState.collectAsStateWithLifecycle()
+                                                val quotasState by viewModel.quotasState.collectAsStateWithLifecycle()
+                                                val goalsState by viewModel.goalsState.collectAsStateWithLifecycle()
+                                                val overrideState by viewModel.overrideLogsState.collectAsStateWithLifecycle()
+                                                val usageSummary by viewModel.usageSummary.collectAsStateWithLifecycle()
+
+                                                AnalyticsScreen(
+                                                    devices = (devicesState as? UiState.Success)?.data.orEmpty(),
+                                                    policies = (policiesState as? UiState.Success)?.data.orEmpty(),
+                                                    quotas = (quotasState as? UiState.Success)?.data.orEmpty(),
+                                                    goals = (goalsState as? UiState.Success)?.data.orEmpty(),
+                                                    overrideLogs = (overrideState as? UiState.Success)?.data.orEmpty(),
+                                                    usageSummary = usageSummary,
+                                                    prefs = prefs,
+                                                    onOpenSettings = { secondaryRoute = SecondaryRoute.SETTINGS }
+                                                )
+                                            }
                                         }
                                     }
                                 }
 
-                                SecondaryRoute.DEVICES -> DevicesScreen(
-                                    devices = devices,
-                                    groups = groups,
-                                    commands = commands,
-                                    tamperEvents = tamperEvents,
-                                    currentDeviceId = currentDeviceId,
-                                    household = activeHousehold,
-                                    currentDeviceRole = prefs.deviceRole,
-                                    sharedQuotas = quotas,
-                                    activePairingToken = activePairingToken,
-                                    isPairingBusy = isPairingBusy,
-                                    pairingError = pairingError,
-                                    selectedDeviceApps = selectedDeviceApps,
-                                    onGenerateInvite = viewModel::generatePairingInvite,
-                                    onClearInvite = viewModel::clearPairingInvite,
-                                    onJoinHousehold = viewModel::joinHouseholdWithCodeOrQr,
-                                    onClearPairingError = viewModel::clearPairingError,
-                                    onInspectDeviceApps = viewModel::inspectDeviceApps,
-                                    onRenameDevice = viewModel::renameDevice,
-                                    onCreateGroup = viewModel::createGroup,
-                                    onSendCommand = viewModel::sendRemoteCommand,
-                                    onRemoveDevice = viewModel::removeDevice,
-                                    onBack = { secondaryRoute = SecondaryRoute.NONE }
-                                )
+                                SecondaryRoute.DEVICES -> {
+                                    val lanServerRunning by coordinator.lanServerRunning.collectAsStateWithLifecycle()
+                                    val lanServerAddress by coordinator.lanServerAddress.collectAsStateWithLifecycle()
+                                    val isLanBusy by coordinator.isLanBusy.collectAsStateWithLifecycle()
+                                    val lanError by coordinator.lanError.collectAsStateWithLifecycle()
+                                    val qrPayload = remember(familyConfig, lanServerAddress) {
+                                        coordinator.buildCurrentLanQrPayload()
+                                    }
 
-                                SecondaryRoute.SETTINGS -> SettingsScreen(
-                                    userEmail = userEmail,
-                                    userName = userName,
-                                    isSignedIn = isSignedIn,
-                                    prefs = prefs,
-                                    hasUsagePermission = hasUsagePerm,
-                                    hasNotifPermission = hasNotifPerm,
-                                    permissionStatuses = permissionStatuses,
-                                    isSystemPowerSaveMode = isSystemPowerSave,
-                                    pendingQueueCount = pendingQueueCount,
-                                    syncState = syncState,
-                                    lastSyncEpochMs = lastSyncEpochMs,
-                                    lastSyncError = lastSyncError,
-                                    onSetLanguage = viewModel::setLanguage,
-                                    onSetThemeMode = viewModel::setThemeMode,
-                                    onSetOfflinePolicy = viewModel::setOfflinePolicy,
-                                    onSetBatteryProfile = viewModel::setBatteryProfile,
-                                    onSetReduceMotion = viewModel::setReduceMotion,
-                                    onSetBlurEnabled = viewModel::setBlurEnabled,
-                                    onSetNotificationsEnabled = viewModel::setNotificationsEnabled,
-                                    onSetBreakRemindersEnabled = viewModel::setBreakRemindersEnabled,
-                                    onSetMindfulPauseEnabled = viewModel::setMindfulPauseEnabled,
-                                    onSetBedtimeConfig = viewModel::setBedtimeConfig,
-                                    onSetDailyFocusGoalMinutes = viewModel::setDailyFocusGoalMinutes,
-                                    onGrantUsageAccess = viewModel::openUsageAccessSettings,
-                                    onRequestNotifPermission = {
-                                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                                            notifLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
-                                        }
-                                    },
-                                    onGrantOverlayAccess = viewModel::openOverlayPermissionSettings,
-                                    onGrantBatteryUnrestricted = viewModel::openBatteryOptimizationSettings,
-                                    onGrantExactAlarms = viewModel::openExactAlarmSettings,
-                                    onGrantDndAccess = viewModel::openDndAccessSettings,
-                                    onGrantAccessibility = viewModel::openAccessibilitySettings,
-                                    onSetTamperGuardEnabled = viewModel::setTamperGuardEnabled,
-                                    onOpenAppSettings = viewModel::openAppDetailsSettings,
-                                    onForceSync = { viewModel.forceSyncNow(silent = false) },
-                                    onRefreshReservations = viewModel::refreshOfflineReservations,
-                                    onDeleteReports = viewModel::deleteReports,
-                                    onDeleteAccountData = {
-                                        viewModel.deleteAllAccountData {
+                                    FamilySpaceScreen(
+                                        config = familyConfig,
+                                        lanServerRunning = lanServerRunning,
+                                        lanServerAddress = lanServerAddress,
+                                        lanQrPayload = qrPayload,
+                                        isLanBusy = isLanBusy,
+                                        lanError = lanError,
+                                        onGenerateInvite = coordinator::generateLanPairingOffer,
+                                        onPairChild = coordinator::pairChildViaLan,
+                                        onClearError = coordinator::clearLanError,
+                                        onSendCommand = coordinator::sendParentLanCommand,
+                                        onRemoveChild = coordinator::removeManagedChild,
+                                        onSyncChildNow = coordinator::syncChildNow,
+                                        onRequestRoleSwitch = {
+                                            if (familyConfig.deviceMode == DeviceMode.CHILD && familyConfig.hasParentPin) {
+                                                pinGateError = null
+                                                showPinGateForRole = true
+                                            } else {
+                                                showRoleChooser = true
+                                            }
+                                        },
+                                        onClearTamperLog = {
+                                            scope.launch { coordinator.lanStore.clearTamperEvents() }
+                                        },
+                                        onBack = { secondaryRoute = SecondaryRoute.NONE }
+                                    )
+                                }
+
+                                SecondaryRoute.AI_ASSISTANT -> {
+                                    val aiMessages by coordinator.aiMessages.collectAsStateWithLifecycle()
+                                    val aiBusy by coordinator.aiBusy.collectAsStateWithLifecycle()
+                                    val canUndoAi by coordinator.canUndoAi.collectAsStateWithLifecycle()
+
+                                    GeminiAssistantScreen(
+                                        messages = aiMessages,
+                                        isBusy = aiBusy,
+                                        hasApiKey = familyConfig.hasGeminiKey,
+                                        canUndoLastBatch = canUndoAi,
+                                        onSendMessage = coordinator::sendAiPrompt,
+                                        onConfirmActions = coordinator::confirmAndExecuteAiActions,
+                                        onUndoLastBatch = coordinator::undoLastAiBatch,
+                                        onOpenApiKeySettings = {
+                                            openSettingsToAiKey = true
+                                            secondaryRoute = SecondaryRoute.SETTINGS
+                                        },
+                                        onBack = { secondaryRoute = SecondaryRoute.NONE }
+                                    )
+                                }
+
+                                SecondaryRoute.SETTINGS -> {
+                                    val hasUsagePerm by viewModel.hasUsagePermission.collectAsStateWithLifecycle()
+                                    val hasNotifPerm by viewModel.hasNotifPermission.collectAsStateWithLifecycle()
+                                    val permissionStatuses by viewModel.permissionStatuses.collectAsStateWithLifecycle()
+                                    val pendingQueueCount by viewModel.pendingQueueCount.collectAsStateWithLifecycle()
+                                    val syncState by viewModel.syncState.collectAsStateWithLifecycle()
+                                    val lastSyncEpochMs by viewModel.lastSyncEpochMs.collectAsStateWithLifecycle()
+                                    val lastSyncError by viewModel.lastSyncError.collectAsStateWithLifecycle()
+                                    val isProtectionActive by viewModel.isProtectionActive.collectAsStateWithLifecycle()
+                                    val isTestingGeminiKey by coordinator.isTestingGeminiKey.collectAsStateWithLifecycle()
+                                    val geminiTestOk by coordinator.geminiKeyTestOk.collectAsStateWithLifecycle()
+                                    val geminiTestMsg by coordinator.geminiKeyTestMsg.collectAsStateWithLifecycle()
+                                    val updateState by updateManager.state.collectAsStateWithLifecycle()
+                                    val updateRepoSlug by updateManager.repoSlug.collectAsStateWithLifecycle()
+                                    val updateLastCheckMs by updateManager.lastCheckMs.collectAsStateWithLifecycle()
+
+                                    SettingsScreen(
+                                        userEmail = userEmail,
+                                        userName = userName,
+                                        isSignedIn = isSignedIn,
+                                        prefs = prefs,
+                                        hasUsagePermission = hasUsagePerm,
+                                        hasNotifPermission = hasNotifPerm,
+                                        permissionStatuses = permissionStatuses,
+                                        isSystemPowerSaveMode = isSystemPowerSave,
+                                        pendingQueueCount = pendingQueueCount,
+                                        syncState = syncState,
+                                        lastSyncEpochMs = lastSyncEpochMs,
+                                        lastSyncError = lastSyncError,
+                                        onSetLanguage = viewModel::setLanguage,
+                                        onSetThemeMode = viewModel::setThemeMode,
+                                        onSetOfflinePolicy = viewModel::setOfflinePolicy,
+                                        onSetBatteryProfile = viewModel::setBatteryProfile,
+                                        onSetReduceMotion = viewModel::setReduceMotion,
+                                        onSetBlurEnabled = viewModel::setBlurEnabled,
+                                        onSetNotificationsEnabled = viewModel::setNotificationsEnabled,
+                                        onSetBreakRemindersEnabled = viewModel::setBreakRemindersEnabled,
+                                        onSetMindfulPauseEnabled = viewModel::setMindfulPauseEnabled,
+                                        onSetBedtimeConfig = viewModel::setBedtimeConfig,
+                                        onSetDailyFocusGoalMinutes = viewModel::setDailyFocusGoalMinutes,
+                                        onGrantUsageAccess = viewModel::openUsageAccessSettings,
+                                        onRequestNotifPermission = {
+                                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                                                notifLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                                            }
+                                        },
+                                        onGrantOverlayAccess = viewModel::openOverlayPermissionSettings,
+                                        onGrantBatteryUnrestricted = viewModel::openBatteryOptimizationSettings,
+                                        onGrantExactAlarms = viewModel::openExactAlarmSettings,
+                                        onGrantDndAccess = viewModel::openDndAccessSettings,
+                                        onGrantAccessibility = viewModel::openAccessibilitySettings,
+                                        onSetTamperGuardEnabled = viewModel::setTamperGuardEnabled,
+                                        onOpenAppSettings = viewModel::openAppDetailsSettings,
+                                        onForceSync = { viewModel.forceSyncNow(silent = false) },
+                                        onRefreshReservations = viewModel::refreshOfflineReservations,
+                                        onDeleteReports = viewModel::deleteReports,
+                                        onDeleteAccountData = {
+                                            viewModel.deleteAllAccountData {
+                                                if (isSignedIn) signOutUser(credentialManager, scope)
+                                                else onRequestSignIn()
+                                            }
+                                        },
+                                        onSignOut = {
                                             if (isSignedIn) signOutUser(credentialManager, scope)
                                             else onRequestSignIn()
+                                        },
+                                        isProtectionActive = isProtectionActive,
+                                        extensionQuotaState = extensionQuotaState,
+                                        onSaveExtensionQuotas = viewModel::updateExtensionWeeklyQuotas,
+                                        deviceMode = familyConfig.deviceMode,
+                                        geminiApiKey = familyConfig.geminiApiKey,
+                                        geminiModel = familyConfig.geminiModel,
+                                        isTestingGeminiKey = isTestingGeminiKey,
+                                        geminiTestOk = geminiTestOk,
+                                        geminiTestMessage = geminiTestMsg,
+                                        onSaveGeminiKey = coordinator::saveGeminiApiKey,
+                                        onTestGeminiKey = coordinator::testGeminiApiKey,
+                                        onClearGeminiKey = coordinator::clearGeminiApiKey,
+                                        onOpenGeminiAssistant = { secondaryRoute = SecondaryRoute.AI_ASSISTANT },
+                                        onRequestRoleSwitch = {
+                                            if (familyConfig.deviceMode == DeviceMode.CHILD && familyConfig.hasParentPin) {
+                                                pinGateError = null
+                                                showPinGateForRole = true
+                                            } else {
+                                                showRoleChooser = true
+                                            }
+                                        },
+                                        onRequestChangePin = {
+                                            showSetPinDialog = true
+                                        },
+                                        openAiKeyInitially = openSettingsToAiKey,
+                                        appVersionName = updateManager.currentVersionName,
+                                        updateRepoSlug = updateRepoSlug,
+                                        updateLastCheckMs = updateLastCheckMs,
+                                        updateState = updateState,
+                                        onCheckUpdateNow = {
+                                            scope.launch { updateManager.checkForUpdates(silentIfNoRelease = false) }
+                                        },
+                                        onSaveUpdateRepo = updateManager::updateRepoSlug,
+                                        onOpenUpdateUrl = updateManager::openUrl,
+                                        onOpenReleasesPage = updateManager::openReleasesPage,
+                                        onBack = {
+                                            openSettingsToAiKey = false
+                                            secondaryRoute = SecondaryRoute.NONE
                                         }
-                                    },
-                                    onSignOut = {
-                                        if (isSignedIn) signOutUser(credentialManager, scope)
-                                        else onRequestSignIn()
-                                    },
-                                    isProtectionActive = isProtectionActive,
-                                    extensionQuotaState = extensionQuotaState,
-                                    onSaveExtensionQuotas = viewModel::updateExtensionWeeklyQuotas,
-                                    onBack = { secondaryRoute = SecondaryRoute.NONE }
-                                )
+                                    )
+                                }
                             }
                         }
                     }
                 }
 
                 if (showCapsule) {
-                    val liveFraction = if (scrubFractionOverride >= 0f) {
-                        scrubFractionOverride
-                    } else {
-                        pagerState.currentPage + pagerState.currentPageOffsetFraction
-                    }
                     FloatingNavCapsule(
                         items = navItems,
-                        selectedPage = pagerState.currentPage,
-                        pageFraction = liveFraction,
-                        onScrubPage = { f ->
+                        selectedPage = if (isInSettings) -1 else pagerState.currentPage,
+                        pageFractionProvider = {
+                            if (scrubFractionOverride >= 0f) {
+                                scrubFractionOverride
+                            } else {
+                                pagerState.currentPage + pagerState.currentPageOffsetFraction
+                            }
+                        },
+                        onScrubPage = if (isInSettings) null else { f ->
                             scrubFractionOverride = f
                             val pageIdx = kotlin.math.round(f).toInt().coerceIn(0, 3)
                             val offsetFrac = (f - pageIdx).coerceIn(-0.5f, 0.5f)
@@ -808,14 +985,7 @@ private fun FocusSyncMainShell(
                             navigateToPage(page)
                         },
                         reduceMotion = effectiveReduceMotion,
-                        blurEnabled = effectiveBlurEnabled,
-                        modifier = Modifier.align(Alignment.BottomCenter)
-                    )
-                } else if (showDockedSettingsBar) {
-                    DockedNavBar(
-                        items = navItems,
-                        selectedPage = -1,
-                        onSelectPage = navigateToPage,
+                        blurEnabled = false,
                         modifier = Modifier.align(Alignment.BottomCenter)
                     )
                 }
@@ -831,6 +1001,72 @@ private fun FocusSyncMainShell(
             quotaState = extensionQuotaState,
             onDismiss = viewModel::dismissShieldPreview,
             onRequestOverride = viewModel::logEmergencyOverride
+        )
+    }
+
+    val isFa = prefs.language == AppLanguage.FA
+    if (showPinGateForRole) {
+        val lockSec = ParentPinManager.remainingLockoutSeconds(familyConfig.pinLockoutUntilElapsedMs)
+        ParentPinDialog(
+            title = if (isFa) "ورود رمز والد" else "Enter Parent PIN",
+            subtitle = if (isFa) "برای تغییر نقش دستگاه کودک، رمز والد را وارد کنید." else "Enter the Parent PIN to change child device mode.",
+            lockoutRemainingSeconds = lockSec,
+            errorText = pinGateError,
+            onSubmit = { entered ->
+                scope.launch {
+                    val ok = coordinator.verifyParentPinAndTrackAttempt(entered)
+                    if (ok) {
+                        pinGateError = null
+                        showPinGateForRole = false
+                        showRoleChooser = true
+                    } else {
+                        pinGateError = if (isFa) "رمز والد اشتباه است." else "Incorrect Parent PIN."
+                    }
+                }
+            },
+            onDismiss = { showPinGateForRole = false }
+        )
+    }
+
+    if (showRoleChooser) {
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = { showRoleChooser = false },
+            title = { Text(if (isFa) "تغییر نقش دستگاه" else "Switch Device Role", fontWeight = FontWeight.Bold) },
+            text = {
+                Column(verticalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(8.dp)) {
+                    listOf(
+                        DeviceMode.PARENT to (if (isFa) "گوشی والد (مدیریت)" else "Parent Phone"),
+                        DeviceMode.CHILD to (if (isFa) "گوشی کودک (تحت کنترل)" else "Child Phone"),
+                        DeviceMode.PERSONAL to (if (isFa) "استفاده شخصی" else "Personal Mode")
+                    ).forEach { (mode, label) ->
+                        androidx.compose.material3.OutlinedButton(
+                            onClick = {
+                                coordinator.switchDeviceMode(mode)
+                                showRoleChooser = false
+                            },
+                            modifier = Modifier.fillMaxWidth()
+                        ) { Text(label) }
+                    }
+                }
+            },
+            confirmButton = {
+                androidx.compose.material3.TextButton(onClick = { showRoleChooser = false }) {
+                    Text(if (isFa) "بستن" else "Close")
+                }
+            }
+        )
+    }
+
+    if (showSetPinDialog) {
+        ParentPinDialog(
+            title = if (isFa) "تنظیم یا تغییر رمز والد" else "Set or Change Parent PIN",
+            subtitle = if (isFa) "یک رمز ۴ تا ۶ رقمی امن برای قفل تنظیمات وارد کنید." else "Enter a 4-6 digit PIN to lock settings.",
+            isSetMode = true,
+            onSubmit = { newPin ->
+                coordinator.setParentPin(newPin)
+                showSetPinDialog = false
+            },
+            onDismiss = { showSetPinDialog = false }
         )
     }
 }

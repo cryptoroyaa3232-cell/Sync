@@ -101,19 +101,28 @@ fun AnalyticsScreen(
 
     var selectedRange by remember { mutableIntStateOf(1) } // 0 = Daily, 1 = Weekly, 2 = Monthly
 
-    val totalAccountToday = quotas.sumOf { it.consumedMinutes }
-        .takeIf { it > 0L } ?: usageSummary.totalMinutesToday
-    val weeklySeries = usageSummary.weeklyDailyMinutes.ifEmpty { List(7) { 0L } }
-    val weeklyTotal = weeklySeries.sum().coerceAtLeast(totalAccountToday)
-    val avgDaily = when (selectedRange) {
-        0 -> totalAccountToday
-        1 -> (weeklySeries.sum() / weeklySeries.size.coerceAtLeast(1)).coerceAtLeast(totalAccountToday / 2L)
-        else -> (weeklySeries.average().toLong()).coerceAtLeast(totalAccountToday / 2L)
+    val totalAccountToday = remember(quotas, usageSummary.totalMinutesToday) {
+        quotas.sumOf { it.consumedMinutes }.takeIf { it > 0L } ?: usageSummary.totalMinutesToday
     }
-    val displayTotal = when (selectedRange) {
-        0 -> totalAccountToday
-        1 -> weeklyTotal
-        else -> (weeklySeries.sum() * 4L).coerceAtLeast(totalAccountToday)
+    val weeklySeries = remember(usageSummary.weeklyDailyMinutes) {
+        usageSummary.weeklyDailyMinutes.ifEmpty { List(7) { 0L } }
+    }
+    val weeklyTotal = remember(weeklySeries, totalAccountToday) {
+        weeklySeries.sum().coerceAtLeast(totalAccountToday)
+    }
+    val avgDaily = remember(selectedRange, weeklySeries, totalAccountToday) {
+        when (selectedRange) {
+            0 -> totalAccountToday
+            1 -> (weeklySeries.sum() / weeklySeries.size.coerceAtLeast(1)).coerceAtLeast(totalAccountToday / 2L)
+            else -> (weeklySeries.average().toLong()).coerceAtLeast(totalAccountToday / 2L)
+        }
+    }
+    val displayTotal = remember(selectedRange, weeklySeries, weeklyTotal, totalAccountToday) {
+        when (selectedRange) {
+            0 -> totalAccountToday
+            1 -> weeklyTotal
+            else -> (weeklySeries.sum() * 4L).coerceAtLeast(totalAccountToday)
+        }
     }
 
     val dailyQuotaBudget = remember(policies, prefs.dailyScreenTimeGoalMinutes) {

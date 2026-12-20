@@ -60,9 +60,12 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLayoutDirection
@@ -121,51 +124,30 @@ fun FocusCard(
         val tokens = LocalGlassTokens.current
         val shape = RoundedCornerShape(cornerRadius)
         val reduceMotion = LocalReduceMotion.current
-        val interactionSource = remember { MutableInteractionSource() }
-        val isHovered by interactionSource.collectIsHoveredAsState()
-        val isFocused by interactionSource.collectIsFocusedAsState()
-        val borderColor = when {
-            isFocused -> tokens.primary
-            isHovered && onClick != null -> tokens.hoverBorder
-            accentBorderColor != null -> accentBorderColor
-            else -> tokens.glassBorder
-        }
-        Surface(
-            modifier = modifier
-                .shadow(
-                    elevation = 4.dp,
-                    shape = shape,
-                    ambientColor = Color(0xFF111827).copy(alpha = if (tokens.isDark) 0.30f else 0.06f),
-                    spotColor = Color(0xFF111827).copy(alpha = if (tokens.isDark) 0.30f else 0.06f)
-                )
-                .then(
-                    if (onClick != null) {
-                        Modifier
-                            .pressableScale(interactionSource, reduceMotion)
-                            .focusable(interactionSource = interactionSource)
-                    } else Modifier
-                )
+        val borderColor = accentBorderColor ?: tokens.glassBorder
+        val baseMod = if (onClick != null) {
+            val interactionSource = remember { MutableInteractionSource() }
+            modifier
+                .pressableScale(interactionSource, reduceMotion)
                 .clip(shape)
-                .then(
-                    if (onClick != null) {
-                        Modifier.clickable(
-                            interactionSource = interactionSource,
-                            indication = ripple(bounded = true, color = tokens.primary.copy(alpha = 0.16f)),
-                            onClick = onClick
-                        )
-                    } else Modifier
-                ),
-            shape = shape,
-            color = containerColor,
-            border = BorderStroke(if (isFocused) 2.dp else 1.dp, borderColor),
-            tonalElevation = 0.dp,
-            shadowElevation = 0.dp
-        ) {
-            Column(
-                modifier = Modifier.padding(contentPadding),
-                content = content
-            )
+                .background(color = containerColor, shape = shape)
+                .border(width = 1.dp, color = borderColor, shape = shape)
+                .focusable(interactionSource = interactionSource)
+                .clickable(
+                    interactionSource = interactionSource,
+                    indication = ripple(bounded = true, color = tokens.primary.copy(alpha = 0.14f)),
+                    onClick = onClick
+                )
+        } else {
+            modifier
+                .clip(shape)
+                .background(color = containerColor, shape = shape)
+                .border(width = 1.dp, color = borderColor, shape = shape)
         }
+        Column(
+            modifier = baseMod.padding(contentPadding),
+            content = content
+        )
         return
     }
     GlassCardSurface(
@@ -192,26 +174,15 @@ fun FocusGroupCard(
 ) {
     val tokens = LocalGlassTokens.current
     val shape = RoundedCornerShape(cornerRadius)
-    val fill = if (containerColor != Color.Unspecified) {
-        Brush.verticalGradient(listOf(containerColor, containerColor))
-    } else {
-        glassFillBrush(tokens, GlassTier.SUBTLE)
-    }
-    Box(
+    val bgColor = if (containerColor != Color.Unspecified) containerColor else tokens.glassSurface
+    Column(
         modifier = modifier
             .fillMaxWidth()
-            .shadow(
-                elevation = 4.dp,
-                shape = shape,
-                ambientColor = Color(0xFF111827).copy(alpha = if (tokens.isDark) 0.30f else 0.06f),
-                spotColor = Color(0xFF111827).copy(alpha = if (tokens.isDark) 0.30f else 0.06f)
-            )
             .clip(shape)
-            .background(brush = fill, shape = shape)
-            .border(width = 1.dp, color = tokens.glassBorder, shape = shape)
-    ) {
-        Column(modifier = Modifier.fillMaxWidth(), content = content)
-    }
+            .background(color = bgColor, shape = shape)
+            .border(width = 1.dp, color = tokens.glassBorder, shape = shape),
+        content = content
+    )
 }
 
 @Composable
@@ -250,14 +221,7 @@ fun FocusPrimaryButton(
             .height(height)
             .minimumInteractiveComponentSize()
             .then(
-                if (enabled) Modifier
-                    .shadow(
-                        elevation = 3.dp,
-                        shape = shape,
-                        ambientColor = Color(0xFF111827).copy(alpha = if (tokens.isDark) 0.35f else 0.12f),
-                        spotColor = Color(0xFF111827).copy(alpha = if (tokens.isDark) 0.35f else 0.14f)
-                    )
-                    .pressableScale(interactionSource, reduceMotion)
+                if (enabled) Modifier.pressableScale(interactionSource, reduceMotion)
                 else Modifier
             )
             .clip(shape)
@@ -306,12 +270,13 @@ fun FocusToggleSwitch(
     val interactionSource = remember { MutableInteractionSource() }
     val isFocused by interactionSource.collectIsFocusedAsState()
 
+    val strings = LocalAppStrings.current
     val trackColor by animateColorAsState(
         targetValue = when {
             !enabled -> tokens.textMuted.copy(alpha = 0.28f)
-            checked -> if (tokens.isDark) tokens.online else tokens.primary
-            tokens.isDark -> Color(0xFF3B3832)
-            else -> Color(0xFFD1D5DB)
+            checked -> if (tokens.isDark) tokens.primary else tokens.primary
+            tokens.isDark -> Color(0xFF283244)
+            else -> Color(0xFFCBD5E1)
         },
         animationSpec = FocusMotion.fastTween(reduceMotion),
         label = "focus_switch_track"
@@ -339,7 +304,7 @@ fun FocusToggleSwitch(
                 if (!contentDescriptionLabel.isNullOrBlank()) {
                     contentDescription = contentDescriptionLabel
                 }
-                stateDescription = if (checked) "On" else "Off"
+                stateDescription = if (checked) strings.statusActive else strings.statusOff
             },
         contentAlignment = Alignment.Center
     ) {
@@ -408,12 +373,6 @@ fun FocusGradientIconBox(
     Box(
         modifier = modifier
             .size(size)
-            .shadow(
-                elevation = 3.dp,
-                shape = RoundedCornerShape(cornerRadius),
-                ambientColor = startColor.copy(alpha = 0.30f),
-                spotColor = endColor.copy(alpha = 0.25f)
-            )
             .clip(RoundedCornerShape(cornerRadius))
             .background(
                 brush = Brush.linearGradient(listOf(startColor, endColor))
@@ -735,11 +694,7 @@ fun FocusProgressRing(
             )
             if (safeProgress > 0f) {
                 drawArc(
-                    brush = Brush.sweepGradient(
-                        0f to activeColor,
-                        0.5f to secondaryColor,
-                        1f to activeColor
-                    ),
+                    color = activeColor,
                     startAngle = -90f,
                     sweepAngle = animatedSweep.coerceAtLeast(4f),
                     useCenter = false,
@@ -829,11 +784,20 @@ fun FocusBarChart(
     var selectedIdx by remember(values) { mutableIntStateOf(highlightIndex) }
     val activeIdx = if (selectedIdx in values.indices) selectedIdx else highlightIndex
 
-    val animFactor by animateFloatAsState(
-        targetValue = 1f,
-        animationSpec = FocusMotion.standardSpring(reduceMotion),
-        label = "focus_bar_scale"
-    )
+    val chartGrowth = remember(values) { androidx.compose.animation.core.Animatable(if (reduceMotion) 1f else 0.15f) }
+    LaunchedEffect(values, reduceMotion) {
+        if (reduceMotion) {
+            chartGrowth.snapTo(1f)
+        } else {
+            chartGrowth.animateTo(
+                targetValue = 1f,
+                animationSpec = androidx.compose.animation.core.spring(
+                    dampingRatio = 0.78f,
+                    stiffness = 380f
+                )
+            )
+        }
+    }
 
     Column(modifier = modifier.fillMaxWidth()) {
         if (activeIdx in values.indices) {
@@ -862,6 +826,10 @@ fun FocusBarChart(
             }
         }
 
+        val barShape = RoundedCornerShape(topStart = 999.dp, topEnd = 999.dp, bottomStart = 6.dp, bottomEnd = 6.dp)
+        val idleColor = barColor.copy(alpha = 0.72f)
+        val selectedColor = tokens.primary
+
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -871,21 +839,13 @@ fun FocusBarChart(
         ) {
             values.forEachIndexed { idx, value ->
                 val isSelected = idx == activeIdx
-                val ratio = if (value <= 0L) 0.05f else (value.toFloat() / maxVal.toFloat()).coerceIn(0.08f, 1f)
-                val barHeightFraction by animateFloatAsState(
-                    targetValue = (ratio * animFactor).coerceIn(0.05f, 1f),
-                    animationSpec = FocusMotion.standardSpring(reduceMotion),
-                    label = "bar_h_$idx"
-                )
-                val barBrush = when {
-                    isSelected -> tokens.chartHighlightGradient
-                    value == 0L -> Brush.verticalGradient(listOf(trackColor, trackColor))
-                    else -> Brush.verticalGradient(
-                        listOf(barColor.copy(alpha = 0.82f), barColor.copy(alpha = 0.45f))
-                    )
+                val targetFraction = if (value <= 0L) 0.05f else (value.toFloat() / maxVal.toFloat()).coerceIn(0.08f, 1f)
+                val barColorFill = when {
+                    isSelected -> selectedColor
+                    value == 0L -> trackColor
+                    else -> idleColor
                 }
                 val barLabel = labels.getOrNull(idx).orEmpty()
-                val interactionSource = remember(idx) { MutableInteractionSource() }
 
                 Box(
                     modifier = Modifier
@@ -894,8 +854,6 @@ fun FocusBarChart(
                         .minimumInteractiveComponentSize()
                         .clip(RoundedCornerShape(10.dp))
                         .clickable(
-                            interactionSource = interactionSource,
-                            indication = ripple(bounded = true, color = tokens.primary.copy(alpha = 0.14f)),
                             role = Role.Button,
                             onClick = {
                                 selectedIdx = if (selectedIdx == idx) -1 else idx
@@ -912,17 +870,13 @@ fun FocusBarChart(
                     Box(
                         modifier = Modifier
                             .fillMaxWidth(if (isSelected) 0.72f else 0.56f)
-                            .fillMaxHeight(barHeightFraction)
-                            .then(
-                                if (isSelected) Modifier.shadow(
-                                    elevation = 4.dp,
-                                    shape = RoundedCornerShape(topStart = 999.dp, topEnd = 999.dp, bottomStart = 6.dp, bottomEnd = 6.dp),
-                                    ambientColor = tokens.primary.copy(alpha = 0.30f),
-                                    spotColor = tokens.accent.copy(alpha = 0.25f)
-                                ) else Modifier
-                            )
-                            .clip(RoundedCornerShape(topStart = 999.dp, topEnd = 999.dp, bottomStart = 6.dp, bottomEnd = 6.dp))
-                            .background(barBrush)
+                            .fillMaxHeight(targetFraction)
+                            .graphicsLayer {
+                                scaleY = chartGrowth.value
+                                transformOrigin = TransformOrigin(0.5f, 1f)
+                            }
+                            .clip(barShape)
+                            .background(barColorFill)
                     )
                 }
             }
@@ -957,21 +911,22 @@ fun FocusBarChart(
     }
 }
 
-private val AppIconCache = LruCache<String, Drawable>(64)
+private val AppIconCache = LruCache<String, ImageBitmap>(128)
+private val CachedAppIconShape = RoundedCornerShape(FocusRadius.sm)
 
 private val IconFallbackGradients = listOf(
-    Color(0xFF4A453E) to Color(0xFF6B655D),
-    Color(0xFF5C5346) to Color(0xFF827768),
-    Color(0xFF3F5246) to Color(0xFF627868),
-    Color(0xFF5F4B43) to Color(0xFF876E63),
-    Color(0xFF4E4C48) to Color(0xFF73706A),
-    Color(0xFF6E5A47) to Color(0xFF968068),
-    Color(0xFF3A3835) to Color(0xFF5B5751)
+    Color(0xFF2563EB) to Color(0xFF38BDF8),
+    Color(0xFF4F46E5) to Color(0xFF818CF8),
+    Color(0xFF059669) to Color(0xFF34D399),
+    Color(0xFF0284C7) to Color(0xFF38BDF8),
+    Color(0xFF7C3AED) to Color(0xFFA78BFA),
+    Color(0xFFD97706) to Color(0xFFFBBF24),
+    Color(0xFF334155) to Color(0xFF64748B)
 )
 
 /**
- * Loads and caches real Android launcher icons asynchronously with a vibrant rounded-xl
- * gradient + initial letter fallback for uninstalled or cloud-synced apps.
+ * Loads and caches real Android launcher icon ImageBitmaps asynchronously on IO thread so scrolling
+ * app lists never rasterizes Drawables on the main UI thread.
  */
 @Composable
 fun FocusAppIcon(
@@ -982,20 +937,18 @@ fun FocusAppIcon(
 ) {
     val context = LocalContext.current
     var iconBitmap by remember(packageId) {
-        mutableStateOf(
-            AppIconCache.get(packageId)?.let { drawable ->
-                runCatching { drawable.toBitmap(96, 96).asImageBitmap() }.getOrNull()
-            }
-        )
+        mutableStateOf(if (packageId.isNotBlank()) AppIconCache.get(packageId) else null)
     }
 
     LaunchedEffect(packageId) {
         if (iconBitmap == null && packageId.isNotBlank()) {
             val loaded = withContext(Dispatchers.IO) {
-                runCatching {
-                    val d = context.packageManager.getApplicationIcon(packageId)
-                    AppIconCache.put(packageId, d)
-                    d.toBitmap(96, 96).asImageBitmap()
+                AppIconCache.get(packageId) ?: runCatching {
+                    val bmp = context.packageManager.getApplicationIcon(packageId)
+                        .toBitmap(96, 96)
+                        .asImageBitmap()
+                    AppIconCache.put(packageId, bmp)
+                    bmp
                 }.getOrNull()
             }
             if (loaded != null) iconBitmap = loaded
@@ -1006,7 +959,7 @@ fun FocusAppIcon(
         val hash = abs((packageId + label).hashCode())
         IconFallbackGradients[hash % IconFallbackGradients.size]
     }
-    val shape = RoundedCornerShape(FocusRadius.sm)
+    val shape = CachedAppIconShape
 
     Box(
         modifier = modifier

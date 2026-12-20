@@ -128,14 +128,18 @@ fun AppSelectionView(
             }
     }
 
+    val appByPkg = remember(installedApps) { installedApps.associateBy { it.packageId } }
     val allPackages = remember(installedApps) { installedApps.map { it.packageId }.toSet() }
-    val allSelected = allPackages.isNotEmpty() && selectedPackages.toSet().containsAll(allPackages)
-    val selectedCount = selectedPackages.size + selectedCategories.count { cat ->
-        installedApps.none { it.displayCategory == cat && it.packageId in selectedPackages }
+    val selectedSet = selectedPackages.toSet()
+    val allSelected = allPackages.isNotEmpty() && selectedSet.size >= allPackages.size && selectedSet.containsAll(allPackages)
+    val selectedCount = remember(selectedSet, selectedCategories.size, groupedApps) {
+        selectedSet.size + selectedCategories.count { cat ->
+            groupedApps.firstOrNull { it.first == cat }?.second?.none { it.packageId in selectedSet } ?: true
+        }
     }
 
-    val selectedAppModels = remember(installedApps, selectedPackages.size, selectedPackages.toList()) {
-        selectedPackages.mapNotNull { pkg -> installedApps.firstOrNull { it.packageId == pkg } }
+    val selectedAppModels = remember(appByPkg, selectedPackages.size, selectedSet) {
+        selectedPackages.mapNotNull { pkg -> appByPkg[pkg] }
     }
 
     Column(

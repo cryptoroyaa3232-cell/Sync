@@ -15,11 +15,13 @@ import androidx.core.content.ContextCompat
 import com.example.data.local.ExtensionQuotaStore
 import com.example.data.local.FocusSyncDatabase
 import com.example.data.local.LimitTimersStore
+import com.example.data.local.LocalLanStore
 import com.example.data.local.LocalPreferencesStore
 import com.example.data.local.LocalUsageSnapshotEntity
 import com.example.data.model.AppLanguage
 import com.example.data.model.AppPolicy
 import com.example.data.model.BlockReason
+import com.example.data.model.DeviceMode
 import com.example.data.model.ExtensionQuotaManager
 import com.example.data.model.FocusSessionStatus
 import com.example.data.model.LocalAppUsageSummary
@@ -50,6 +52,7 @@ class AppBlockingService : Service() {
     private lateinit var usageMonitor: UsageMonitor
     private lateinit var db: FocusSyncDatabase
     private lateinit var prefsStore: LocalPreferencesStore
+    private lateinit var lanStore: LocalLanStore
     private lateinit var quotaStore: ExtensionQuotaStore
     private lateinit var limitTimersStore: LimitTimersStore
     private lateinit var networkMonitor: NetworkMonitor
@@ -101,6 +104,7 @@ class AppBlockingService : Service() {
         usageMonitor = UsageMonitor(applicationContext)
         db = FocusSyncDatabase.getInstance(applicationContext)
         prefsStore = LocalPreferencesStore(applicationContext)
+        lanStore = LocalLanStore(applicationContext)
         quotaStore = ExtensionQuotaStore(applicationContext)
         limitTimersStore = LimitTimersStore(applicationContext)
         networkMonitor = NetworkMonitor(applicationContext)
@@ -214,6 +218,18 @@ class AppBlockingService : Service() {
         val dateKey = ExtensionQuotaManager.currentDateKey(now)
         val prefs = prefsStore.preferencesFlow.first()
         val isFa = prefs.language == AppLanguage.FA
+        val familyCfg = lanStore.getSnapshot()
+        if (!AntiCheatGuard.shouldEnforceOnThisDevice(familyCfg.deviceMode)) {
+            updateProtectionNotification(
+                isFa = isFa,
+                isDeviceLocked = false,
+                isBedtimeNow = false,
+                activeFocusTitle = null,
+                focusRemainingSec = 0L,
+                now = now
+            )
+            return
+        }
 
         // 1. Check Bedtime window & sync real Android DND state
         val isBedtimeNow = OfflineEnforcementEngine.isInBedtimeWindow(

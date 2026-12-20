@@ -95,6 +95,9 @@ import com.example.ui.components.FocusScreenHeader
 import com.example.ui.components.FocusSectionHeader
 import com.example.ui.components.FocusStatusBadge
 import com.example.ui.components.FocusSyncPill
+import com.example.ui.components.UpdateAvailableBanner
+import com.example.ui.components.staggeredEntrance
+import com.example.update.ReleaseInfo
 import com.example.ui.i18n.formatDuration
 import com.example.ui.theme.FocusRadius
 import com.example.ui.theme.FocusSpacing
@@ -131,12 +134,17 @@ fun DashboardScreen(
     onOpenLimits: () -> Unit,
     onOpenDevices: () -> Unit,
     onOpenSettings: () -> Unit = {},
+    onOpenAnalytics: () -> Unit = {},
+    onOpenGeminiAssistant: () -> Unit = {},
     onSelectProfile: (FocusProfile) -> Unit = {},
     onToggleBedtime: (Boolean) -> Unit = {},
     onPreviewShield: (AppPolicy) -> Unit,
     onAnalyzeHabits: () -> Unit,
     onApplyRecommendation: (SmartRecommendation) -> Unit,
     onDismissRecommendation: (String) -> Unit,
+    availableUpdate: ReleaseInfo? = null,
+    onOpenUpdate: () -> Unit = {},
+    onDismissUpdate: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val tokens = LocalGlassTokens.current
@@ -146,27 +154,37 @@ fun DashboardScreen(
 
     var mindfulTarget by remember { mutableStateOf<AppPolicy?>(null) }
 
-    val activeFocus = focusSessions.firstOrNull {
-        it.status == FocusSessionStatus.ACTIVE.name || it.status == FocusSessionStatus.PAUSED.name
+    val activeFocus = remember(focusSessions) {
+        focusSessions.firstOrNull {
+            it.status == FocusSessionStatus.ACTIVE.name || it.status == FocusSessionStatus.PAUSED.name
+        }
     }
-    val enabledPolicies = policies.filter { it.enabled }
+    val enabledPolicies = remember(policies) { policies.filter { it.enabled } }
     val todayKey = remember { com.example.data.remote.FocusSyncRepository.todayDateKey() }
     val todayQuotas = remember(quotas, todayKey) {
         quotas.filter { it.dateKey == todayKey || it.dateKey.isBlank() }
     }
-    val totalDailyQuotaMin = enabledPolicies.filter { it.dailyLimitMinutes > 0L }.sumOf { it.dailyLimitMinutes }
-        .takeIf { it > 0L } ?: prefs.dailyScreenTimeGoalMinutes.coerceAtLeast(60L)
-    val totalConsumedMin = todayQuotas.sumOf { it.consumedMinutes }
-        .takeIf { it > 0L } ?: usageSummary.totalMinutesToday
+    val totalDailyQuotaMin = remember(enabledPolicies, prefs.dailyScreenTimeGoalMinutes) {
+        enabledPolicies.filter { it.dailyLimitMinutes > 0L }.sumOf { it.dailyLimitMinutes }
+            .takeIf { it > 0L } ?: prefs.dailyScreenTimeGoalMinutes.coerceAtLeast(60L)
+    }
+    val totalConsumedMin = remember(todayQuotas, usageSummary.totalMinutesToday) {
+        todayQuotas.sumOf { it.consumedMinutes }
+            .takeIf { it > 0L } ?: usageSummary.totalMinutesToday
+    }
     val remainingMin = (totalDailyQuotaMin - totalConsumedMin).coerceAtLeast(0L)
     val usedRatio = (totalConsumedMin.toFloat() / totalDailyQuotaMin.toFloat()).coerceIn(0f, 1f)
     val usedPercent = (usedRatio * 100f).toInt().coerceIn(0, 100)
-    val onlineCount = devices.count { it.status == DeviceStatus.ONLINE.name }
-    val totalReservedMin = reservedQuotas.values.sum()
-    val newRecs = recommendations.filter { it.status == RecommendationStatus.NEW.name }
+    val onlineCount = remember(devices) { devices.count { it.status == DeviceStatus.ONLINE.name } }
+    val totalReservedMin = remember(reservedQuotas) { reservedQuotas.values.sum() }
+    val newRecs = remember(recommendations) {
+        recommendations.filter { it.status == RecommendationStatus.NEW.name }
+    }
 
-    val peakHourIndex = usageSummary.hourlyMinutes.indices.maxByOrNull { usageSummary.hourlyMinutes[it] } ?: 0
-    val peakHourMin = usageSummary.hourlyMinutes.getOrElse(peakHourIndex) { 0L }
+    val (peakHourIndex, peakHourMin) = remember(usageSummary.hourlyMinutes) {
+        val idx = usageSummary.hourlyMinutes.indices.maxByOrNull { usageSummary.hourlyMinutes[it] } ?: 0
+        idx to usageSummary.hourlyMinutes.getOrElse(idx) { 0L }
+    }
 
     LazyColumn(
         modifier = modifier
@@ -184,6 +202,24 @@ fun DashboardScreen(
                 title = strings.appName,
                 subtitle = strings.tagline,
                 trailing = {
+                    Surface(
+                        shape = RoundedCornerShape(FocusRadius.pill),
+                        color = tokens.primarySoft,
+                        border = BorderStroke(1.dp, tokens.primary.copy(alpha = 0.25f))
+                    ) {
+                        IconButton(
+                            onClick = onOpenGeminiAssistant,
+                            modifier = Modifier.testTag("home_ai_button")
+                        ) {
+                            Icon(
+                                Icons.Rounded.AutoAwesome,
+                                contentDescription = if (isFa) "دستیار جمینای" else "Gemini Assistant",
+                                tint = tokens.primary,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+                    }
+                    Spacer(modifier = Modifier.width(6.dp))
                     Surface(
                         shape = RoundedCornerShape(FocusRadius.pill),
                         color = MaterialTheme.colorScheme.surfaceContainerLow,
@@ -309,12 +345,25 @@ fun DashboardScreen(
             }
         }
 
+        // Optional GitHub Update Available Banner
+        if (availableUpdate != null) {
+            item(key = "update_banner") {
+                UpdateAvailableBanner(
+                    release = availableUpdate,
+                    onOpenUpdate = onOpenUpdate,
+                    onDismiss = onDismissUpdate,
+                    modifier = Modifier.staggeredEntrance(0)
+                )
+            }
+        }
+
         // Live Real-Protection Status Card
         item {
             ProtectionStatusCard(
                 isProtectionActive = isProtectionActive,
                 permissionStatuses = permissionStatuses,
-                onOpenSettings = onOpenSettings
+                onOpenSettings = onOpenSettings,
+                modifier = Modifier.staggeredEntrance(1)
             )
         }
 
@@ -411,10 +460,13 @@ fun DashboardScreen(
                 else -> tokens.primary
             }
             FocusCard(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .staggeredEntrance(2),
                 cornerRadius = FocusRadius.hero,
                 contentPadding = FocusSpacing.xl,
-                glassTier = GlassTier.MEDIUM
+                glassTier = GlassTier.MEDIUM,
+                onClick = onOpenAnalytics
             ) {
                 Column(
                     modifier = Modifier.fillMaxWidth(),
@@ -470,16 +522,19 @@ fun DashboardScreen(
                         HeroMiniTile(
                             label = strings.sharedQuotaPool,
                             value = formatDuration(totalDailyQuotaMin, strings),
+                            onClick = onOpenLimits,
                             modifier = Modifier.weight(1f)
                         )
                         HeroMiniTile(
                             label = strings.unlocksTodayLabel,
                             value = "${usageSummary.unlockCountToday}",
+                            onClick = onOpenAnalytics,
                             modifier = Modifier.weight(1f)
                         )
                         HeroMiniTile(
                             label = strings.launchesTodayLabel,
                             value = "${usageSummary.totalLaunchesToday}",
+                            onClick = onOpenAnalytics,
                             modifier = Modifier.weight(1f)
                         )
                     }
@@ -561,7 +616,7 @@ fun DashboardScreen(
                                             modifier = Modifier.size(18.dp)
                                         )
                                         Text(
-                                            text = "${mins}m",
+                                            text = "$mins ${strings.minutesShort}",
                                             style = MaterialTheme.typography.labelLarge,
                                             fontWeight = FontWeight.Bold,
                                             color = tokens.textPrimary
@@ -576,6 +631,7 @@ fun DashboardScreen(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
+                        .clickable(onClick = onOpenSettings)
                         .padding(horizontal = 18.dp, vertical = 14.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween
@@ -664,7 +720,8 @@ fun DashboardScreen(
             FocusCard(
                 modifier = Modifier.fillMaxWidth(),
                 cornerRadius = FocusRadius.hero,
-                contentPadding = 18.dp
+                contentPadding = 18.dp,
+                onClick = onOpenAnalytics
             ) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -836,7 +893,11 @@ fun DashboardScreen(
 
         if (newRecs.isEmpty()) {
             item {
-                FocusCard(modifier = Modifier.fillMaxWidth(), cornerRadius = FocusRadius.hero) {
+                FocusCard(
+                    modifier = Modifier.fillMaxWidth(),
+                    cornerRadius = FocusRadius.hero,
+                    onClick = onOpenGeminiAssistant
+                ) {
                     Text(
                         text = strings.apiKeyHint,
                         style = MaterialTheme.typography.bodySmall,
@@ -926,6 +987,7 @@ fun DashboardScreen(
 private fun HeroMiniTile(
     label: String,
     value: String,
+    onClick: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val tokens = LocalGlassTokens.current
@@ -933,6 +995,7 @@ private fun HeroMiniTile(
         modifier = modifier
             .clip(RoundedCornerShape(FocusRadius.md))
             .background(MaterialTheme.colorScheme.surfaceContainer)
+            .clickable(onClick = onClick)
             .padding(horizontal = 10.dp, vertical = 12.dp),
         verticalArrangement = Arrangement.spacedBy(4.dp)
     ) {

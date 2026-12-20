@@ -88,15 +88,15 @@ private val FocusLightScheme = lightColorScheme(
 
 private val FocusDarkScheme = darkColorScheme(
     primary = DarkPrimary,
-    onPrimary = Color(0xFF161513),
+    onPrimary = Color(0xFF061124),
     primaryContainer = DarkPrimarySoft,
     onPrimaryContainer = DarkTextPrimary,
     secondary = DarkAccent,
-    onSecondary = Color(0xFF161513),
+    onSecondary = Color(0xFF06131D),
     secondaryContainer = DarkTileBg,
     onSecondaryContainer = DarkTextPrimary,
     tertiary = DarkTertiary,
-    onTertiary = Color(0xFF161513),
+    onTertiary = Color(0xFF0B0E14),
     tertiaryContainer = DarkBgAlt,
     onTertiaryContainer = DarkTextPrimary,
     background = DarkBg,
@@ -105,15 +105,15 @@ private val FocusDarkScheme = darkColorScheme(
     onSurface = DarkTextPrimary,
     surfaceVariant = DarkBgAlt,
     onSurfaceVariant = DarkTextSecondary,
-    surfaceContainerLowest = Color(0xFF0E0D0B),
+    surfaceContainerLowest = Color(0xFF07090D),
     surfaceContainerLow = DarkGlassSurface,
     surfaceContainer = DarkGlassStrong,
-    surfaceContainerHigh = Color(0xFF2B2924),
+    surfaceContainerHigh = DarkTileBg,
     surfaceContainerHighest = DarkGlassBorder,
     outline = DarkGlassBorder,
     outlineVariant = DarkSubtleDivider,
     error = StatusDangerDark,
-    onError = Color(0xFF2B120F)
+    onError = Color(0xFF2B0B0E)
 )
 
 private val FocusShapes = Shapes(
@@ -143,6 +143,7 @@ fun FocusSyncTheme(
     val isPersian = language == AppLanguage.FA
     val layoutDirection = if (isPersian) LayoutDirection.Rtl else LayoutDirection.Ltr
     val strings = if (isPersian) PersianStrings else EnglishStrings
+    val typography = remember(isPersian) { buildFocusSyncTypography(isPersian) }
 
     CompositionLocalProvider(
         LocalGlassTokens provides tokens,
@@ -154,7 +155,7 @@ fun FocusSyncTheme(
     ) {
         MaterialTheme(
             colorScheme = colorScheme,
-            typography = buildFocusSyncTypography(isPersian),
+            typography = typography,
             shapes = FocusShapes,
             content = content
         )

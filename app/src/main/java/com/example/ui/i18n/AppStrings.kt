@@ -211,14 +211,16 @@ data class AppStrings(
     val demoModeLabel: String,
     val permissionsOk: String,
     val permissionsMissing: String,
-    val apiKeyHint: String
+    val apiKeyHint: String,
+    val statusActive: String,
+    val statusOff: String
 )
 
 val PersianStrings = AppStrings(
     appName = "Focus",
-    tagline = "یک حساب. تمام دستگاه‌ها. یک تمرکز.",
-    authSubtitle = "مدیریت هوشمند زمان، سهمیه مشترک بین تمام گوشی‌ها و تمرکز عمیق هماهنگ.",
-    signInWithGoogle = "ورود با حساب Google",
+    tagline = "کنترل خانواده، بدون حساب کاربری",
+    authSubtitle = "مدیریت هوشمند زمان، همگام‌سازی محلی وای‌فای بین گوشی والد و کودک و تمرکز عمیق.",
+    signInWithGoogle = "ورود با حساب گوگل",
     privacyPromise = "فقط زمان استفاده از برنامه‌ها و وضعیت دستگاه ذخیره می‌شود — هرگز پیام‌ها، تصاویر یا فایل‌های شما جمع‌آوری نمی‌شوند.",
     authCancelled = "ورود لغو شد. برای ادامه یک حساب انتخاب کنید.",
     continueOffline = "ادامه در حالت آفلاین (بدون ورود)",
@@ -266,7 +268,7 @@ val PersianStrings = AppStrings(
     analyzing = "در حال تحلیل...",
     applyLimit = "اعمال محدودیت",
     dismiss = "رد کردن",
-    sourceGemini = "Gemini",
+    sourceGemini = "جمینای",
     sourceLocal = "تحلیل محلی",
     usagePermBannerTitle = "مجوز دسترسی به آمار مصرف لازم است",
     usagePermBannerBody = "برای محاسبه دقیق زمان واقعی برنامه‌ها روی این گوشی، دسترسی Usage Access را فعال کنید.",
@@ -384,7 +386,7 @@ val PersianStrings = AppStrings(
     themeDark = "تاریک",
     reduceMotionLabel = "کاهش انیمیشن‌ها",
     blurQualityLabel = "جلوه‌های حرکتی روان",
-    languageSection = "زبان / Language",
+    languageSection = "زبان برنامه",
     notificationsSection = "اعلان‌ها و آگاهی",
     notificationsToggle = "اعلان‌های سهمیه و فرمان‌ها",
     breakReminderToggle = "یادآور استراحت",
@@ -416,7 +418,9 @@ val PersianStrings = AppStrings(
     demoModeLabel = "همگام‌شده از کلود",
     permissionsOk = "فعال",
     permissionsMissing = "نیاز به فعال‌سازی",
-    apiKeyHint = "پیشنهادهای هوشمند از GEMINI_API_KEY در تنظیمات Secrets استفاده می‌کنند."
+    apiKeyHint = "کلید API جمینای را در تنظیمات وارد کنید تا دستیار هوشمند کل برنامه را با تایید شما مدیریت کند.",
+    statusActive = "روشن",
+    statusOff = "خاموش"
 )
 
 val EnglishStrings = AppStrings(
@@ -589,7 +593,7 @@ val EnglishStrings = AppStrings(
     themeDark = "Dark",
     reduceMotionLabel = "Reduce motion",
     blurQualityLabel = "Expressive transitions",
-    languageSection = "Language / زبان",
+    languageSection = "App Language",
     notificationsSection = "Notifications & Mindfulness",
     notificationsToggle = "Quota & command alerts",
     breakReminderToggle = "Break reminders",
@@ -621,7 +625,9 @@ val EnglishStrings = AppStrings(
     demoModeLabel = "Cloud synced",
     permissionsOk = "Granted",
     permissionsMissing = "Action needed",
-    apiKeyHint = "Smart Recommendations use GEMINI_API_KEY configured in AI Studio Secrets."
+    apiKeyHint = "Add your Gemini API key in Settings to unlock confirmed full-app AI control.",
+    statusActive = "On",
+    statusOff = "Off"
 )
 
 fun formatDuration(minutes: Long, strings: AppStrings): String {

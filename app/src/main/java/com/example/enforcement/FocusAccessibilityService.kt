@@ -48,8 +48,10 @@ class FocusAccessibilityService : AccessibilityService() {
     private lateinit var prefsStore: LocalPreferencesStore
     private lateinit var quotaStore: ExtensionQuotaStore
     private lateinit var networkMonitor: NetworkMonitor
+    private lateinit var lanStore: com.example.data.local.LocalLanStore
 
     @Volatile private var cachedPrefs: AppPreferences = AppPreferences()
+    @Volatile private var cachedFamilyConfig: com.example.data.local.LocalFamilyConfig = com.example.data.local.LocalFamilyConfig()
     @Volatile private var cachedPolicies: Map<String, AppPolicy> = emptyMap()
     @Volatile private var cachedActiveFocus: FocusSession? = null
     @Volatile private var cachedQuotas: Map<String, CachedQuotaEntity> = emptyMap()
@@ -74,6 +76,7 @@ class FocusAccessibilityService : AccessibilityService() {
         prefsStore = LocalPreferencesStore(applicationContext)
         quotaStore = ExtensionQuotaStore(applicationContext)
         networkMonitor = NetworkMonitor(applicationContext)
+        lanStore = com.example.data.local.LocalLanStore(applicationContext)
         homeLaunchers = usageMonitor.getHomeLauncherPackages()
 
         startObservers()
@@ -84,6 +87,9 @@ class FocusAccessibilityService : AccessibilityService() {
     private fun startObservers() {
         scope.launch {
             prefsStore.preferencesFlow.collectLatest { cachedPrefs = it }
+        }
+        scope.launch {
+            lanStore.configFlow.collectLatest { cachedFamilyConfig = it }
         }
         scope.launch {
             db.policyDao().observeAll().collectLatest { entities ->
@@ -135,23 +141,73 @@ class FocusAccessibilityService : AccessibilityService() {
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         if (event == null || event.eventType != AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) return
-        val pkg = event.packageName?.toString() ?: return
-        if (pkg.isBlank() || pkg == packageName) {
-            if (pkg == packageName) OverlayShieldController.dismiss()
+        // Parent devices NEVER enforce self-restrictions; they only control managed child devices.
+        val famCfg = cachedFamilyConfig
+        if (!AntiCheatGuard.shouldEnforceOnThisDevice(famCfg.deviceMode)) return
+
+        val eventPkg = event.packageName?.toString().orEmpty()
+        // Inspect multi-window / split-screen / floating PiP packages as well as active event window
+        val visiblePkgs = linkedSetOf<String>()
+        if (eventPkg.isNotBlank()) visiblePkgs.add(eventPkg)
+        runCatching {
+            windows?.forEach { win ->
+                win.root?.packageName?.toString()?.takeIf { it.isNotBlank() }?.let { visiblePkgs.add(it) }
+            }
+        }
+        if (visiblePkgs.isEmpty()) return
+        if (eventPkg == packageName) {
+            OverlayShieldController.dismiss()
             return
         }
+
+        val now = System.currentTimeMillis()
+        val nowElapsed = android.os.SystemClock.elapsedRealtime()
+        val prefs = cachedPrefs
+        val isFa = prefs.language == AppLanguage.FA
+
+        // 0. Monotonic clock manipulation guard
+        val clockFinding = AntiCheatGuard.detectClockManipulation(
+            lastWallMs = prefs.lastKnownWallMs,
+            lastElapsedMs = prefs.lastKnownElapsedMs,
+            nowWallMs = now,
+            nowElapsedMs = nowElapsed
+        )
+        if (clockFinding != null && (now - lastTamperAlertMs >= TAMPER_DEBOUNCE_MS)) {
+            lastTamperAlertMs = now
+            scope.launch {
+                runCatching {
+                    db.tamperDao().insert(
+                        LocalTamperEntity(
+                            eventType = clockFinding.type.name,
+                            deviceId = prefs.deviceId.ifBlank { "local" },
+                            detail = if (isFa) clockFinding.detailFa else clockFinding.detailEn,
+                            severity = clockFinding.severity.name,
+                            createdAtEpochMs = now
+                        )
+                    )
+                    lanStore.appendTamperEvent(
+                        com.example.data.model.TamperEvent(
+                            id = "clk_$now",
+                            eventType = clockFinding.type.name,
+                            deviceId = prefs.deviceId.ifBlank { "local" },
+                            detail = if (isFa) clockFinding.detailFa else clockFinding.detailEn,
+                            severity = clockFinding.severity.name
+                        )
+                    )
+                }
+            }
+        }
+
+        val pkg = eventPkg
         if (pkg in homeLaunchers) {
             recordPreviousCloseIfNeeded(pkg)
             return
         }
         if (pkg == "com.android.systemui" || pkg == "android") return
 
-        val now = System.currentTimeMillis()
-        val prefs = cachedPrefs
-        val isFa = prefs.language == AppLanguage.FA
-
-        // 1. Anti-tamper guard when strict protection is active and enabled by user
-        val hasStrictProtection = prefs.remoteDeviceLocked ||
+        // 1. Anti-tamper guard when strict protection OR Child mode is active
+        val hasStrictProtection = famCfg.deviceMode == com.example.data.model.DeviceMode.CHILD ||
+            prefs.remoteDeviceLocked ||
             cachedActiveFocus?.strictMode == true ||
             cachedPolicies.values.any { it.enabled && it.strictLocked }
 
@@ -182,7 +238,7 @@ class FocusAccessibilityService : AccessibilityService() {
                         focusEndEpochMs = cachedActiveFocus?.endsAtEpochMs ?: 0L,
                         usedMinutesToday = 0L,
                         limitMinutesToday = 0L,
-                        customBanner = if (isFa) "دسترسی به تنظیمات در حالت قفل مسدود است" else "Settings blocked during strict lock",
+                        customBanner = if (isFa) "دسترسی به تنظیمات در حالت محافظت والد قفل است" else "Settings blocked during protected lock",
                         onGoHome = { performGlobalAction(GLOBAL_ACTION_HOME) }
                     )
                     scope.launch {
@@ -196,6 +252,15 @@ class FocusAccessibilityService : AccessibilityService() {
                                     createdAtEpochMs = now
                                 )
                             )
+                            lanStore.appendTamperEvent(
+                                com.example.data.model.TamperEvent(
+                                    id = "tmp_$now",
+                                    eventType = if ("uninstall" in tamperReason) TamperEventType.FORCE_STOP.name else TamperEventType.PERMISSION_REVOKED.name,
+                                    deviceId = prefs.deviceId.ifBlank { "local" },
+                                    detail = tamperReason,
+                                    severity = TamperSeverity.CRITICAL.name
+                                )
+                            )
                         }
                     }
                 }
@@ -204,14 +269,17 @@ class FocusAccessibilityService : AccessibilityService() {
         }
 
         recordPreviousCloseIfNeeded(pkg)
-        if (pkg in ALWAYS_ALLOWED_SYSTEM_PACKAGES) return
 
-        // 2. Instant sub-100ms policy evaluation from in-memory caches
+        // 2. Evaluate ALL visible windows (blocks split-screen & floating PiP bypasses!)
+        val candidatePackages = visiblePkgs.filter {
+            it != packageName && it !in homeLaunchers && it != "com.android.systemui" && it != "android" && it !in ALWAYS_ALLOWED_SYSTEM_PACKAGES
+        }
+        if (candidatePackages.isEmpty()) return
+
         val cal = Calendar.getInstance().apply { timeInMillis = now }
         val minuteOfDay = cal.get(Calendar.HOUR_OF_DAY) * 60 + cal.get(Calendar.MINUTE)
         val dayBitIndex = cal.get(Calendar.DAY_OF_WEEK) - 1
         val dateKey = ExtensionQuotaManager.currentDateKey(now)
-        val policy = cachedPolicies[pkg]
         val isBedtimeNow = OfflineEnforcementEngine.isInBedtimeWindow(
             bedtimeEnabled = prefs.bedtimeEnabled,
             startMin = prefs.bedtimeStartMin,
@@ -219,42 +287,55 @@ class FocusAccessibilityService : AccessibilityService() {
             nowMinuteOfDay = minuteOfDay
         )
         val activeFocus = cachedActiveFocus?.takeIf { it.endsAtEpochMs == 0L || it.endsAtEpochMs > now }
-        val activeExt = cachedExtensionState.activeExtensionFor(pkg, now, dateKey)
-        val todayMin = cachedTodayMinutes[pkg] ?: 0L
-        val weeklyMin = maxOf(cachedWeeklyMinutes[pkg] ?: 0L, todayMin)
-        val todayLaunches = cachedTodayLaunches[pkg] ?: 0L
-        val lastClosedMs = cachedLastClosed[pkg] ?: 0L
 
-        val evaluation = OfflineEnforcementEngine.evaluate(
-            packageId = pkg,
-            policy = policy,
-            cachedQuota = cachedQuotas[pkg],
-            activeFocus = activeFocus,
-            isOnline = networkMonitor.isCurrentlyOnline(),
-            offlinePolicy = prefs.offlinePolicy,
-            nowEpochMs = now,
-            nowMinuteOfDay = minuteOfDay,
-            dayBitIndex = dayBitIndex,
-            todayConsumedMinutes = todayMin,
-            weeklyConsumedMinutes = weeklyMin,
-            todayLaunches = todayLaunches,
-            isDeviceLocked = prefs.remoteDeviceLocked,
-            isBedtimeActive = isBedtimeNow,
-            activeExtensionExpiresAtMs = activeExt?.expiresAtEpochMs ?: 0L,
-            lastClosedEpochMs = lastClosedMs
-        )
+        var blockedPkg: String? = null
+        var blockedEval: com.example.data.model.PolicyEvaluationResult? = null
+        for (candidate in candidatePackages) {
+            val policy = cachedPolicies[candidate]
+            val activeExt = cachedExtensionState.activeExtensionFor(candidate, now, dateKey)
+            val todayMin = cachedTodayMinutes[candidate] ?: 0L
+            val weeklyMin = maxOf(cachedWeeklyMinutes[candidate] ?: 0L, todayMin)
+            val todayLaunches = cachedTodayLaunches[candidate] ?: 0L
+            val lastClosedMs = cachedLastClosed[candidate] ?: 0L
 
-        if (!evaluation.isBlocked) return
+            val eval = OfflineEnforcementEngine.evaluate(
+                packageId = candidate,
+                policy = policy,
+                cachedQuota = cachedQuotas[candidate],
+                activeFocus = activeFocus,
+                isOnline = networkMonitor.isCurrentlyOnline(),
+                offlinePolicy = prefs.offlinePolicy,
+                nowEpochMs = now,
+                nowMinuteOfDay = minuteOfDay,
+                dayBitIndex = dayBitIndex,
+                todayConsumedMinutes = todayMin,
+                weeklyConsumedMinutes = weeklyMin,
+                todayLaunches = todayLaunches,
+                isDeviceLocked = prefs.remoteDeviceLocked,
+                isBedtimeActive = isBedtimeNow,
+                activeExtensionExpiresAtMs = activeExt?.expiresAtEpochMs ?: 0L,
+                lastClosedEpochMs = lastClosedMs
+            )
+            if (eval.isBlocked) {
+                blockedPkg = candidate
+                blockedEval = eval
+                break
+            }
+        }
+        val targetPkg = blockedPkg ?: return
+        val evaluation = blockedEval ?: return
+        val policy = cachedPolicies[targetPkg]
+        val todayMin = cachedTodayMinutes[targetPkg] ?: 0L
 
-        val debounced = lastBlockedPkg == pkg && (now - lastBlockedMs) < BLOCK_DEBOUNCE_MS
+        val debounced = lastBlockedPkg == targetPkg && (now - lastBlockedMs) < BLOCK_DEBOUNCE_MS
         if (debounced) return
-        lastBlockedPkg = pkg
+        lastBlockedPkg = targetPkg
         lastBlockedMs = now
 
-        val label = resolveLabel(pkg, policy)
+        val label = resolveLabel(targetPkg, policy)
         val shownOverlay = OverlayShieldController.show(
             context = applicationContext,
-            packageId = pkg,
+            packageId = targetPkg,
             appLabel = label,
             reason = evaluation.reason,
             isStrictLocked = evaluation.isStrictLocked,
@@ -277,7 +358,7 @@ class FocusAccessibilityService : AccessibilityService() {
                         Intent.FLAG_ACTIVITY_SINGLE_TOP or
                         Intent.FLAG_ACTIVITY_NO_ANIMATION
                 )
-                putExtra(BlockShieldActivity.EXTRA_PACKAGE_ID, pkg)
+                putExtra(BlockShieldActivity.EXTRA_PACKAGE_ID, targetPkg)
                 putExtra(BlockShieldActivity.EXTRA_APP_LABEL, label)
                 putExtra(BlockShieldActivity.EXTRA_BLOCK_REASON, evaluation.reason.name)
                 putExtra(BlockShieldActivity.EXTRA_COOLDOWN_SECONDS, evaluation.cooldownRemainingSeconds)

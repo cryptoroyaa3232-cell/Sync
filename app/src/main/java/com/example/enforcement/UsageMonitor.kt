@@ -480,35 +480,27 @@ class UsageMonitor(private val context: Context) {
                 set(Calendar.SECOND, 0)
                 set(Calendar.MILLISECOND, 0)
             }.timeInMillis
-            val dailyStatsMs = mutableMapOf<Long, Long>()
+            val dailyStatsMs = mutableMapOf<Int, Long>()
             val allDailyStats = usm.queryUsageStats(UsageStatsManager.INTERVAL_DAILY, earliestStart, now)
+            val bucketCal = Calendar.getInstance()
             allDailyStats
                 .filter { it.packageName != context.packageName && it.totalTimeInForeground > 0L }
                 .forEach { stat ->
-                    val bucketCal = Calendar.getInstance().apply {
-                        timeInMillis = stat.lastTimeStamp.coerceIn(earliestStart, now)
-                        set(Calendar.HOUR_OF_DAY, 0)
-                        set(Calendar.MINUTE, 0)
-                        set(Calendar.SECOND, 0)
-                        set(Calendar.MILLISECOND, 0)
-                    }
-                    val bucketDayStart = bucketCal.timeInMillis
-                    dailyStatsMs[bucketDayStart] = (dailyStatsMs[bucketDayStart] ?: 0L) + stat.totalTimeInForeground
+                    bucketCal.timeInMillis = stat.lastTimeStamp.coerceIn(earliestStart, now)
+                    val dayKey = bucketCal.get(Calendar.YEAR) * 1000 + bucketCal.get(Calendar.DAY_OF_YEAR)
+                    dailyStatsMs[dayKey] = (dailyStatsMs[dayKey] ?: 0L) + stat.totalTimeInForeground
                 }
 
-            val weeklyMinutes = mutableListOf<Long>()
+            val dayCursor = Calendar.getInstance()
+            val weeklyMinutes = ArrayList<Long>(7)
             for (daysAgo in 6 downTo 0) {
                 if (daysAgo == 0) {
                     weeklyMinutes.add(totalMinutes)
                 } else {
-                    val dayStart = Calendar.getInstance().apply {
-                        add(Calendar.DAY_OF_YEAR, -daysAgo)
-                        set(Calendar.HOUR_OF_DAY, 0)
-                        set(Calendar.MINUTE, 0)
-                        set(Calendar.SECOND, 0)
-                        set(Calendar.MILLISECOND, 0)
-                    }.timeInMillis
-                    val sumMin = (dailyStatsMs[dayStart] ?: 0L) / 60_000L
+                    dayCursor.timeInMillis = now
+                    dayCursor.add(Calendar.DAY_OF_YEAR, -daysAgo)
+                    val dayKey = dayCursor.get(Calendar.YEAR) * 1000 + dayCursor.get(Calendar.DAY_OF_YEAR)
+                    val sumMin = (dailyStatsMs[dayKey] ?: 0L) / 60_000L
                     weeklyMinutes.add(sumMin.coerceIn(0L, 1440L))
                 }
             }
@@ -518,14 +510,10 @@ class UsageMonitor(private val context: Context) {
             var lastWeekTotal = 0L
             if (includePreviousWeek) {
                 for (daysAgo in 13 downTo 7) {
-                    val dayStart = Calendar.getInstance().apply {
-                        add(Calendar.DAY_OF_YEAR, -daysAgo)
-                        set(Calendar.HOUR_OF_DAY, 0)
-                        set(Calendar.MINUTE, 0)
-                        set(Calendar.SECOND, 0)
-                        set(Calendar.MILLISECOND, 0)
-                    }.timeInMillis
-                    val sumMin = (dailyStatsMs[dayStart] ?: 0L) / 60_000L
+                    dayCursor.timeInMillis = now
+                    dayCursor.add(Calendar.DAY_OF_YEAR, -daysAgo)
+                    val dayKey = dayCursor.get(Calendar.YEAR) * 1000 + dayCursor.get(Calendar.DAY_OF_YEAR)
+                    val sumMin = (dailyStatsMs[dayKey] ?: 0L) / 60_000L
                     lastWeekTotal += sumMin.coerceIn(0L, 1440L)
                 }
             }
