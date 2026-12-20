@@ -306,7 +306,7 @@ private fun FocusSyncMainShell(
         secondaryRoute = SecondaryRoute.NONE
         if (pagerState.currentPage != page) {
             scope.launch {
-                if (prefs.reduceMotion) {
+                if (effectiveReduceMotion) {
                     pagerState.scrollToPage(page)
                 } else {
                     pagerState.animateScrollToPage(page)
@@ -347,18 +347,25 @@ private fun FocusSyncMainShell(
 
     val backdropState = rememberFocusBackdropState()
 
-    CompositionLocalProvider(
-        LocalBlurEnabled provides effectiveBlurEnabled,
-        LocalReduceMotion provides effectiveReduceMotion,
-        LocalBackdropState provides backdropState
-    ) {
-    FocusSurfaceBackground {
-        BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
-            val useRail = maxWidth >= 600.dp
+    BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+        val useRail = maxWidth >= 600.dp
 
-            val showCapsule = !useRail && secondaryRoute == SecondaryRoute.NONE && !(pagerState.currentPage == 1 && inLimitsSubScreen)
-            val showDockedSettingsBar = !useRail && secondaryRoute == SecondaryRoute.SETTINGS
-            val shouldCaptureBackdrop = effectiveBlurEnabled && (showCapsule || shieldApp != null)
+        val showCapsule = !useRail && secondaryRoute == SecondaryRoute.NONE && !(pagerState.currentPage == 1 && inLimitsSubScreen)
+        val showDockedSettingsBar = !useRail && secondaryRoute == SecondaryRoute.SETTINGS
+        val shouldCaptureBackdrop = effectiveBlurEnabled && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && showCapsule
+
+        LaunchedEffect(shouldCaptureBackdrop) {
+            if (!shouldCaptureBackdrop) {
+                backdropState.reset()
+            }
+        }
+
+        CompositionLocalProvider(
+            LocalBlurEnabled provides effectiveBlurEnabled,
+            LocalReduceMotion provides effectiveReduceMotion,
+            LocalBackdropState provides if (shouldCaptureBackdrop) backdropState else null
+        ) {
+            FocusSurfaceBackground {
 
             Scaffold(
                 containerColor = Color.Transparent,
@@ -669,6 +676,7 @@ private fun FocusSyncMainShell(
                 }
                 }
             }
+            }
         }
     }
 
@@ -678,6 +686,5 @@ private fun FocusSyncMainShell(
             onDismiss = viewModel::dismissShieldPreview,
             onRequestOverride = viewModel::logEmergencyOverride
         )
-    }
     }
 }

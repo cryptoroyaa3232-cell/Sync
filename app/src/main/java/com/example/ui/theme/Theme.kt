@@ -31,8 +31,18 @@ import com.example.ui.i18n.PersianStrings
  * to sample and dynamically blur the live rendered content beneath them (API 31+).
  */
 class FocusBackdropState(val layer: GraphicsLayer) {
-    var originInRoot by mutableStateOf(Offset.Zero)
-    var isRecording by mutableStateOf(false)
+    var originInRoot: Offset = Offset.Zero
+    var hasRecordedContent: Boolean = false
+    var isRecording: Boolean = false
+    var recordedWidth: Int = 0
+    var recordedHeight: Int = 0
+
+    fun reset() {
+        hasRecordedContent = false
+        recordedWidth = 0
+        recordedHeight = 0
+        isRecording = false
+    }
 }
 
 @Composable

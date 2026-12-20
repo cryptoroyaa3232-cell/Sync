@@ -503,7 +503,7 @@ fun DashboardScreen(
                                 text = if (isRunning) {
                                     val mins = focusSecondsLeft / 60L
                                     val secs = focusSecondsLeft % 60L
-                                    "${activeFocus!!.title} • %02d:%02d".format(mins, secs)
+                                    "${activeFocus?.title.orEmpty()} • %02d:%02d".format(mins, secs)
                                 } else {
                                     strings.noActiveFocus
                                 },

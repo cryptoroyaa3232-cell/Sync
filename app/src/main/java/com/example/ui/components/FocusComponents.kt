@@ -107,7 +107,7 @@ fun FocusCard(
             cornerRadius = cornerRadius,
             contentPadding = contentPadding,
             accentBorderColor = accentBorderColor,
-            enableBackdropBlur = (glassTier == GlassTier.STRONG),
+            enableBackdropBlur = false,
             onClick = onClick,
             content = content
         )

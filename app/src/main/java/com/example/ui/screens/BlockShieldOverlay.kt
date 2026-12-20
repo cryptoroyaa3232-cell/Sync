@@ -76,7 +76,7 @@ fun BlockShieldDialog(
                 cornerRadius = FocusRadius.hero,
                 contentPadding = 24.dp,
                 accentBorderColor = tokens.danger.copy(alpha = 0.45f),
-                enableBackdropBlur = true,
+                enableBackdropBlur = false,
                 blurRadius = FocusBlur.strong,
                 modifier = Modifier.widthIn(max = 420.dp).fillMaxWidth()
             ) {

@@ -45,6 +45,8 @@ class BootRecoveryReceiver : BroadcastReceiver() {
                         )
                     }
                 }
+            } catch (_: Throwable) {
+                // Swallow unexpected OEM/background errors to prevent boot/time broadcast crashes
             } finally {
                 pendingResult.finish()
             }

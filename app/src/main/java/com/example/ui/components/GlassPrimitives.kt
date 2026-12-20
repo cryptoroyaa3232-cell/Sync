@@ -3,6 +3,7 @@ package com.example.ui.components
 import android.graphics.RenderEffect
 import android.graphics.Shader
 import android.os.Build
+import androidx.annotation.RequiresApi
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
@@ -46,6 +47,7 @@ import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import com.example.ui.theme.FocusBackdropState
 import com.example.ui.theme.FocusBlur
@@ -59,9 +61,20 @@ import com.example.ui.theme.LocalBlurEnabled
 import com.example.ui.theme.LocalGlassTokens
 import com.example.ui.theme.LocalReduceMotion
 
+@RequiresApi(Build.VERSION_CODES.S)
+private fun createSafeBlurRenderEffect(radiusPx: Float): androidx.compose.ui.graphics.RenderEffect? {
+    if (!radiusPx.isFinite() || radiusPx <= 0.5f) return null
+    val clamped = radiusPx.coerceIn(1f, 32f)
+    return RenderEffect
+        .createBlurEffect(clamped, clamped, Shader.TileMode.CLAMP)
+        .asComposeRenderEffect()
+}
+
 /**
- * Records the live rendered subtree into [backdropState] so floating glass surfaces
- * (navigation capsule, overlays, sheets) can sample and dynamically blur what scrolls behind them.
+ * Records the live rendered subtree into [backdropState] so sibling floating glass surfaces
+ * (such as the navigation capsule in the same window) can sample and dynamically blur content
+ * scrolling behind them. Never call [DynamicBlurBackdrop] inside this subtree or in a separate
+ * Dialog/Window.
  */
 fun Modifier.backdropSource(
     backdropState: FocusBackdropState,
@@ -73,19 +86,50 @@ fun Modifier.backdropSource(
         }
     }
     .drawWithContent {
-        if (enabled && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            backdropState.layer.record {
+        val canRecord = enabled &&
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+            !backdropState.isRecording &&
+            !backdropState.layer.isReleased &&
+            size.width >= 1f &&
+            size.height >= 1f
+        if (!canRecord) {
+            backdropState.reset()
+            drawContent()
+            return@drawWithContent
+        }
+        val w = size.width.toInt().coerceAtLeast(1)
+        val h = size.height.toInt().coerceAtLeast(1)
+        var recordedOk = false
+        backdropState.isRecording = true
+        try {
+            backdropState.layer.record(size = IntSize(w, h)) {
                 this@drawWithContent.drawContent()
             }
-            drawLayer(backdropState.layer)
+            backdropState.recordedWidth = w
+            backdropState.recordedHeight = h
+            backdropState.hasRecordedContent = true
+            recordedOk = true
+        } catch (_: Throwable) {
+            backdropState.reset()
+        } finally {
+            backdropState.isRecording = false
+        }
+        if (recordedOk && !backdropState.layer.isReleased) {
+            try {
+                drawLayer(backdropState.layer)
+            } catch (_: Throwable) {
+                backdropState.reset()
+                drawContent()
+            }
         } else {
             drawContent()
         }
     }
 
 /**
- * Renders a live, coordinate-aligned GPU RenderEffect blur behind a glass surface on Android 12+.
- * Gracefully renders nothing on older API levels or when adaptive blur is disabled.
+ * Renders a live, coordinate-aligned GPU RenderEffect blur behind a sibling glass surface on
+ * Android 12+ within the same window. Gracefully renders nothing on older API levels, when
+ * adaptive blur is disabled, or before valid content has been recorded.
  */
 @Composable
 fun DynamicBlurBackdrop(
@@ -94,30 +138,47 @@ fun DynamicBlurBackdrop(
     enabled: Boolean = LocalBlurEnabled.current,
     backdropState: FocusBackdropState? = LocalBackdropState.current
 ) {
-    val supportsRealBlur = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && enabled && backdropState != null
-    if (!supportsRealBlur) return
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S || !enabled || backdropState == null) return
 
     val density = LocalDensity.current
-    val blurRadiusPx = with(density) { blurRadius.toPx() }
-    var surfaceOriginInRoot by remember { mutableStateOf(Offset.Zero) }
+    val blurRadiusPx = with(density) { blurRadius.toPx() }.coerceIn(0f, 32f)
+    if (!blurRadiusPx.isFinite() || blurRadiusPx <= 0.5f) return
+
+    val surfaceOrigin = remember { floatArrayOf(0f, 0f) }
 
     Box(
         modifier = modifier
             .fillMaxSize()
             .onGloballyPositioned { coords ->
-                surfaceOriginInRoot = coords.positionInRoot()
+                val pos = coords.positionInRoot()
+                surfaceOrigin[0] = pos.x
+                surfaceOrigin[1] = pos.y
             }
             .graphicsLayer {
-                renderEffect = RenderEffect
-                    .createBlurEffect(blurRadiusPx, blurRadiusPx, Shader.TileMode.CLAMP)
-                    .asComposeRenderEffect()
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                    renderEffect = createSafeBlurRenderEffect(blurRadiusPx)
+                }
                 clip = true
             }
             .drawWithContent {
-                val dx = backdropState.originInRoot.x - surfaceOriginInRoot.x
-                val dy = backdropState.originInRoot.y - surfaceOriginInRoot.y
-                translate(left = dx, top = dy) {
-                    drawLayer(backdropState.layer)
+                if (
+                    !backdropState.hasRecordedContent ||
+                    backdropState.isRecording ||
+                    backdropState.layer.isReleased ||
+                    backdropState.recordedWidth <= 0 ||
+                    backdropState.recordedHeight <= 0
+                ) {
+                    return@drawWithContent
+                }
+                val dx = backdropState.originInRoot.x - surfaceOrigin[0]
+                val dy = backdropState.originInRoot.y - surfaceOrigin[1]
+                if (!dx.isFinite() || !dy.isFinite()) return@drawWithContent
+                try {
+                    translate(left = dx, top = dy) {
+                        drawLayer(backdropState.layer)
+                    }
+                } catch (_: Throwable) {
+                    backdropState.reset()
                 }
             }
     )
@@ -234,7 +295,7 @@ fun GlassCardSurface(
     cornerRadius: Dp = FocusRadius.xl,
     contentPadding: Dp = 16.dp,
     accentBorderColor: Color? = null,
-    enableBackdropBlur: Boolean = (tier == GlassTier.STRONG),
+    enableBackdropBlur: Boolean = false,
     blurRadius: Dp = FocusBlur.medium,
     onClick: (() -> Unit)? = null,
     content: @Composable ColumnScope.() -> Unit
