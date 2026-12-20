@@ -173,7 +173,6 @@ fun SettingsScreen(
     Column(
         modifier = modifier
             .fillMaxSize()
-            .background(MaterialTheme.colorScheme.background)
     ) {
         if (page != SettingsPage.HUB || onBack != null) {
             FocusSecondaryTopBar(
@@ -306,11 +305,12 @@ fun SettingsScreen(
                             }
                         }
 
-                        // EXACT 5 Separate Floating White Cards with Colorful Circle Icon Badges
+                        // 5 Separate Frosted Liquid Glass Cards with 40x40 Gradient Icon Badges
                         item {
                             SettingsFloatingRowCard(
                                 icon = Icons.Rounded.Palette,
-                                iconTint = tokens.primary,
+                                gradientStart = Color(0xFF3E3A34),
+                                gradientEnd = Color(0xFF5D574E),
                                 title = if (isFa) "ظاهر و تجربه کاربری" else "Appearance & language",
                                 subtitle = "$themeCode · $langLabel",
                                 onClick = { page = SettingsPage.APPEARANCE },
@@ -320,7 +320,8 @@ fun SettingsScreen(
                         item {
                             SettingsFloatingRowCard(
                                 icon = Icons.Rounded.Bedtime,
-                                iconTint = tokens.tertiary,
+                                gradientStart = Color(0xFF5F564B),
+                                gradientEnd = Color(0xFF83786A),
                                 title = strings.bedtimeTitle,
                                 subtitle = if (isFa) "محدودسازی خودکار برنامه‌ها و آرامش قبل از خواب"
                                 else "Automatic wind-down & daily focus goal",
@@ -331,7 +332,8 @@ fun SettingsScreen(
                         item {
                             SettingsFloatingRowCard(
                                 icon = Icons.Rounded.Sync,
-                                iconTint = tokens.accent,
+                                gradientStart = Color(0xFF52504B),
+                                gradientEnd = Color(0xFF76726A),
                                 title = if (isFa) "وضعیت همگام‌سازی" else "Sync & battery",
                                 subtitle = "$policyCode · $syncStatusText · ${if (isFa) prefs.batteryProfile.labelFa else prefs.batteryProfile.labelEn}",
                                 onClick = { page = SettingsPage.BATTERY_SYNC },
@@ -341,7 +343,8 @@ fun SettingsScreen(
                         item {
                             SettingsFloatingRowCard(
                                 icon = Icons.Rounded.Shield,
-                                iconTint = tokens.online,
+                                gradientStart = Color(0xFF3F614C),
+                                gradientEnd = Color(0xFF5A7F68),
                                 title = if (isFa) "مجوزها و قابلیت‌های سیستم" else strings.permissionsTitle,
                                 subtitle = if (isFa) "${permissionStatuses.grantedCount} از ${permissionStatuses.totalCount} فعال"
                                 else "${permissionStatuses.grantedCount} of ${permissionStatuses.totalCount} active",
@@ -352,7 +355,8 @@ fun SettingsScreen(
                         item {
                             SettingsFloatingRowCard(
                                 icon = Icons.Rounded.Lock,
-                                iconTint = tokens.textSecondary,
+                                gradientStart = Color(0xFF47443F),
+                                gradientEnd = Color(0xFF6B665E),
                                 title = strings.privacySection,
                                 subtitle = strings.privacyPromise,
                                 onClick = { page = SettingsPage.PRIVACY },
@@ -584,7 +588,7 @@ fun SettingsScreen(
                                     Text(text = desc, style = MaterialTheme.typography.bodySmall, color = tokens.textSecondary)
                                     if (isSystemPowerSaveMode) {
                                         Surface(
-                                            shape = RoundedCornerShape(12.dp),
+                                            shape = RoundedCornerShape(FocusRadius.sm),
                                             color = tokens.accent.copy(alpha = 0.12f)
                                         ) {
                                             Text(
@@ -833,6 +837,8 @@ fun SettingsScreen(
     if (showDeleteConfirm) {
         AlertDialog(
             onDismissRequest = { showDeleteConfirm = false },
+            shape = RoundedCornerShape(FocusRadius.hero),
+            containerColor = tokens.glassSurface,
             title = { Text(strings.deleteAccount) },
             text = { Text(strings.deleteConfirmBody) },
             confirmButton = {
@@ -854,57 +860,42 @@ fun SettingsScreen(
 
 @Composable
 private fun SettingsCard(content: @Composable () -> Unit) {
-    Surface(
-        shape = RoundedCornerShape(FocusRadius.xl),
-        color = MaterialTheme.colorScheme.surfaceContainerLow,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)),
-        tonalElevation = 0.dp,
-        shadowElevation = 0.dp,
-        modifier = Modifier.fillMaxWidth()
-    ) {
-        Column(modifier = Modifier.fillMaxWidth()) {
-            content()
-        }
+    com.example.ui.components.FocusGroupCard(cornerRadius = FocusRadius.xl) {
+        content()
     }
 }
 
 @Composable
 private fun SettingsFloatingRowCard(
     icon: ImageVector,
-    iconTint: Color,
+    gradientStart: Color,
+    gradientEnd: Color,
     title: String,
     subtitle: String,
     onClick: () -> Unit,
     tag: String
 ) {
     val tokens = LocalGlassTokens.current
-    Surface(
-        shape = RoundedCornerShape(FocusRadius.xl),
-        color = MaterialTheme.colorScheme.surfaceContainerLow,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)),
-        tonalElevation = 0.dp,
-        shadowElevation = 0.dp,
+    com.example.ui.components.FocusCard(
+        cornerRadius = FocusRadius.xl,
+        contentPadding = 16.dp,
+        onClick = onClick,
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(FocusRadius.xl))
-            .clickable(onClick = onClick)
             .testTag(tag)
     ) {
         Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 16.dp),
+            modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Box(
-                modifier = Modifier
-                    .size(44.dp)
-                    .clip(CircleShape)
-                    .background(iconTint.copy(alpha = 0.14f)),
-                contentAlignment = Alignment.Center
-            ) {
-                Icon(imageVector = icon, contentDescription = null, tint = iconTint, modifier = Modifier.size(22.dp))
-            }
+            com.example.ui.components.FocusGradientIconBox(
+                icon = icon,
+                startColor = gradientStart,
+                endColor = gradientEnd,
+                size = 40.dp,
+                iconSize = 20.dp,
+                cornerRadius = 12.dp
+            )
             Spacer(modifier = Modifier.width(14.dp))
             Column(modifier = Modifier.weight(1f)) {
                 Text(
@@ -928,7 +919,7 @@ private fun SettingsFloatingRowCard(
             Icon(
                 imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
                 contentDescription = null,
-                tint = tokens.textSecondary,
+                tint = tokens.textMuted,
                 modifier = Modifier.size(22.dp)
             )
         }

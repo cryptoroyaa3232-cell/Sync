@@ -512,7 +512,7 @@ fun FocusScreen(
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .clip(RoundedCornerShape(16.dp))
+                                    .clip(RoundedCornerShape(FocusRadius.md))
                                     .background(MaterialTheme.colorScheme.surfaceContainer)
                                     .padding(horizontal = 14.dp, vertical = 12.dp),
                                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -563,7 +563,7 @@ fun FocusScreen(
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .clip(RoundedCornerShape(16.dp))
+                                    .clip(RoundedCornerShape(FocusRadius.md))
                                     .background(MaterialTheme.colorScheme.surfaceContainer)
                                     .padding(horizontal = 14.dp, vertical = 12.dp),
                                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -629,7 +629,7 @@ fun FocusScreen(
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .clip(RoundedCornerShape(16.dp))
+                                    .clip(RoundedCornerShape(FocusRadius.md))
                                     .background(tokens.warning.copy(alpha = 0.10f))
                                     .padding(horizontal = 14.dp, vertical = 12.dp),
                                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -662,6 +662,8 @@ fun FocusScreen(
         var customMinutes by remember { mutableLongStateOf(selectedDuration.coerceIn(1L, 240L)) }
         AlertDialog(
             onDismissRequest = { showCustomDurationDialog = false },
+            shape = RoundedCornerShape(FocusRadius.hero),
+            containerColor = tokens.glassSurface,
             title = { Text(if (isFa) "تنظیم مدت جلسه" else "Set session duration") },
             text = {
                 Column(
@@ -721,6 +723,8 @@ fun FocusScreen(
         var duration by remember { mutableLongStateOf(5L) }
         AlertDialog(
             onDismissRequest = { showOverrideDialog = false },
+            shape = RoundedCornerShape(FocusRadius.hero),
+            containerColor = tokens.glassSurface,
             title = { Text(strings.emergencyOverride) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -765,6 +769,8 @@ fun FocusScreen(
     if (showStrictEndDialog && activeSession != null) {
         AlertDialog(
             onDismissRequest = { showStrictEndDialog = false },
+            shape = RoundedCornerShape(FocusRadius.hero),
+            containerColor = tokens.glassSurface,
             title = { Text(strings.strictConfirmTitle) },
             text = { Text(strings.strictConfirmBody) },
             confirmButton = {

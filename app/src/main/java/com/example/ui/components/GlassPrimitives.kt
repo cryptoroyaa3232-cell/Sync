@@ -4,6 +4,7 @@ import android.graphics.RenderEffect
 import android.graphics.Shader
 import android.os.Build
 import androidx.annotation.RequiresApi
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
@@ -15,7 +16,10 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.focusable
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsFocusedAsState
+import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
@@ -27,9 +31,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.composed
 import androidx.compose.ui.draw.clip
@@ -185,7 +187,7 @@ fun DynamicBlurBackdrop(
 }
 
 /**
- * Applies tactile spring press scaling for cards, chips, and floating interactive pills.
+ * Applies tactile spring press scaling (0.985f) using cubic-bezier(0.22, 1, 0.36, 1) easing.
  */
 fun Modifier.pressableScale(
     interactionSource: MutableInteractionSource,
@@ -222,7 +224,7 @@ fun specularBorderBrush(tokens: GlassTokens, accentBorderColor: Color? = null): 
         Brush.verticalGradient(
             listOf(
                 accentBorderColor.copy(alpha = 0.72f),
-                accentBorderColor.copy(alpha = 0.30f)
+                accentBorderColor.copy(alpha = 0.32f)
             )
         )
     } else {
@@ -235,8 +237,8 @@ fun specularBorderBrush(tokens: GlassTokens, accentBorderColor: Color? = null): 
     }
 
 /**
- * Subtle multi-stop radial ambient atmosphere drawn behind scrollable content so glassmorphism
- * layers genuinely refract light and color in both Light and Dark themes.
+ * Fixed multi-stop radial ambient atmosphere in Cobalt, Teal, and Violet drawn behind content
+ * so soft Liquid Glass layers subtly refract cool color in both Light and Dark themes.
  */
 @Composable
 fun GlassAmbientCanvas(
@@ -252,32 +254,33 @@ fun GlassAmbientCanvas(
         Canvas(modifier = Modifier.fillMaxSize()) {
             val w = size.width
             val h = size.height
+            val maxDim = maxOf(w, h)
             drawCircle(
                 brush = Brush.radialGradient(
                     colors = listOf(tokens.ambientPrimary, Color.Transparent),
-                    center = Offset(w * 0.14f, h * 0.10f),
-                    radius = w * 0.72f
+                    center = Offset(w * 0.14f, h * 0.08f),
+                    radius = maxDim * 0.65f
                 ),
-                center = Offset(w * 0.14f, h * 0.10f),
-                radius = w * 0.72f
+                center = Offset(w * 0.14f, h * 0.08f),
+                radius = maxDim * 0.65f
             )
             drawCircle(
                 brush = Brush.radialGradient(
                     colors = listOf(tokens.ambientSecondary, Color.Transparent),
-                    center = Offset(w * 0.90f, h * 0.36f),
-                    radius = w * 0.62f
+                    center = Offset(w * 0.88f, h * 0.30f),
+                    radius = maxDim * 0.56f
                 ),
-                center = Offset(w * 0.90f, h * 0.36f),
-                radius = w * 0.62f
+                center = Offset(w * 0.88f, h * 0.30f),
+                radius = maxDim * 0.56f
             )
             drawCircle(
                 brush = Brush.radialGradient(
                     colors = listOf(tokens.ambientTertiary, Color.Transparent),
-                    center = Offset(w * 0.42f, h * 0.88f),
-                    radius = w * 0.68f
+                    center = Offset(w * 0.45f, h * 0.88f),
+                    radius = maxDim * 0.62f
                 ),
-                center = Offset(w * 0.42f, h * 0.88f),
-                radius = w * 0.68f
+                center = Offset(w * 0.45f, h * 0.88f),
+                radius = maxDim * 0.62f
             )
         }
         content()
@@ -285,13 +288,14 @@ fun GlassAmbientCanvas(
 }
 
 /**
- * Reusable layered glassmorphism surface with optional live backdrop blur (API 31+),
- * specular gradient rim, soft depth shadow, ripple feedback, and spring press scaling.
+ * Reusable layered Liquid Glass card surface with optional live backdrop blur (API 31+),
+ * specular gradient rim, hover/focus cobalt outline, soft depth shadow, ripple feedback,
+ * and spring press scaling.
  */
 @Composable
 fun GlassCardSurface(
     modifier: Modifier = Modifier,
-    tier: GlassTier = GlassTier.MEDIUM,
+    tier: GlassTier = GlassTier.SUBTLE,
     cornerRadius: Dp = FocusRadius.xl,
     contentPadding: Dp = 16.dp,
     accentBorderColor: Color? = null,
@@ -305,20 +309,35 @@ fun GlassCardSurface(
     val reduceMotion = LocalReduceMotion.current
     val shape: Shape = RoundedCornerShape(cornerRadius)
     val interactionSource = remember { MutableInteractionSource() }
+    val isHovered by interactionSource.collectIsHoveredAsState()
+    val isFocused by interactionSource.collectIsFocusedAsState()
 
-    val elevation = when (tier) {
-        GlassTier.NONE -> FocusElevation.flat
-        GlassTier.SUBTLE -> 2.dp
-        GlassTier.MEDIUM -> FocusElevation.glass
+    val baseShadowElevation = when (tier) {
+        GlassTier.NONE -> FocusElevation.card
+        GlassTier.SUBTLE -> if (isHovered || isFocused) 8.dp else 4.dp
+        GlassTier.MEDIUM -> if (isHovered || isFocused) 12.dp else FocusElevation.glass
         GlassTier.STRONG -> FocusElevation.chrome
     }
-    val shadowAlpha = if (tokens.isDark) 0.32f else 0.08f
+    val shadowAlpha = if (tokens.isDark) 0.34f else 0.08f
+    val borderColor by animateColorAsState(
+        targetValue = when {
+            isFocused -> tokens.primary
+            isHovered && onClick != null -> tokens.hoverBorder
+            accentBorderColor != null -> accentBorderColor
+            else -> tokens.glassBorder
+        },
+        animationSpec = FocusMotion.fastTween(reduceMotion),
+        label = "glass_card_border"
+    )
+    val borderWidth = if (isFocused) 2.dp else 1.dp
+
     val clickMod = if (onClick != null) {
         Modifier
             .pressableScale(interactionSource, reduceMotion)
+            .focusable(interactionSource = interactionSource)
             .clickable(
                 interactionSource = interactionSource,
-                indication = ripple(bounded = true),
+                indication = ripple(bounded = true, color = tokens.primary.copy(alpha = 0.16f)),
                 onClick = onClick
             )
     } else {
@@ -328,12 +347,12 @@ fun GlassCardSurface(
     Box(
         modifier = modifier
             .then(
-                if (elevation > 0.dp) {
+                if (baseShadowElevation > 0.dp) {
                     Modifier.shadow(
-                        elevation = elevation,
+                        elevation = baseShadowElevation,
                         shape = shape,
-                        ambientColor = Color.Black.copy(alpha = shadowAlpha),
-                        spotColor = Color.Black.copy(alpha = shadowAlpha)
+                        ambientColor = Color(0xFF1C1B19).copy(alpha = shadowAlpha),
+                        spotColor = Color(0xFF1C1B19).copy(alpha = shadowAlpha)
                     )
                 } else Modifier
             )
@@ -351,8 +370,12 @@ fun GlassCardSurface(
             modifier = Modifier
                 .background(brush = glassFillBrush(tokens, tier), shape = shape)
                 .border(
-                    width = 1.dp,
-                    brush = specularBorderBrush(tokens, accentBorderColor),
+                    width = borderWidth,
+                    brush = if (isFocused || (isHovered && onClick != null) || accentBorderColor != null) {
+                        Brush.verticalGradient(listOf(borderColor, borderColor.copy(alpha = 0.55f)))
+                    } else {
+                        specularBorderBrush(tokens)
+                    },
                     shape = shape
                 )
         ) {
@@ -374,8 +397,8 @@ fun GlassShimmerBox(
 ) {
     val tokens = LocalGlassTokens.current
     val reduceMotion = LocalReduceMotion.current
-    val base = if (tokens.isDark) Color(0xFF1F2733) else Color(0xFFE4E9F1)
-    val highlight = if (tokens.isDark) Color(0xFF2D3849) else Color(0xFFF6F8FC)
+    val base = if (tokens.isDark) Color(0xFF262420) else Color(0xFFEAE5DC)
+    val highlight = if (tokens.isDark) Color(0xFF33302B) else Color(0xFFF6F4EF)
     val shape = RoundedCornerShape(cornerRadius)
 
     if (reduceMotion) {

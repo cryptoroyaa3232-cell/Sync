@@ -194,14 +194,17 @@ class LocalPreferencesStore(private val context: Context) {
         val safeAdd = addedMinutes.coerceAtLeast(0L)
         if (safeAdd == 0L) return
         val todayKey = currentDateKey()
+        val yesterdayKey = yesterdayDateKey()
         context.focusSyncDataStore.edit { prefs ->
             val prevDate = prefs[Keys.FOCUS_COMPLETED_DATE_KEY] ?: ""
             val prevToday = if (prevDate == todayKey) prefs[Keys.FOCUS_COMPLETED_TODAY_MIN] ?: 0L else 0L
             val newToday = prevToday + safeAdd
             prefs[Keys.FOCUS_COMPLETED_DATE_KEY] = todayKey
             prefs[Keys.FOCUS_COMPLETED_TODAY_MIN] = newToday
-            if (prevDate != todayKey) {
-                prefs[Keys.FOCUS_STREAK_DAYS] = (prefs[Keys.FOCUS_STREAK_DAYS] ?: 0L) + 1L
+            when (prevDate) {
+                todayKey -> Unit
+                yesterdayKey -> prefs[Keys.FOCUS_STREAK_DAYS] = (prefs[Keys.FOCUS_STREAK_DAYS] ?: 0L) + 1L
+                else -> prefs[Keys.FOCUS_STREAK_DAYS] = 1L
             }
         }
     }
@@ -219,4 +222,11 @@ class LocalPreferencesStore(private val context: Context) {
 
     private fun currentDateKey(): String =
         SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())
+
+    private fun yesterdayDateKey(): String {
+        val cal = java.util.Calendar.getInstance().apply {
+            add(java.util.Calendar.DAY_OF_YEAR, -1)
+        }
+        return SimpleDateFormat("yyyy-MM-dd", Locale.US).format(cal.time)
+    }
 }

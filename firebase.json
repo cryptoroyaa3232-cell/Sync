@@ -1,7 +1,7 @@
 {
   "firestore": [
     {
-      "database": "ai-studio-android-focussyn-85df5315-e353-4730-a83b-50208ee3a21d",
+      "database": "ai-studio-android-sync-9405e0d2-f329-41af-ba4d-74a8907c6cd3",
       "rules": "firestore.rules"
     }
   ],

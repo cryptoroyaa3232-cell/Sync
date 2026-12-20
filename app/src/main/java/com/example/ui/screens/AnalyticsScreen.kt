@@ -174,7 +174,7 @@ fun AnalyticsScreen(
                 title = strings.analyticsTitle,
                 trailing = {
                     Surface(
-                        shape = RoundedCornerShape(12.dp),
+                        shape = RoundedCornerShape(FocusRadius.sm),
                         color = MaterialTheme.colorScheme.surfaceContainerLow,
                         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
                     ) {
@@ -208,8 +208,8 @@ fun AnalyticsScreen(
                         progress = scoreBreakdown.score / 100f,
                         centerValue = "${scoreBreakdown.score}",
                         centerLabel = "/100",
-                        ringSize = 148.dp,
-                        strokeWidth = 10.dp,
+                        ringSize = 176.dp,
+                        strokeWidth = 12.dp,
                         activeColor = scoreColor
                     )
 
@@ -449,7 +449,8 @@ fun AnalyticsScreen(
                     values = values,
                     labels = labels,
                     barColor = tokens.primary,
-                    highlightIndex = values.lastIndex
+                    highlightIndex = values.lastIndex,
+                    valueFormatter = { mins -> formatDuration(mins, strings) }
                 )
             }
         }

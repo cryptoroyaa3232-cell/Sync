@@ -87,7 +87,6 @@ fun ActiveLimitsView(
     Column(
         modifier = modifier
             .fillMaxSize()
-            .background(WellbeingPalette.pageBackground())
             .widthIn(max = 840.dp)
     ) {
         // Clean secondary top bar
@@ -151,12 +150,15 @@ fun ActiveLimitsView(
                     )
                     Button(
                         onClick = onCreateTimer,
-                        shape = RoundedCornerShape(999.dp),
-                        colors = ButtonDefaults.buttonColors(containerColor = WellbeingPalette.selectedBlue)
+                        shape = RoundedCornerShape(com.example.ui.theme.FocusRadius.md),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = WellbeingPalette.accent(),
+                            contentColor = WellbeingPalette.onAccent()
+                        )
                     ) {
                         Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(modifier = Modifier.width(6.dp))
-                        Text(if (isFa) "ایجاد اولین محدودیت" else "Create first timer", color = Color.White)
+                        Text(if (isFa) "ایجاد اولین محدودیت" else "Create first timer")
                     }
                 }
             }
@@ -226,7 +228,7 @@ private fun ActiveLimitRuleCard(
 
     Surface(
         onClick = onEdit,
-        shape = RoundedCornerShape(24.dp),
+        shape = RoundedCornerShape(com.example.ui.theme.FocusRadius.xl),
         color = WellbeingPalette.cardSurface(),
         tonalElevation = 0.dp,
         shadowElevation = 0.dp,
@@ -260,9 +262,10 @@ private fun ActiveLimitRuleCard(
                         overflow = TextOverflow.Ellipsis
                     )
                 }
-                Switch(
+                com.example.ui.components.FocusToggleSwitch(
                     checked = rule.enabled,
                     onCheckedChange = onToggle,
+                    contentDescriptionLabel = rule.name,
                     modifier = Modifier.testTag("active_limit_toggle_${rule.id}")
                 )
                 Box {
@@ -297,8 +300,8 @@ private fun ActiveLimitRuleCard(
                             }
                         )
                         DropdownMenuItem(
-                            text = { Text(if (isFa) "حذف" else "Delete", color = Color(0xFFEF4444)) },
-                            leadingIcon = { Icon(Icons.Rounded.DeleteOutline, contentDescription = null, tint = Color(0xFFEF4444)) },
+                            text = { Text(if (isFa) "حذف" else "Delete", color = com.example.ui.theme.LocalGlassTokens.current.danger) },
+                            leadingIcon = { Icon(Icons.Rounded.DeleteOutline, contentDescription = null, tint = com.example.ui.theme.LocalGlassTokens.current.danger) },
                             onClick = {
                                 menuExpanded = false
                                 onDelete()
@@ -313,12 +316,12 @@ private fun ActiveLimitRuleCard(
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(6.dp)
-                    .clip(RoundedCornerShape(999.dp)),
+                    .clip(RoundedCornerShape(com.example.ui.theme.FocusRadius.sm)),
                 color = when {
                     !rule.enabled -> WellbeingPalette.secondaryText().copy(alpha = 0.4f)
-                    rule.listType == PolicyListType.ALWAYS_BLOCKED -> Color(0xFFEF4444)
-                    progress >= 0.9f -> Color(0xFFF59E0B)
-                    else -> WellbeingPalette.selectedBlue
+                    rule.listType == PolicyListType.ALWAYS_BLOCKED -> com.example.ui.theme.LocalGlassTokens.current.danger
+                    progress >= 0.9f -> com.example.ui.theme.LocalGlassTokens.current.warning
+                    else -> WellbeingPalette.accent()
                 },
                 trackColor = WellbeingPalette.progressTrack(),
                 strokeCap = StrokeCap.Round
@@ -351,7 +354,7 @@ private fun ActiveLimitRuleCard(
                     style = MaterialTheme.typography.labelLarge,
                     fontWeight = FontWeight.SemiBold,
                     color = if (rule.enabled && remaining == 0L && rule.listType != PolicyListType.ALWAYS_ALLOWED) {
-                        Color(0xFFEF4444)
+                        com.example.ui.theme.LocalGlassTokens.current.danger
                     } else WellbeingPalette.primaryText()
                 )
             }
@@ -363,7 +366,7 @@ private fun ActiveLimitRuleCard(
                 ) {
                     rule.primarySchedule()?.let { sch ->
                         Surface(
-                            shape = RoundedCornerShape(999.dp),
+                            shape = RoundedCornerShape(com.example.ui.theme.FocusRadius.sm),
                             color = WellbeingPalette.subtleSurface()
                         ) {
                             Row(
@@ -374,7 +377,7 @@ private fun ActiveLimitRuleCard(
                                 Icon(
                                     imageVector = Icons.Rounded.Schedule,
                                     contentDescription = null,
-                                    tint = WellbeingPalette.selectedBlue,
+                                    tint = WellbeingPalette.accent(),
                                     modifier = Modifier.size(13.dp)
                                 )
                                 Text(
@@ -387,26 +390,26 @@ private fun ActiveLimitRuleCard(
                     }
                     if (rule.strictLocked) {
                         Surface(
-                            shape = RoundedCornerShape(999.dp),
-                            color = Color(0xFFFEF2F2)
+                            shape = RoundedCornerShape(com.example.ui.theme.FocusRadius.sm),
+                            color = com.example.ui.theme.LocalGlassTokens.current.danger.copy(alpha = 0.12f)
                         ) {
                             Text(
                                 text = if (isFa) "سخت‌گیرانه" else "Strict",
                                 style = MaterialTheme.typography.labelSmall,
-                                color = Color(0xFFB91C1C),
+                                color = com.example.ui.theme.LocalGlassTokens.current.danger,
                                 modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
                             )
                         }
                     }
                     if (rule.sharedQuota) {
                         Surface(
-                            shape = RoundedCornerShape(999.dp),
+                            shape = RoundedCornerShape(com.example.ui.theme.FocusRadius.sm),
                             color = WellbeingPalette.subtleSurface()
                         ) {
                             Text(
                                 text = if (isFa) "مشترک" else "Shared",
                                 style = MaterialTheme.typography.labelSmall,
-                                color = WellbeingPalette.selectedBlue,
+                                color = WellbeingPalette.accent(),
                                 modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
                             )
                         }

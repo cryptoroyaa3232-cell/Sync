@@ -30,7 +30,7 @@ object FocusScoreCalculator {
         val budget = dailyQuotaBudgetMinutes.coerceAtLeast(30L).toFloat()
         val used = usageSummary.totalMinutesToday.coerceAtLeast(0L).toFloat()
         val screenTimeFactor = when {
-            used <= 0f -> 0.85f
+            used <= 0f -> 1f
             used <= budget -> (1f - (used / budget) * 0.25f).coerceIn(0.75f, 1f)
             else -> (0.75f - ((used - budget) / budget) * 0.55f).coerceIn(0.15f, 0.75f)
         }

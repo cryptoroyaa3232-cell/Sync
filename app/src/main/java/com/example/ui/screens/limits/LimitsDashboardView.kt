@@ -111,14 +111,16 @@ fun LimitsDashboardView(
             .take(3)
     }
 
-    val donutSlices = remember(topApps, totalToday) {
+    val segments = WellbeingPalette.chartSegments()
+    val otherColor = if (com.example.ui.theme.LocalGlassTokens.current.isDark) Color(0xFF3E3B35) else Color(0xFFDCD6CC)
+    val donutSlices = remember(topApps, totalToday, segments, otherColor) {
         val topSum = topApps.sumOf { it.second }
         val other = (totalToday - topSum).coerceAtLeast(0L)
         buildList {
             topApps.forEachIndexed { idx, (_, min) ->
-                add(min to WellbeingPalette.segmentColors.getOrElse(idx) { Color(0xFF94A3B8) })
+                add(min to segments.getOrElse(idx) { otherColor })
             }
-            if (other > 0L) add(other to Color(0xFFB8C0CC))
+            if (other > 0L) add(other to otherColor)
         }
     }
 
@@ -144,7 +146,6 @@ fun LimitsDashboardView(
     LazyColumn(
         modifier = modifier
             .fillMaxSize()
-            .background(WellbeingPalette.pageBackground())
             .widthIn(max = 840.dp),
         contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
@@ -170,10 +171,10 @@ fun LimitsDashboardView(
                 Spacer(modifier = Modifier.width(8.dp))
                 Button(
                     onClick = onCreateTimer,
-                    shape = RoundedCornerShape(999.dp),
+                    shape = RoundedCornerShape(com.example.ui.theme.FocusRadius.md),
                     colors = ButtonDefaults.buttonColors(
-                        containerColor = WellbeingPalette.addGreen,
-                        contentColor = Color.White
+                        containerColor = WellbeingPalette.accent(),
+                        contentColor = WellbeingPalette.onAccent()
                     ),
                     elevation = ButtonDefaults.buttonElevation(0.dp, 0.dp),
                     contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
@@ -206,26 +207,13 @@ fun LimitsDashboardView(
                             .padding(top = 6.dp, bottom = 2.dp),
                         contentAlignment = Alignment.Center
                     ) {
-                        WellbeingDonutChart(
+                        WellbeingDonutGauge(
                             slices = donutSlices,
-                            modifier = Modifier.size(196.dp),
-                            strokeWidth = 22.dp
+                            centerValue = formatDuration(totalToday, strings),
+                            centerLabel = if (isFa) "مصرف امروز" else "Used today",
+                            chartSize = 196.dp,
+                            strokeWidth = 16.dp
                         )
-                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                            Text(
-                                text = formatDuration(totalToday, strings),
-                                fontSize = 26.sp,
-                                lineHeight = 30.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = WellbeingPalette.primaryText()
-                            )
-                            Spacer(modifier = Modifier.height(2.dp))
-                            Text(
-                                text = if (isFa) "مصرف امروز" else "Used today",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = WellbeingPalette.secondaryText()
-                            )
-                        }
                     }
 
                     HorizontalDivider(color = WellbeingPalette.hairlineDivider())
@@ -239,7 +227,7 @@ fun LimitsDashboardView(
                         )
                         if (topApps.isNotEmpty()) {
                             topApps.forEachIndexed { idx, (app, mins) ->
-                                val barColor = WellbeingPalette.segmentColors.getOrElse(idx) { Color(0xFF94A3B8) }
+                                val barColor = segments.getOrElse(idx) { otherColor }
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
                                     verticalAlignment = Alignment.CenterVertically
@@ -271,7 +259,7 @@ fun LimitsDashboardView(
                                         text = formatDuration(mins, strings),
                                         style = MaterialTheme.typography.bodyMedium,
                                         fontWeight = FontWeight.Bold,
-                                        color = WellbeingPalette.selectedBlue
+                                        color = WellbeingPalette.accent()
                                     )
                                 }
                             }
@@ -309,7 +297,7 @@ fun LimitsDashboardView(
                         )
                         Surface(
                             onClick = { showGoalEditor = true },
-                            shape = RoundedCornerShape(999.dp),
+                            shape = RoundedCornerShape(com.example.ui.theme.FocusRadius.md),
                             color = WellbeingPalette.subtleSurface(),
                             modifier = Modifier
                                 .minimumInteractiveComponentSize()
@@ -325,33 +313,17 @@ fun LimitsDashboardView(
                         }
                     }
                     Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(150.dp),
+                        modifier = Modifier.fillMaxWidth(),
                         contentAlignment = Alignment.Center
                     ) {
-                        ScreenTimeGoalArc(
+                        ScreenTimeGoalGauge(
                             progress = goalProgress,
-                            modifier = Modifier.size(width = 224.dp, height = 142.dp),
-                            strokeWidth = 18.dp,
-                            arcColor = if (goalProgress >= 1f) Color(0xFFEF4444) else Color(0xFFF59E0B)
+                            centerValue = formatDuration(dailyGoalMinutes, strings),
+                            centerSubtitle = if (isFa) "سقف روزانه" else "Daily limit",
+                            arcWidth = 216.dp,
+                            strokeWidth = 14.dp,
+                            onClick = { showGoalEditor = true }
                         )
-                        Column(
-                            modifier = Modifier.padding(top = 24.dp),
-                            horizontalAlignment = Alignment.CenterHorizontally
-                        ) {
-                            Text(
-                                text = formatDuration(dailyGoalMinutes, strings),
-                                fontSize = 26.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = WellbeingPalette.primaryText()
-                            )
-                            Text(
-                                text = if (isFa) "سقف روزانه" else "Daily limit",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = WellbeingPalette.secondaryText()
-                            )
-                        }
                     }
                     Text(
                         text = if (totalToday >= dailyGoalMinutes) {
@@ -378,7 +350,7 @@ fun LimitsDashboardView(
                             color = WellbeingPalette.secondaryText()
                         )
                         topCategories.forEachIndexed { idx, (cat, mins, names) ->
-                            val barColor = WellbeingPalette.segmentColors.getOrElse(idx) { cat.accentColor }
+                            val barColor = segments.getOrElse(idx) { otherColor }
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 verticalAlignment = Alignment.CenterVertically
@@ -439,7 +411,7 @@ fun LimitsDashboardView(
                         )
                         Row(
                             modifier = Modifier
-                                .clip(RoundedCornerShape(999.dp))
+                                .clip(RoundedCornerShape(com.example.ui.theme.FocusRadius.sm))
                                 .clickable(onClick = onOpenActiveLimits)
                                 .padding(horizontal = 8.dp, vertical = 4.dp)
                                 .testTag("limits_view_list_button"),
@@ -481,7 +453,7 @@ fun LimitsDashboardView(
                             )
                             OutlinedButton(
                                 onClick = onOpenAppSelectionForNew,
-                                shape = RoundedCornerShape(999.dp),
+                                shape = RoundedCornerShape(com.example.ui.theme.FocusRadius.md),
                                 modifier = Modifier.testTag("limits_empty_add_button")
                             ) {
                                 Text(if (isFa) "انتخاب برنامه و ساخت محدودیت" else "Select apps & set timer")
@@ -541,7 +513,7 @@ fun LimitsDashboardView(
                                             },
                                             style = MaterialTheme.typography.bodyMedium,
                                             fontWeight = FontWeight.SemiBold,
-                                            color = if (remaining == 0L && rule.listType != PolicyListType.ALWAYS_ALLOWED) Color(0xFFEF4444) else WellbeingPalette.primaryText()
+                                            color = if (remaining == 0L && rule.listType != PolicyListType.ALWAYS_ALLOWED) com.example.ui.theme.LocalGlassTokens.current.danger else WellbeingPalette.primaryText()
                                         )
                                     }
                                     LinearProgressIndicator(
@@ -549,11 +521,11 @@ fun LimitsDashboardView(
                                         modifier = Modifier
                                             .fillMaxWidth()
                                             .height(6.dp)
-                                            .clip(RoundedCornerShape(999.dp)),
+                                            .clip(RoundedCornerShape(com.example.ui.theme.FocusRadius.sm)),
                                         color = when {
-                                            rule.listType == PolicyListType.ALWAYS_BLOCKED -> Color(0xFFEF4444)
-                                            progress >= 0.9f -> Color(0xFFF59E0B)
-                                            else -> WellbeingPalette.selectedBlue
+                                            rule.listType == PolicyListType.ALWAYS_BLOCKED -> com.example.ui.theme.LocalGlassTokens.current.danger
+                                            progress >= 0.9f -> com.example.ui.theme.LocalGlassTokens.current.warning
+                                            else -> WellbeingPalette.accent()
                                         },
                                         trackColor = WellbeingPalette.progressTrack(),
                                         strokeCap = StrokeCap.Round
@@ -625,7 +597,7 @@ fun LimitsDashboardView(
                         Icon(
                             imageVector = Icons.Rounded.Devices,
                             contentDescription = null,
-                            tint = WellbeingPalette.selectedBlue,
+                            tint = WellbeingPalette.accent(),
                             modifier = Modifier.size(18.dp)
                         )
                         Spacer(modifier = Modifier.width(8.dp))
@@ -661,19 +633,13 @@ fun WellbeingCard(
     onClick: (() -> Unit)? = null,
     content: @Composable () -> Unit
 ) {
-    val shape = RoundedCornerShape(24.dp)
-    Surface(
-        modifier = modifier
-            .fillMaxWidth()
-            .then(if (onClick != null) Modifier.clip(shape).clickable(onClick = onClick) else Modifier),
-        shape = shape,
-        color = WellbeingPalette.cardSurface(),
-        tonalElevation = 0.dp,
-        shadowElevation = 0.dp
+    com.example.ui.components.FocusCard(
+        modifier = modifier.fillMaxWidth(),
+        cornerRadius = com.example.ui.theme.FocusRadius.xl,
+        contentPadding = 18.dp,
+        onClick = onClick
     ) {
-        Box(modifier = Modifier.padding(18.dp)) {
-            content()
-        }
+        content()
     }
 }
 
@@ -697,7 +663,7 @@ private fun QuickActionTile(
         Icon(
             imageVector = icon,
             contentDescription = null,
-            tint = WellbeingPalette.selectedBlue,
+            tint = WellbeingPalette.accent(),
             modifier = Modifier.size(18.dp)
         )
         Text(
@@ -744,7 +710,7 @@ private fun ScreenTimeGoalSheet(
                 text = formatDuration(sliderVal.roundToInt().toLong(), strings),
                 fontSize = 30.sp,
                 fontWeight = FontWeight.Bold,
-                color = WellbeingPalette.selectedBlue
+                color = WellbeingPalette.accent()
             )
             Slider(
                 value = sliderVal,
@@ -758,8 +724,8 @@ private fun ScreenTimeGoalSheet(
                 listOf(120L, 180L, 240L, 300L).forEach { preset ->
                     Surface(
                         onClick = { sliderVal = preset.toFloat() },
-                        shape = RoundedCornerShape(999.dp),
-                        color = if (sliderVal.roundToInt().toLong() == preset) WellbeingPalette.selectedBlue else WellbeingPalette.subtleSurface(),
+                        shape = RoundedCornerShape(com.example.ui.theme.FocusRadius.md),
+                        color = if (sliderVal.roundToInt().toLong() == preset) WellbeingPalette.accent() else WellbeingPalette.subtleSurface(),
                         modifier = Modifier.weight(1f).height(42.dp)
                     ) {
                         Box(contentAlignment = Alignment.Center) {
@@ -767,7 +733,7 @@ private fun ScreenTimeGoalSheet(
                                 text = formatDuration(preset, strings),
                                 style = MaterialTheme.typography.labelMedium,
                                 fontWeight = FontWeight.SemiBold,
-                                color = if (sliderVal.roundToInt().toLong() == preset) Color.White else WellbeingPalette.primaryText()
+                                color = if (sliderVal.roundToInt().toLong() == preset) WellbeingPalette.onAccent() else WellbeingPalette.primaryText()
                             )
                         }
                     }
@@ -775,11 +741,14 @@ private fun ScreenTimeGoalSheet(
             }
             Button(
                 onClick = { onSave(sliderVal.roundToInt().toLong()) },
-                shape = RoundedCornerShape(999.dp),
-                colors = ButtonDefaults.buttonColors(containerColor = WellbeingPalette.selectedBlue),
+                shape = RoundedCornerShape(com.example.ui.theme.FocusRadius.md),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = WellbeingPalette.accent(),
+                    contentColor = WellbeingPalette.onAccent()
+                ),
                 modifier = Modifier.fillMaxWidth().height(48.dp)
             ) {
-                Text(if (isFa) "ذخیره هدف" else "Save goal", color = Color.White, fontWeight = FontWeight.SemiBold)
+                Text(if (isFa) "ذخیره هدف" else "Save goal", fontWeight = FontWeight.SemiBold)
             }
         }
     }

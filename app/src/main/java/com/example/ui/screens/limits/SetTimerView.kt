@@ -140,7 +140,6 @@ fun SetTimerView(
     Box(
         modifier = modifier
             .fillMaxSize()
-            .background(WellbeingPalette.pageBackground())
             .widthIn(max = 840.dp)
     ) {
         LazyColumn(
@@ -161,7 +160,7 @@ fun SetTimerView(
             // Main unified white card matching reference screenshot
             item {
                 Surface(
-                    shape = RoundedCornerShape(24.dp),
+                    shape = RoundedCornerShape(com.example.ui.theme.FocusRadius.xl),
                     color = WellbeingPalette.cardSurface(),
                     tonalElevation = 0.dp,
                     shadowElevation = 0.dp,
@@ -219,7 +218,7 @@ fun SetTimerView(
                                     fontSize = 17.sp,
                                     fontWeight = FontWeight.Medium
                                 ),
-                                cursorBrush = SolidColor(WellbeingPalette.selectedBlue),
+                                cursorBrush = SolidColor(WellbeingPalette.accent()),
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .testTag("set_timer_name_input")
@@ -253,7 +252,7 @@ fun SetTimerView(
                                     Text(
                                         text = formatDuration(draftRule.dailyLimitMinutes, strings),
                                         style = MaterialTheme.typography.bodyMedium,
-                                        color = WellbeingPalette.selectedBlue,
+                                        color = WellbeingPalette.accent(),
                                         fontWeight = FontWeight.SemiBold
                                     )
                                 }
@@ -301,7 +300,7 @@ fun SetTimerView(
                             Text(
                                 text = alertsSummary,
                                 style = MaterialTheme.typography.bodyMedium,
-                                color = WellbeingPalette.selectedBlue
+                                color = WellbeingPalette.accent()
                             )
                         }
                     }
@@ -312,7 +311,7 @@ fun SetTimerView(
             item {
                 Surface(
                     onClick = { showNewScheduleSheet = true },
-                    shape = RoundedCornerShape(999.dp),
+                    shape = RoundedCornerShape(com.example.ui.theme.FocusRadius.xl),
                     color = WellbeingPalette.cardSurface(),
                     tonalElevation = 0.dp,
                     shadowElevation = 0.dp,
@@ -331,7 +330,7 @@ fun SetTimerView(
                         Icon(
                             imageVector = Icons.Rounded.Add,
                             contentDescription = null,
-                            tint = WellbeingPalette.addGreen,
+                            tint = WellbeingPalette.accent(),
                             modifier = Modifier.size(24.dp)
                         )
                         Text(
@@ -348,7 +347,7 @@ fun SetTimerView(
             if (draftRule.schedules.isNotEmpty()) {
                 item {
                     Surface(
-                        shape = RoundedCornerShape(24.dp),
+                        shape = RoundedCornerShape(com.example.ui.theme.FocusRadius.xl),
                         color = WellbeingPalette.cardSurface(),
                         tonalElevation = 0.dp,
                         shadowElevation = 0.dp,
@@ -366,7 +365,7 @@ fun SetTimerView(
                                     Icon(
                                         imageVector = Icons.Rounded.Schedule,
                                         contentDescription = null,
-                                        tint = WellbeingPalette.selectedBlue,
+                                        tint = WellbeingPalette.accent(),
                                         modifier = Modifier.size(20.dp)
                                     )
                                     Spacer(modifier = Modifier.width(12.dp))
@@ -410,7 +409,7 @@ fun SetTimerView(
             // Collapsed Advanced settings card (keeps main Set Timer clean!)
             item {
                 Surface(
-                    shape = RoundedCornerShape(24.dp),
+                    shape = RoundedCornerShape(com.example.ui.theme.FocusRadius.xl),
                     color = WellbeingPalette.cardSurface(),
                     tonalElevation = 0.dp,
                     shadowElevation = 0.dp,
@@ -544,7 +543,7 @@ fun SetTimerView(
                                                 if (isFa) "نیاز فوری" else "Urgent need"
                                             )
                                         },
-                                        shape = RoundedCornerShape(999.dp),
+                                        shape = RoundedCornerShape(com.example.ui.theme.FocusRadius.md),
                                         modifier = Modifier.fillMaxWidth()
                                     ) {
                                         Icon(Icons.Rounded.Lock, contentDescription = null, modifier = Modifier.size(16.dp))
@@ -569,7 +568,7 @@ fun SetTimerView(
             contentAlignment = Alignment.Center
         ) {
             Surface(
-                shape = RoundedCornerShape(999.dp),
+                shape = RoundedCornerShape(com.example.ui.theme.FocusRadius.hero),
                 color = WellbeingPalette.cardSurface(),
                 tonalElevation = 0.dp,
                 modifier = Modifier
@@ -577,9 +576,9 @@ fun SetTimerView(
                     .height(54.dp)
                     .shadow(
                         elevation = 10.dp,
-                        shape = RoundedCornerShape(999.dp),
-                        ambientColor = Color.Black.copy(alpha = 0.08f),
-                        spotColor = Color.Black.copy(alpha = 0.12f)
+                        shape = RoundedCornerShape(com.example.ui.theme.FocusRadius.hero),
+                        ambientColor = Color(0xFF1C1B19).copy(alpha = 0.12f),
+                        spotColor = Color(0xFF1C1B19).copy(alpha = 0.16f)
                     )
             ) {
                 Row(
@@ -616,7 +615,7 @@ fun SetTimerView(
                             text = if (isFa) "ذخیره" else "Save",
                             style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.SemiBold,
-                            color = if (canSave) WellbeingPalette.selectedBlue else WellbeingPalette.secondaryText().copy(alpha = 0.5f)
+                            color = if (canSave) WellbeingPalette.accent() else WellbeingPalette.secondaryText().copy(alpha = 0.5f)
                         )
                     }
                 }
@@ -710,7 +709,11 @@ private fun AdvancedToggleLine(
                 color = WellbeingPalette.secondaryText()
             )
         }
-        Switch(checked = checked, onCheckedChange = onCheckedChange)
+        com.example.ui.components.FocusToggleSwitch(
+            checked = checked,
+            onCheckedChange = onCheckedChange,
+            contentDescriptionLabel = title
+        )
     }
 }
 
@@ -760,7 +763,10 @@ private fun AlertsPickerSheet(
                         onCheckedChange = {
                             current = if (it) current + mins else current - mins
                         },
-                        colors = CheckboxDefaults.colors(checkedColor = WellbeingPalette.selectedBlue)
+                        colors = CheckboxDefaults.colors(
+                            checkedColor = WellbeingPalette.accent(),
+                            checkmarkColor = WellbeingPalette.onAccent()
+                        )
                     )
                     Spacer(modifier = Modifier.width(8.dp))
                     Text(
@@ -773,11 +779,14 @@ private fun AlertsPickerSheet(
             Spacer(modifier = Modifier.height(6.dp))
             Button(
                 onClick = { onSave(current) },
-                shape = RoundedCornerShape(999.dp),
-                colors = ButtonDefaults.buttonColors(containerColor = WellbeingPalette.selectedBlue),
+                shape = RoundedCornerShape(com.example.ui.theme.FocusRadius.md),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = WellbeingPalette.accent(),
+                    contentColor = WellbeingPalette.onAccent()
+                ),
                 modifier = Modifier.fillMaxWidth().height(48.dp)
             ) {
-                Text(if (isFa) "تأیید" else "Done", color = Color.White, fontWeight = FontWeight.SemiBold)
+                Text(if (isFa) "تأیید" else "Done", fontWeight = FontWeight.SemiBold)
             }
         }
     }
@@ -819,7 +828,7 @@ private fun DurationPickerSheet(
                 text = formatDuration(totalMin, strings),
                 fontSize = 32.sp,
                 fontWeight = FontWeight.Bold,
-                color = WellbeingPalette.selectedBlue
+                color = WellbeingPalette.accent()
             )
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -850,8 +859,8 @@ private fun DurationPickerSheet(
                             hours = (p / 60L).toInt()
                             minutes = (p % 60L).toInt()
                         },
-                        shape = RoundedCornerShape(999.dp),
-                        color = if (totalMin == p) WellbeingPalette.selectedBlue else WellbeingPalette.subtleSurface(),
+                        shape = RoundedCornerShape(com.example.ui.theme.FocusRadius.md),
+                        color = if (totalMin == p) WellbeingPalette.accent() else WellbeingPalette.subtleSurface(),
                         modifier = Modifier.weight(1f).height(42.dp)
                     ) {
                         Box(contentAlignment = Alignment.Center) {
@@ -859,7 +868,7 @@ private fun DurationPickerSheet(
                                 text = formatDuration(p, strings),
                                 style = MaterialTheme.typography.labelMedium,
                                 fontWeight = FontWeight.SemiBold,
-                                color = if (totalMin == p) Color.White else WellbeingPalette.primaryText()
+                                color = if (totalMin == p) WellbeingPalette.onAccent() else WellbeingPalette.primaryText()
                             )
                         }
                     }
@@ -867,11 +876,14 @@ private fun DurationPickerSheet(
             }
             Button(
                 onClick = { onSave(totalMin) },
-                shape = RoundedCornerShape(999.dp),
-                colors = ButtonDefaults.buttonColors(containerColor = WellbeingPalette.selectedBlue),
+                shape = RoundedCornerShape(com.example.ui.theme.FocusRadius.md),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = WellbeingPalette.accent(),
+                    contentColor = WellbeingPalette.onAccent()
+                ),
                 modifier = Modifier.fillMaxWidth().height(48.dp)
             ) {
-                Text(if (isFa) "اعمال" else "Set limit", color = Color.White, fontWeight = FontWeight.SemiBold)
+                Text(if (isFa) "اعمال" else "Set limit", fontWeight = FontWeight.SemiBold)
             }
         }
     }
@@ -887,7 +899,7 @@ private fun UnitStepper(
 ) {
     Column(
         modifier = modifier
-            .clip(RoundedCornerShape(18.dp))
+            .clip(RoundedCornerShape(com.example.ui.theme.FocusRadius.lg))
             .background(WellbeingPalette.subtleSurface())
             .padding(vertical = 12.dp),
         horizontalAlignment = Alignment.CenterHorizontally

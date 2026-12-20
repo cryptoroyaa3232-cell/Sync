@@ -141,7 +141,6 @@ fun AppSelectionView(
     Column(
         modifier = modifier
             .fillMaxSize()
-            .background(WellbeingPalette.pageBackground())
             .widthIn(max = 840.dp)
     ) {
         // Minimal Top Bar matching screenshot
@@ -154,7 +153,7 @@ fun AppSelectionView(
             Column(
                 horizontalAlignment = Alignment.CenterHorizontally,
                 modifier = Modifier
-                    .clip(RoundedCornerShape(12.dp))
+                    .clip(RoundedCornerShape(com.example.ui.theme.FocusRadius.sm))
                     .clickable {
                         haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                         if (allSelected) {
@@ -229,11 +228,11 @@ fun AppSelectionView(
                 placeholder = { Text(if (isFa) "جستجوی نام برنامه..." else "Search installed apps...") },
                 leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null) },
                 singleLine = true,
-                shape = RoundedCornerShape(999.dp),
+                shape = RoundedCornerShape(com.example.ui.theme.FocusRadius.md),
                 colors = OutlinedTextFieldDefaults.colors(
                     focusedContainerColor = WellbeingPalette.cardSurface(),
                     unfocusedContainerColor = WellbeingPalette.cardSurface(),
-                    focusedBorderColor = WellbeingPalette.selectedBlue,
+                    focusedBorderColor = WellbeingPalette.accent(),
                     unfocusedBorderColor = Color.Transparent
                 ),
                 modifier = Modifier
@@ -264,7 +263,7 @@ fun AppSelectionView(
                             modifier = Modifier.padding(horizontal = 8.dp)
                         )
                         Surface(
-                            shape = RoundedCornerShape(24.dp),
+                            shape = RoundedCornerShape(com.example.ui.theme.FocusRadius.xl),
                             color = WellbeingPalette.cardSurface(),
                             tonalElevation = 0.dp,
                             shadowElevation = 0.dp,
@@ -325,7 +324,7 @@ fun AppSelectionView(
                     }
                 } else {
                     Surface(
-                        shape = RoundedCornerShape(24.dp),
+                        shape = RoundedCornerShape(com.example.ui.theme.FocusRadius.xl),
                         color = WellbeingPalette.cardSurface(),
                         tonalElevation = 0.dp,
                         shadowElevation = 0.dp,
@@ -484,7 +483,7 @@ private fun CircularCheckIndicator(
         modifier = Modifier
             .size(size)
             .clip(CircleShape)
-            .background(if (checked) WellbeingPalette.selectedBlue else Color.Transparent)
+            .background(if (checked) WellbeingPalette.accent() else Color.Transparent)
             .border(
                 width = if (checked) 0.dp else 1.5.dp,
                 color = if (checked) Color.Transparent else WellbeingPalette.secondaryText().copy(alpha = 0.55f),
@@ -496,7 +495,7 @@ private fun CircularCheckIndicator(
             Icon(
                 imageVector = Icons.Rounded.Check,
                 contentDescription = null,
-                tint = Color.White,
+                tint = WellbeingPalette.onAccent(),
                 modifier = Modifier.size(size * 0.68f)
             )
         }
@@ -523,14 +522,14 @@ private fun SelectedChipTile(
                     .offset(x = (-4).dp, y = (-4).dp)
                     .size(20.dp)
                     .clip(CircleShape)
-                    .background(Color(0xFFE5E7EB))
+                    .background(WellbeingPalette.subtleSurface())
                     .border(1.5.dp, WellbeingPalette.cardSurface(), CircleShape),
                 contentAlignment = Alignment.Center
             ) {
                 Icon(
                     imageVector = Icons.Rounded.Remove,
                     contentDescription = "Remove",
-                    tint = Color(0xFF4B5563),
+                    tint = WellbeingPalette.secondaryText(),
                     modifier = Modifier.size(13.dp)
                 )
             }

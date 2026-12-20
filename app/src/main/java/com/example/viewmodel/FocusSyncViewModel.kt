@@ -59,6 +59,8 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
@@ -160,8 +162,11 @@ class FocusSyncViewModel(
             .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS), UiState.Success(emptyList()))
 
     private val remotePoliciesFlow =
-        if (isCloudAuthenticated) repository.observePolicies(currentUserId).catch { emit(emptyList()) }
-        else flowOf(emptyList())
+        if (isCloudAuthenticated) {
+            repository.observePolicies(currentUserId)
+                .map<List<AppPolicy>, List<AppPolicy>?> { it }
+                .catch { emit(null) }
+        } else flowOf(null)
 
     private val cachedPoliciesFlow = repository.observeCachedPolicies()
         .map { entities -> entities.map { it.toAppPolicy() } }
@@ -173,7 +178,7 @@ class FocusSyncViewModel(
     ) { remote, cached ->
         val cachedById = cached.associateBy { it.id.ifBlank { it.packageId } }
         val merged = mutableMapOf<String, AppPolicy>()
-        remote.forEach { p ->
+        remote.orEmpty().forEach { p ->
             val key = p.id.ifBlank { p.packageId }
             merged[key] = p
         }
@@ -188,21 +193,31 @@ class FocusSyncViewModel(
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS), UiState.Loading)
 
     private val remoteQuotasFlow =
-        if (isCloudAuthenticated) repository.observeSharedQuotas(currentUserId).catch { emit(emptyList()) }
-        else flowOf(emptyList())
+        if (isCloudAuthenticated) {
+            repository.observeSharedQuotas(currentUserId)
+                .map<List<SharedQuota>, List<SharedQuota>?> { it }
+                .catch { emit(null) }
+        } else flowOf(null)
 
     private val cachedQuotasFlow = repository.observeCachedQuotas()
 
-    val reservedQuotas: StateFlow<Map<String, Long>> = cachedQuotasFlow
-        .map { list ->
-            val now = System.currentTimeMillis()
-            list.associate { q ->
-                val leaseValid = q.reservedMinutes > 0L && now < q.reservedExpiryEpochMs
-                val left = if (leaseValid) (q.reservedMinutes - q.localConsumedMinutes).coerceAtLeast(0L) else 0L
-                q.packageId to left
-            }
+    private val leaseClockFlow = flow {
+        while (true) {
+            emit(System.currentTimeMillis())
+            delay(60_000L)
         }
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS), emptyMap())
+    }
+
+    val reservedQuotas: StateFlow<Map<String, Long>> = combine(
+        cachedQuotasFlow,
+        leaseClockFlow
+    ) { list, now ->
+        list.associate { q ->
+            val leaseValid = q.reservedMinutes > 0L && now < q.reservedExpiryEpochMs
+            val left = if (leaseValid) (q.reservedMinutes - q.localConsumedMinutes).coerceAtLeast(0L) else 0L
+            q.packageId to left
+        }
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS), emptyMap())
 
     // Offline-first quotas: merge remote shared quotas with local cached/consumed quotas
     val quotasState: StateFlow<UiState<List<SharedQuota>>> = combine(
@@ -211,7 +226,7 @@ class FocusSyncViewModel(
     ) { remote, cached ->
         val today = FocusSyncRepository.todayDateKey()
         val merged = mutableMapOf<String, SharedQuota>()
-        remote.forEach { q ->
+        remote.orEmpty().forEach { q ->
             merged["${q.dateKey}_${q.packageId}"] = q
         }
         cached.forEach { c ->
@@ -248,8 +263,11 @@ class FocusSyncViewModel(
             .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS), UiState.Success(emptyList()))
 
     private val remoteFocusFlow =
-        if (isCloudAuthenticated) repository.observeFocusSessions(currentUserId).catch { emit(emptyList()) }
-        else flowOf(emptyList())
+        if (isCloudAuthenticated) {
+            repository.observeFocusSessions(currentUserId)
+                .map<List<FocusSession>, List<FocusSession>?> { it }
+                .catch { emit(null) }
+        } else flowOf(null)
 
     private val cachedFocusFlow = repository.observeCachedFocusSessions()
 
@@ -258,7 +276,7 @@ class FocusSyncViewModel(
         cachedFocusFlow
     ) { remote, cached ->
         val merged = mutableMapOf<String, FocusSession>()
-        remote.forEach { merged[it.id] = it }
+        remote.orEmpty().forEach { merged[it.id] = it }
         cached.forEach { local ->
             val rem = merged[local.id]
             val localTerminal = local.status == FocusSessionStatus.COMPLETED.name ||
@@ -290,13 +308,22 @@ class FocusSyncViewModel(
         remoteOverridesFlow,
         localOverridesFlow
     ) { remote, local ->
-        val combined = (local + remote).distinctBy { "${it.packageId}_${it.reason}_${it.durationMinutes}_${it.id}" }
+        val remoteFingerprints = remote.map {
+            "${it.packageId}_${it.reason}_${it.durationMinutes}_${it.deviceId}"
+        }.toSet()
+        val uniqueLocal = local.filterNot {
+            "${it.packageId}_${it.reason}_${it.durationMinutes}_${it.deviceId}" in remoteFingerprints
+        }
+        val combined = uniqueLocal + remote
         UiState.Success(combined) as UiState<List<OverrideLog>>
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS), UiState.Loading)
 
+    private val _localRecommendations = MutableStateFlow<List<SmartRecommendation>>(emptyList())
+
     val recommendationsState: StateFlow<UiState<List<SmartRecommendation>>> =
         if (isCloudAuthenticated) repository.observeRecommendations(currentUserId).asUiState()
-        else flowOf(UiState.Success(emptyList<SmartRecommendation>()) as UiState<List<SmartRecommendation>>)
+        else _localRecommendations
+            .map { UiState.Success(it) as UiState<List<SmartRecommendation>> }
             .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS), UiState.Success(emptyList()))
 
     private val _currentDeviceId = MutableStateFlow("")
@@ -342,6 +369,7 @@ class FocusSyncViewModel(
     private var isAppInForeground: Boolean = true
     private var lastUsageRefreshElapsedMs: Long = 0L
     private var lastUploadedUsageMinutes: Long = -1L
+    private var lastUploadedDateKey: String = ""
     private var lastKnownUsagePermission: Boolean = false
     private var lastActiveFocus: FocusSession? = null
 
@@ -349,7 +377,7 @@ class FocusSyncViewModel(
         viewModelScope.launch {
             val deviceId = prefsStore.getOrCreateDeviceId()
             _currentDeviceId.value = deviceId
-            val pref = preferences.value
+            val pref = prefsStore.preferencesFlow.first()
             if (canSyncCloud()) {
                 repository.ensureUserAndDeviceRegistered(
                     deviceId = deviceId,
@@ -376,10 +404,10 @@ class FocusSyncViewModel(
             }
         }
 
-        // Mirror remote cloud policies, quotas, and focus sessions into Room safely
+        // Mirror remote cloud policies, quotas, and focus sessions into Room safely (null = stream error, empty = real delete-all)
         viewModelScope.launch {
             remotePoliciesFlow.collect { list ->
-                if (list.isNotEmpty()) {
+                if (list != null) {
                     repository.cachePoliciesLocally(list)
                     refreshOfflineReservations()
                 }
@@ -387,7 +415,7 @@ class FocusSyncViewModel(
         }
         viewModelScope.launch {
             remoteQuotasFlow.collect { list ->
-                if (list.isNotEmpty()) {
+                if (list != null) {
                     repository.cacheQuotasLocally(list)
                     refreshOfflineReservations()
                 }
@@ -395,7 +423,7 @@ class FocusSyncViewModel(
         }
         viewModelScope.launch {
             remoteFocusFlow.collect { list ->
-                if (list.isNotEmpty()) {
+                if (list != null) {
                     repository.cacheFocusSessionsLocally(list)
                 }
             }
@@ -413,31 +441,36 @@ class FocusSyncViewModel(
             }
         }
 
-        // Evaluate break reminders offline & online whenever usage or policies change
+        // Evaluate break reminders offline & online whenever usage, policies, or settings change
         viewModelScope.launch {
-            combine(policiesState, _usageSummary, cachedQuotasFlow, focusSessionsState) { pState, summary, cachedQuotas, fState ->
+            combine(
+                policiesState,
+                _usageSummary,
+                cachedQuotasFlow,
+                focusSessionsState,
+                preferences
+            ) { pState, summary, cachedQuotas, fState, pref ->
                 val policies = (pState as? UiState.Success)?.data.orEmpty()
                 val activeFocus = (fState as? UiState.Success)?.data?.firstOrNull {
                     it.status == FocusSessionStatus.ACTIVE.name
                 }
                 val quotaByPkg = cachedQuotas.associateBy { it.packageId }
-                Triple(policies, summary, Pair(quotaByPkg, activeFocus))
-            }.collect { (policies, summary, pair) ->
-                val (quotaByPkg, activeFocus) = pair
-                if (preferences.value.breakRemindersEnabled) {
+                BreakEvalInput(policies, summary, quotaByPkg, activeFocus, pref)
+            }.collect { input ->
+                if (input.pref.breakRemindersEnabled) {
                     val cal = Calendar.getInstance()
                     val minOfDay = cal.get(Calendar.HOUR_OF_DAY) * 60 + cal.get(Calendar.MINUTE)
                     val dayBit = cal.get(Calendar.DAY_OF_WEEK) - 1
                     val now = System.currentTimeMillis()
-                    val reminded = policies.firstOrNull { policy ->
-                        val minsToday = summary.perAppMinutes[policy.packageId] ?: 0L
+                    val reminded = input.policies.firstOrNull { policy ->
+                        val minsToday = input.summary.perAppMinutes[policy.packageId] ?: 0L
                         val res = OfflineEnforcementEngine.evaluate(
                             packageId = policy.packageId,
                             policy = policy,
-                            cachedQuota = quotaByPkg[policy.packageId],
-                            activeFocus = activeFocus,
+                            cachedQuota = input.quotaByPkg[policy.packageId],
+                            activeFocus = input.activeFocus,
                             isOnline = isOnline.value,
-                            offlinePolicy = preferences.value.offlinePolicy,
+                            offlinePolicy = input.pref.offlinePolicy,
                             nowEpochMs = now,
                             nowMinuteOfDay = minOfDay,
                             dayBitIndex = dayBit,
@@ -454,16 +487,29 @@ class FocusSyncViewModel(
         }
     }
 
+    private data class BreakEvalInput(
+        val policies: List<AppPolicy>,
+        val summary: LocalAppUsageSummary,
+        val quotaByPkg: Map<String, CachedQuotaEntity>,
+        val activeFocus: FocusSession?,
+        val pref: AppPreferences
+    )
+
     fun refreshOfflineReservations() {
         viewModelScope.launch {
             val devId = _currentDeviceId.value.ifBlank { return@launch }
             val policies = (policiesState.value as? UiState.Success)?.data.orEmpty()
             val quotas = (quotasState.value as? UiState.Success)?.data.orEmpty()
-            val devices = (devicesState.value as? UiState.Success)?.data.orEmpty()
+            val dState = devicesState.value
+            if (isCloudAuthenticated && dState is UiState.Loading) return@launch
+            val devices = (dState as? UiState.Success)?.data.orEmpty()
             val deviceCount = devices.size.coerceAtLeast(1)
+            val today = FocusSyncRepository.todayDateKey()
 
             policies.filter { it.enabled && it.sharedQuota && it.dailyLimitMinutes > 0L }.forEach { policy ->
-                val sharedConsumed = quotas.firstOrNull { it.packageId == policy.packageId }?.consumedMinutes ?: 0L
+                val sharedConsumed = quotas
+                    .firstOrNull { it.packageId == policy.packageId && (it.dateKey == today || it.dateKey.isBlank()) }
+                    ?.consumedMinutes ?: 0L
                 val leaseMin = OfflineEnforcementEngine.computeReservationMinutes(
                     dailyLimitMinutes = policy.dailyLimitMinutes,
                     sharedConsumedMinutes = sharedConsumed,
@@ -472,7 +518,8 @@ class FocusSyncViewModel(
                 repository.reserveQuotaForOffline(
                     deviceId = devId,
                     packageId = policy.packageId,
-                    requestedMinutes = leaseMin
+                    requestedMinutes = leaseMin,
+                    dateKey = today
                 )
             }
         }
@@ -540,11 +587,15 @@ class FocusSyncViewModel(
                 repository.saveLocalUsageSnapshot(summary)
             }
 
-            // Battery-smart cloud write: only transmit when total minutes actually changed
+            // Battery-smart cloud write: reset tracking on day rollover and sync whenever today's total changes
             val devId = _currentDeviceId.value
+            val todayKey = FocusSyncRepository.todayDateKey()
+            if (todayKey != lastUploadedDateKey) {
+                lastUploadedUsageMinutes = -1L
+                lastUploadedDateKey = todayKey
+            }
             if (devId.isNotBlank() &&
                 statuses.usageAccess &&
-                summary.totalMinutesToday > 0L &&
                 summary.totalMinutesToday != lastUploadedUsageMinutes &&
                 canSyncCloud()
             ) {
@@ -729,11 +780,31 @@ class FocusSyncViewModel(
         participatingIds: List<String>
     ) {
         viewModelScope.launch {
+            if (durationMinutes <= 0L) {
+                _bannerMessage.value = if (preferences.value.language == AppLanguage.FA) {
+                    "مدت زمان تمرکز باید بیشتر از صفر دقیقه باشد."
+                } else {
+                    "Focus duration must be greater than zero."
+                }
+                return@launch
+            }
+            val existingActive = (focusSessionsState.value as? UiState.Success)?.data?.firstOrNull {
+                it.status == FocusSessionStatus.ACTIVE.name || it.status == FocusSessionStatus.PAUSED.name
+            }
+            if (existingActive != null) {
+                _bannerMessage.value = if (preferences.value.language == AppLanguage.FA) {
+                    "یک جلسه تمرکز فعال وجود دارد؛ ابتدا آن را متوقف یا تکمیل کنید."
+                } else {
+                    "A focus session is already active. Complete or cancel it first."
+                }
+                return@launch
+            }
             val ids = participatingIds.ifEmpty { listOfNotNull(_currentDeviceId.value.takeIf { it.isNotBlank() }) }
             val online = canSyncCloud()
+            val safeDuration = durationMinutes.coerceIn(1L, 480L)
             val res = repository.startFocusSession(
                 title = title,
-                durationMinutes = durationMinutes,
+                durationMinutes = safeDuration,
                 blockedPackages = blockedPackages,
                 allowedEssentials = allowedEssentials,
                 strictMode = strictMode,
@@ -742,7 +813,7 @@ class FocusSyncViewModel(
                 isOnline = online
             )
             if (res.isSuccess) {
-                _focusSecondsLeft.value = durationMinutes * 60L
+                _focusSecondsLeft.value = safeDuration * 60L
                 if (!online) {
                     _bannerMessage.value = if (preferences.value.language == AppLanguage.FA) {
                         "جلسه تمرکز در حالت آفلاین شروع شد و پس از اتصال همگام می‌شود."
@@ -758,7 +829,12 @@ class FocusSyncViewModel(
 
     fun updateFocusStatus(session: FocusSession, newStatus: FocusSessionStatus) {
         viewModelScope.launch {
-            val left = _focusSecondsLeft.value.coerceAtLeast(0L)
+            val left = if (session.status == FocusSessionStatus.ACTIVE.name && session.endsAtEpochMs > 0L) {
+                ((session.endsAtEpochMs - System.currentTimeMillis()) / 1000L)
+                    .coerceIn(0L, session.durationMinutes * 60L)
+            } else {
+                _focusSecondsLeft.value.coerceAtLeast(0L)
+            }
             repository.updateFocusSessionStatus(
                 sessionId = session.id,
                 status = newStatus,
@@ -846,7 +922,9 @@ class FocusSyncViewModel(
             val policies = (policiesState.value as? UiState.Success)?.data.orEmpty()
             val quotas = (quotasState.value as? UiState.Success)?.data.orEmpty()
             val devices = (devicesState.value as? UiState.Success)?.data.orEmpty()
-            val totalMin = quotas.sumOf { it.consumedMinutes }
+            val today = FocusSyncRepository.todayDateKey()
+            val todayQuotas = quotas.filter { it.dateKey == today || it.dateKey.isBlank() }
+            val totalMin = todayQuotas.sumOf { it.consumedMinutes }
                 .takeIf { it > 0L } ?: _usageSummary.value.totalMinutesToday
 
             val result = recommender.generateRecommendations(
@@ -854,16 +932,22 @@ class FocusSyncViewModel(
                 totalDailyMinutes = totalMin,
                 deviceCount = devices.size.coerceAtLeast(1),
                 policies = policies,
-                quotas = quotas
+                quotas = todayQuotas
             )
             if (isCloudAuthenticated) {
                 repository.saveRecommendations(result.recommendations)
+            } else {
+                val baseTs = System.currentTimeMillis()
+                _localRecommendations.value = result.recommendations.mapIndexed { idx, rec ->
+                    rec.copy(
+                        id = rec.id.ifBlank { "local_rec_${baseTs}_$idx" },
+                        status = RecommendationStatus.NEW.name
+                    )
+                }
             }
             _isAnalyzingRecs.value = false
             if (result.notice != null) {
                 _bannerMessage.value = result.notice
-            } else if (!isCloudAuthenticated) {
-                _bannerMessage.value = result.recommendations.firstOrNull()?.title
             }
         }
     }
@@ -888,6 +972,10 @@ class FocusSyncViewModel(
             }
             if (isCloudAuthenticated) {
                 repository.updateRecommendationStatus(rec.id, RecommendationStatus.APPLIED)
+            } else {
+                _localRecommendations.value = _localRecommendations.value.map {
+                    if (it.id == rec.id) it.copy(status = RecommendationStatus.APPLIED.name) else it
+                }
             }
             _bannerMessage.value = if (preferences.value.language == AppLanguage.FA)
                 "پیشنهاد با تأیید شما اعمال شد." else "Recommendation applied."
@@ -895,7 +983,12 @@ class FocusSyncViewModel(
     }
 
     fun dismissRecommendation(recId: String) {
-        if (!isCloudAuthenticated) return
+        if (!isCloudAuthenticated) {
+            _localRecommendations.value = _localRecommendations.value.map {
+                if (it.id == recId) it.copy(status = RecommendationStatus.DISMISSED.name) else it
+            }
+            return
+        }
         viewModelScope.launch {
             repository.updateRecommendationStatus(recId, RecommendationStatus.DISMISSED)
         }
@@ -1092,14 +1185,24 @@ class FocusSyncViewModel(
     }
 
     fun duplicateLimitTimerRule(rule: LimitTimerRule) {
-        val suffix = if (preferences.value.language == AppLanguage.FA) " (کپی)" else " (Copy)"
-        val baseTitle = rule.displayTitle(_installedApps.value, preferences.value.language == AppLanguage.FA)
-        val copy = rule.copy(
-            id = "rule_${System.currentTimeMillis()}",
-            name = (baseTitle + suffix).take(60),
-            updatedAtEpochMs = System.currentTimeMillis()
-        )
-        saveLimitTimerRule(copy, previousRule = null)
+        viewModelScope.launch {
+            val isFa = preferences.value.language == AppLanguage.FA
+            val suffix = if (isFa) " (کپی)" else " (Copy)"
+            val baseTitle = rule.displayTitle(_installedApps.value, isFa)
+            val copy = rule.copy(
+                id = "rule_${System.currentTimeMillis()}",
+                name = (baseTitle + suffix).take(60),
+                enabled = false,
+                updatedAtEpochMs = System.currentTimeMillis()
+            )
+            // Keep duplicate disabled in local store so it does not silently overwrite the active rule's AppPolicy
+            limitTimersStore?.upsertRule(copy)
+            _bannerMessage.value = if (isFa) {
+                "کپی قانون به‌صورت غیرفعال ساخته شد تا با قانون اصلی تداخل نداشته باشد."
+            } else {
+                "Duplicate saved as disabled to avoid conflicting with the active rule."
+            }
+        }
     }
 
     fun deleteLimitTimerRule(rule: LimitTimerRule) {
@@ -1112,7 +1215,13 @@ class FocusSyncViewModel(
                 .flatMap { it.effectivePackages(apps) }
                 .toSet()
             val existingPolicies = (policiesState.value as? UiState.Success)?.data.orEmpty()
-            rule.effectivePackages(apps)
+            val categoryMatchPackages = if (rule.categories.isNotEmpty() && apps.isEmpty()) {
+                existingPolicies
+                    .filter { WellbeingAppCategory.fromAppCategory(AppCategory.fromRaw(it.category)) in rule.categories }
+                    .map { it.packageId }
+            } else emptyList()
+            (rule.effectivePackages(apps) + categoryMatchPackages)
+                .distinct()
                 .filter { it !in otherCovered }
                 .forEach { pkg ->
                     val pol = existingPolicies.firstOrNull { it.packageId == pkg }

@@ -214,6 +214,12 @@ interface PolicyCacheDao {
     @Query("DELETE FROM cached_policies WHERE policyId = :policyId")
     suspend fun deleteById(policyId: String)
 
+    @Query("DELETE FROM cached_policies WHERE syncStatus = '${PolicySyncStatus.SYNCED}' AND policyId NOT IN (:activeIds)")
+    suspend fun deleteSyncedNotIn(activeIds: List<String>)
+
+    @Query("DELETE FROM cached_policies WHERE syncStatus = '${PolicySyncStatus.SYNCED}'")
+    suspend fun deleteAllSynced()
+
     @Query("DELETE FROM cached_policies")
     suspend fun clearAll()
 }
@@ -300,6 +306,12 @@ interface FocusSessionCacheDao {
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertAll(sessions: List<CachedFocusSessionEntity>)
+
+    @Query("DELETE FROM cached_focus_sessions WHERE pendingSync = 0 AND sessionId NOT IN (:activeIds)")
+    suspend fun deleteSyncedNotIn(activeIds: List<String>)
+
+    @Query("DELETE FROM cached_focus_sessions WHERE pendingSync = 0")
+    suspend fun deleteAllSynced()
 
     @Query("DELETE FROM cached_focus_sessions")
     suspend fun clearAll()

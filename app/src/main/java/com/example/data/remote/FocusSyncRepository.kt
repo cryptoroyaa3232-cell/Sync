@@ -61,7 +61,9 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.tasks.await
 import org.json.JSONObject
 import java.security.MessageDigest
+import java.security.SecureRandom
 import java.text.SimpleDateFormat
+import java.util.Calendar
 import java.util.Date
 import java.util.Locale
 import java.util.UUID
@@ -77,6 +79,11 @@ class FocusSyncRepository(
         ),
         localDb = FocusSyncDatabase.getInstance(context.applicationContext)
     )
+
+    private val secureRandom = SecureRandom()
+
+    private fun generatePairingCode(): String =
+        (100000 + secureRandom.nextInt(900000)).toString()
 
     private fun requireUserId(): String =
         auth.currentUser?.uid?.takeIf { it.isNotBlank() }
@@ -172,10 +179,31 @@ class FocusSyncRepository(
                 .sortedBy { it.appLabel.lowercase(Locale.ROOT) }
         }
 
-    fun observeSharedQuotas(uid: String): Flow<List<SharedQuota>> =
-        observeSubcollection(uid, "sharedQuotas") { docs ->
-            docs.mapNotNull { it.toObject(SharedQuota::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE) }
-        }
+    fun observeSharedQuotas(uid: String): Flow<List<SharedQuota>> = flow {
+        val path = "users/$uid/sharedQuotas"
+        val minDate = dateKeyDaysAgo(6)
+        emitAll(
+            userDoc(uid).collection("sharedQuotas")
+                .whereGreaterThanOrEqualTo("dateKey", minDate)
+                .snapshots()
+                .map { snapshot ->
+                    snapshot.documents.mapNotNull {
+                        it.toObject(SharedQuota::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                    }
+                }
+                .catch { error ->
+                    val firestoreError = generateSequence(error) { it.cause }
+                        .filterIsInstance<FirebaseFirestoreException>()
+                        .firstOrNull()
+                    if (firestoreError == null && error is CancellationException) throw error
+                    val toLog = firestoreError ?: (error as? Exception)
+                    if (toLog != null && auth.currentUser?.uid == uid) {
+                        handleFirestoreError(toLog, OperationType.LIST, path)
+                    }
+                    throw error
+                }
+        )
+    }
 
     fun observeUsageEvents(uid: String): Flow<List<UsageEvent>> =
         observeSubcollection(uid, "usageEvents") { docs ->
@@ -243,7 +271,7 @@ class FocusSyncRepository(
                     "blurEnabled" to true,
                     "createdAt" to FieldValue.serverTimestamp(),
                     "updatedAt" to FieldValue.serverTimestamp()
-                ).filterValues { it != null }
+                )
                 profileRef.set(payload).await()
             } else {
                 profileRef.update(
@@ -258,7 +286,7 @@ class FocusSyncRepository(
             val devSnap = devRef.get().await()
             val modelName = "${Build.MANUFACTURER} ${Build.MODEL}".trim().ifBlank { "Android Device" }.take(80)
             if (!devSnap.exists()) {
-                val code = (100000..999999).random().toString()
+                val code = generatePairingCode()
                 devRef.set(
                     mapOf(
                         "deviceName" to modelName,
@@ -379,6 +407,12 @@ class FocusSyncRepository(
         if (toUpsert.isNotEmpty()) {
             localDb.policyDao().upsertAll(toUpsert)
         }
+        val activeRemoteIds = policies.map { it.id.ifBlank { sanitizeDocId(it.packageId) } }.distinct()
+        if (activeRemoteIds.isEmpty()) {
+            localDb.policyDao().deleteAllSynced()
+        } else {
+            localDb.policyDao().deleteSyncedNotIn(activeRemoteIds)
+        }
         val maxVer = policies.maxOfOrNull { it.version } ?: 0L
         if (maxVer > 0L) {
             val prev = localDb.syncMetadataDao().getGlobal()
@@ -394,16 +428,19 @@ class FocusSyncRepository(
 
     suspend fun cacheQuotasLocally(quotas: List<SharedQuota>) {
         val now = System.currentTimeMillis()
-        val hasPendingUsage = localDb.pendingEventDao().getPendingAll().isNotEmpty()
+        val pendingKeys = localDb.pendingEventDao().getPendingAll()
+            .map { quotaDocId(it.dateKey, it.packageId) }
+            .toSet()
         val toUpsert = quotas.map { q ->
             val key = quotaDocId(q.dateKey, q.packageId)
+            val hasPendingForKey = key in pendingKeys
             val existing = localDb.quotaDao().getByKey(key)
-            val mergedConsumed = if (hasPendingUsage && existing != null) {
+            val mergedConsumed = if (hasPendingForKey && existing != null) {
                 maxOf(existing.consumedMinutes, q.consumedMinutes)
             } else {
                 q.consumedMinutes
             }
-            val mergedLaunches = if (hasPendingUsage && existing != null) {
+            val mergedLaunches = if (hasPendingForKey && existing != null) {
                 maxOf(existing.consumedLaunches, q.consumedLaunches)
             } else {
                 q.consumedLaunches
@@ -417,7 +454,7 @@ class FocusSyncRepository(
                 consumedLaunches = mergedLaunches,
                 updatedAtEpochMs = now,
                 reservedExpiryEpochMs = existing?.reservedExpiryEpochMs ?: 0L,
-                localConsumedMinutes = if (hasPendingUsage) (existing?.localConsumedMinutes ?: 0L) else 0L,
+                localConsumedMinutes = if (hasPendingForKey) (existing?.localConsumedMinutes ?: 0L) else 0L,
                 deviceId = existing?.deviceId.orEmpty()
             )
         }
@@ -462,6 +499,12 @@ class FocusSyncRepository(
         if (toUpsert.isNotEmpty()) {
             localDb.focusSessionDao().upsertAll(toUpsert)
         }
+        val activeIds = sessions.mapNotNull { it.id.takeIf(String::isNotBlank) }.distinct()
+        if (activeIds.isEmpty()) {
+            localDb.focusSessionDao().deleteAllSynced()
+        } else {
+            localDb.focusSessionDao().deleteSyncedNotIn(activeIds)
+        }
     }
 
     suspend fun reserveQuotaForOffline(
@@ -476,6 +519,8 @@ class FocusSyncRepository(
         val existing = localDb.quotaDao().getByKey(key)
         val safeReserved = requestedMinutes.coerceAtLeast(0L)
         val expiry = now + leaseDurationMinutes.coerceAtLeast(15L) * 60_000L
+        // Reset localConsumedMinutes to 0 because safeReserved is computed from total consumedMinutes
+        // (which already includes any locally recorded consumption), preventing double subtraction.
         localDb.quotaDao().upsert(
             CachedQuotaEntity(
                 quotaKey = key,
@@ -486,7 +531,7 @@ class FocusSyncRepository(
                 consumedLaunches = existing?.consumedLaunches ?: 0L,
                 updatedAtEpochMs = now,
                 reservedExpiryEpochMs = expiry,
-                localConsumedMinutes = existing?.localConsumedMinutes ?: 0L,
+                localConsumedMinutes = 0L,
                 deviceId = deviceId
             )
         )
@@ -654,7 +699,9 @@ class FocusSyncRepository(
                                 enabled = remoteObj.enabled,
                                 version = remoteVersion,
                                 syncStatus = PolicySyncStatus.SYNCED,
-                                updatedAtEpochMs = System.currentTimeMillis()
+                                updatedAtEpochMs = System.currentTimeMillis(),
+                                targetDeviceIdsCsv = remoteObj.targetDeviceIds.take(50).joinToString(","),
+                                targetGroupId = remoteObj.targetGroupId.take(64)
                             )
                         )
                     }
@@ -669,6 +716,7 @@ class FocusSyncRepository(
                     "weeklyLimitMinutes" to entity.weeklyLimitMinutes.coerceIn(0L, 10080L),
                     "sharedQuota" to entity.sharedQuota,
                     "targetDeviceIds" to deviceIds,
+                    "targetGroupId" to entity.targetGroupId.take(64),
                     "maxLaunchesPerDay" to entity.maxLaunchesPerDay.coerceIn(0L, 500L),
                     "minCooldownMinutes" to entity.minCooldownMinutes.coerceIn(0L, 180L),
                     "breakIntervalMinutes" to entity.breakIntervalMinutes.coerceIn(0L, 240L),
@@ -682,9 +730,6 @@ class FocusSyncRepository(
                     "version" to resolvedVersion,
                     "updatedAt" to FieldValue.serverTimestamp()
                 )
-                if (entity.targetGroupId.isNotBlank()) {
-                    updateMap["targetGroupId"] = entity.targetGroupId.take(64)
-                }
                 ref.update(updateMap).await()
             }
             localDb.policyDao().upsert(
@@ -745,7 +790,7 @@ class FocusSyncRepository(
             val uid = requireUserId()
             val ref = userDoc(uid).collection("devices").document(deviceId)
             path = ref.path
-            val code = (100000..999999).random().toString()
+            val code = generatePairingCode()
             val payload = mutableMapOf<String, Any>(
                 "deviceName" to deviceName.trim().ifBlank { "New Device" }.take(80),
                 "model" to model.trim().ifBlank { "Android Phone" }.take(80),
@@ -1002,8 +1047,27 @@ class FocusSyncRepository(
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            // Queue locally for offline enforcement & retry upon reconnect
-            localDb.pendingEventDao().enqueue(event)
+            // Queue locally & immediately update local quota cache (only on first insert)
+            val insertedRowId = localDb.pendingEventDao().enqueue(event)
+            if (insertedRowId != -1L) {
+                val now = System.currentTimeMillis()
+                val key = quotaDocId(dateKey, packageId)
+                val existing = localDb.quotaDao().getByKey(key)
+                localDb.quotaDao().upsert(
+                    CachedQuotaEntity(
+                        quotaKey = key,
+                        dateKey = dateKey,
+                        packageId = packageId,
+                        consumedMinutes = (existing?.consumedMinutes ?: 0L) + deltaMinutes,
+                        reservedMinutes = existing?.reservedMinutes ?: 0L,
+                        consumedLaunches = (existing?.consumedLaunches ?: 0L) + safeLaunches,
+                        updatedAtEpochMs = now,
+                        reservedExpiryEpochMs = existing?.reservedExpiryEpochMs ?: 0L,
+                        localConsumedMinutes = (existing?.localConsumedMinutes ?: 0L) + deltaMinutes,
+                        deviceId = deviceId
+                    )
+                )
+            }
             handleFirestoreError(e, OperationType.WRITE, "users/sharedQuotas")
             Result.failure(e)
         }
@@ -1083,15 +1147,10 @@ class FocusSyncRepository(
                 }
             }
 
-            // 5. Replay unsynced tamper events (append-only)
+            // 5. Replay unsynced tamper events with deterministic IDs (prevents duplicate Room/Firestore entries)
             val unsyncedTampers = localDb.tamperDao().getUnsynced()
             for (t in unsyncedTampers) {
-                val res = logTamperEvent(
-                    TamperEventType.fromRaw(t.eventType),
-                    t.deviceId,
-                    t.detail,
-                    TamperSeverity.fromRaw(t.severity)
-                )
+                val res = pushTamperEventToRemote(uid, t)
                 if (res.isSuccess) {
                     localDb.tamperDao().markSynced(t.localId)
                     syncedTampers++
@@ -1247,8 +1306,8 @@ class FocusSyncRepository(
             return Result.success(sessionId)
         }
         val uid = auth.currentUser?.uid ?: return Result.success(sessionId)
-        val pushRes = pushFocusSessionEntityToRemote(uid, entity)
-        return if (pushRes.isSuccess) Result.success(sessionId) else Result.success(sessionId)
+        pushFocusSessionEntityToRemote(uid, entity)
+        return Result.success(sessionId)
     }
 
     private suspend fun pushFocusSessionEntityToRemote(uid: String, entity: CachedFocusSessionEntity): Result<Unit> {
@@ -1399,6 +1458,30 @@ class FocusSyncRepository(
                     createdAtEpochMs = System.currentTimeMillis()
                 )
             )
+            handleFirestoreError(e, OperationType.CREATE, path)
+            Result.failure(e)
+        }
+    }
+
+    private suspend fun pushTamperEventToRemote(uid: String, entity: LocalTamperEntity): Result<Unit> {
+        val docId = "tmp_sync_${entity.localId}_${entity.createdAtEpochMs}"
+        var path = "users/$uid/tamperEvents/$docId"
+        return try {
+            val ref = userDoc(uid).collection("tamperEvents").document(docId)
+            path = ref.path
+            ref.set(
+                mapOf(
+                    "eventType" to TamperEventType.fromRaw(entity.eventType).name,
+                    "deviceId" to entity.deviceId.ifBlank { "unknown" }.take(128),
+                    "detail" to entity.detail.ifBlank { entity.eventType }.take(300),
+                    "severity" to TamperSeverity.fromRaw(entity.severity).name,
+                    "createdAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
             handleFirestoreError(e, OperationType.CREATE, path)
             Result.failure(e)
         }
@@ -1602,6 +1685,13 @@ class FocusSyncRepository(
     companion object {
         fun todayDateKey(): String =
             SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())
+
+        fun dateKeyDaysAgo(daysAgo: Int): String {
+            val cal = Calendar.getInstance().apply {
+                add(Calendar.DAY_OF_YEAR, -daysAgo.coerceAtLeast(0))
+            }
+            return SimpleDateFormat("yyyy-MM-dd", Locale.US).format(cal.time)
+        }
 
         fun sanitizeDocId(raw: String): String =
             raw.replace(Regex("[^a-zA-Z0-9_\\-.]"), "_").take(100).ifBlank { "default" }

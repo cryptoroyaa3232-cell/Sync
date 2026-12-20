@@ -1,6 +1,7 @@
 package com.example.data.local
 
 import android.content.Context
+import android.util.Log
 import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.edit
@@ -42,7 +43,13 @@ class LimitTimersStore(private val context: Context) {
 
     suspend fun upsertRule(rule: LimitTimerRule) {
         context.limitTimersDataStore.edit { prefs ->
-            val current = decodeRules(prefs[Keys.RULES_JSON].orEmpty()).toMutableList()
+            val raw = prefs[Keys.RULES_JSON].orEmpty()
+            val decoded = decodeRulesSafe(raw)
+            if (decoded == null) {
+                Log.e(TAG, "Skipping upsertRule because stored JSON is unreadable; preserving raw payload.")
+                return@edit
+            }
+            val current = decoded.toMutableList()
             val idx = current.indexOfFirst { it.id == rule.id }
             if (idx >= 0) current[idx] = rule else current.add(0, rule)
             prefs[Keys.RULES_JSON] = encodeRules(current)
@@ -51,7 +58,13 @@ class LimitTimersStore(private val context: Context) {
 
     suspend fun deleteRule(ruleId: String) {
         context.limitTimersDataStore.edit { prefs ->
-            val current = decodeRules(prefs[Keys.RULES_JSON].orEmpty()).filterNot { it.id == ruleId }
+            val raw = prefs[Keys.RULES_JSON].orEmpty()
+            val decoded = decodeRulesSafe(raw)
+            if (decoded == null) {
+                Log.e(TAG, "Skipping deleteRule because stored JSON is unreadable; preserving raw payload.")
+                return@edit
+            }
+            val current = decoded.filterNot { it.id == ruleId }
             prefs[Keys.RULES_JSON] = encodeRules(current)
         }
     }
@@ -60,6 +73,10 @@ class LimitTimersStore(private val context: Context) {
         context.limitTimersDataStore.edit { prefs ->
             prefs.remove(Keys.RULES_JSON)
         }
+    }
+
+    companion object {
+        private const val TAG = "LimitTimersStore"
     }
 
     private fun encodeRules(rules: List<LimitTimerRule>): String {
@@ -100,9 +117,12 @@ class LimitTimersStore(private val context: Context) {
         return arr.toString()
     }
 
-    private fun decodeRules(raw: String): List<LimitTimerRule> {
+    private fun decodeRules(raw: String): List<LimitTimerRule> =
+        decodeRulesSafe(raw) ?: emptyList()
+
+    private fun decodeRulesSafe(raw: String): List<LimitTimerRule>? {
         if (raw.isBlank()) return emptyList()
-        return runCatching {
+        return try {
             val arr = JSONArray(raw)
             buildList {
                 for (i in 0 until arr.length()) {
@@ -162,6 +182,9 @@ class LimitTimersStore(private val context: Context) {
                     )
                 }
             }
-        }.getOrDefault(emptyList())
+        } catch (e: Exception) {
+            Log.e(TAG, "Failed to decode saved limit timer rules JSON", e)
+            null
+        }
     }
 }

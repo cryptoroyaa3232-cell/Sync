@@ -298,11 +298,7 @@ class UsageMonitor(private val context: Context) {
         browserPackages: Set<String>,
         commPackages: Set<String>
     ): WellbeingAppCategory {
-        // 1. Real Android PackageManager intent capability probes
-        if (pkg in browserPackages) return WellbeingAppCategory.BROWSERS
-        if (pkg in commPackages) return WellbeingAppCategory.COMMUNICATION
-
-        // 2. Real Android ApplicationInfo.category metadata (API 26+)
+        // 1. Real Android ApplicationInfo.category metadata (API 26+)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             when (appInfo.category) {
                 ApplicationInfo.CATEGORY_GAME -> return WellbeingAppCategory.GAMES
@@ -310,8 +306,7 @@ class UsageMonitor(private val context: Context) {
                 ApplicationInfo.CATEGORY_VIDEO -> return WellbeingAppCategory.VIDEO
                 ApplicationInfo.CATEGORY_IMAGE -> return WellbeingAppCategory.ENTERTAINMENT
                 ApplicationInfo.CATEGORY_SOCIAL -> {
-                    val refined = refineSocialOrCommunication(pkg, label)
-                    return refined
+                    return refineSocialOrCommunication(pkg, label)
                 }
                 ApplicationInfo.CATEGORY_PRODUCTIVITY -> {
                     return refineProductivityCategory(pkg, label)
@@ -327,7 +322,11 @@ class UsageMonitor(private val context: Context) {
             }
         }
 
-        // 3. Secondary fallback for apps without ApplicationInfo.category declared
+        // 2. Android PackageManager intent capability probes as fallback when category is undefined
+        if (pkg in browserPackages) return WellbeingAppCategory.BROWSERS
+        if (pkg in commPackages) return WellbeingAppCategory.COMMUNICATION
+
+        // 3. Secondary keyword fallback for apps without ApplicationInfo.category declared
         val s = "$pkg $label".lowercase()
         return when {
             listOf("instagram", "facebook", "tiktok", "twitter", "x.com", "reddit", "snapchat", "threads", "linkedin", "pinterest").any { it in s } -> WellbeingAppCategory.SOCIAL
@@ -340,7 +339,7 @@ class UsageMonitor(private val context: Context) {
             listOf("bank", "pay", "wallet", "finance", "crypto", "binance", "blu", "snapp", "digipay", "investing", "budget", "money", "stock").any { it in s } -> WellbeingAppCategory.FINANCE
             listOf("health", "fit", "strava", "meditat", "calm", "headspace", "sleep", "run", "water", "workout", "samsung.android.voc", "step").any { it in s } -> WellbeingAppCategory.HEALTH
             listOf("docs", "sheets", "drive", "calendar", "office", "jira", "github", "notes", "keep", "notion", "obsidian", "todo", "task", "chatgpt", "claude", "gemini", "grok", "pdf").any { it in s } -> WellbeingAppCategory.PRODUCTIVITY
-            listOf("netflix", "disney", "hbo", "cinema", "movie", "ticket", "fun", "meme", "fotmob", "sport").any { it in s } -> WellbeingAppCategory.ENTERTAINMENT
+            listOf("disney", "hbo", "cinema", "movie", "ticket", "fun", "meme", "fotmob", "sport").any { it in s } -> WellbeingAppCategory.ENTERTAINMENT
             else -> WellbeingAppCategory.TOOLS
         }
     }
@@ -393,7 +392,7 @@ class UsageMonitor(private val context: Context) {
             val events = usm.queryEvents(startOfDay, now)
             val event = UsageEvents.Event()
             val activeStarts = mutableMapOf<String, Long>()
-
+            var lastForegroundPkg: String? = null
             var unlockCountToday = 0L
 
             while (events.hasNextEvent()) {
@@ -405,18 +404,25 @@ class UsageMonitor(private val context: Context) {
                     }
                     UsageEvents.Event.ACTIVITY_RESUMED -> {
                         if (pkg != context.packageName) {
-                            activeStarts[pkg] = event.timeStamp
-                            perAppLaunches[pkg] = (perAppLaunches[pkg] ?: 0L) + 1L
+                            if (!activeStarts.containsKey(pkg)) {
+                                activeStarts[pkg] = event.timeStamp
+                            }
+                            if (lastForegroundPkg != pkg) {
+                                perAppLaunches[pkg] = (perAppLaunches[pkg] ?: 0L) + 1L
+                                lastForegroundPkg = pkg
+                            }
+                        } else {
+                            lastForegroundPkg = context.packageName
                         }
                     }
                     UsageEvents.Event.ACTIVITY_PAUSED,
                     UsageEvents.Event.ACTIVITY_STOPPED -> {
                         if (pkg != context.packageName) {
                             val started = activeStarts.remove(pkg) ?: continue
-                            val delta = (event.timeStamp - started).coerceIn(0L, 4 * 3_600_000L)
+                            val endMs = event.timeStamp.coerceIn(started, started + 4 * 3_600_000L)
+                            val delta = (endMs - started).coerceAtLeast(0L)
                             perAppMs[pkg] = (perAppMs[pkg] ?: 0L) + delta
-                            val hr = Calendar.getInstance().apply { timeInMillis = started }.get(Calendar.HOUR_OF_DAY)
-                            hourlyMs[hr.coerceIn(0, 23)] += delta
+                            addDurationAcrossHours(hourlyMs, started, endMs)
                         }
                     }
                 }
@@ -424,45 +430,65 @@ class UsageMonitor(private val context: Context) {
 
             // Close any currently open foreground activity up to now
             activeStarts.forEach { (pkg, started) ->
-                val delta = (now - started).coerceIn(0L, 3_600_000L)
+                val endMs = now.coerceIn(started, started + 3_600_000L)
+                val delta = (endMs - started).coerceAtLeast(0L)
                 perAppMs[pkg] = (perAppMs[pkg] ?: 0L) + delta
-                val hr = Calendar.getInstance().apply { timeInMillis = started }.get(Calendar.HOUR_OF_DAY)
-                hourlyMs[hr.coerceIn(0, 23)] += delta
+                addDurationAcrossHours(hourlyMs, started, endMs)
             }
 
             val perAppMinutes = perAppMs.mapValues { (it.value / 60_000L).coerceAtLeast(0L) }
                 .filterValues { it > 0L }
-            val totalMinutes = perAppMinutes.values.sum()
+            // Sum raw milliseconds across all apps before truncating so sub-minute usage isn't lost
+            val totalMinutes = (perAppMs.values.sum() / 60_000L).coerceAtLeast(0L)
             val totalLaunchesToday = perAppLaunches.values.sum()
             val hourlyMinutes = hourlyMs.map { (it / 60_000L).coerceAtLeast(0L) }
             val nightUsageMinutes = (0..5).sumOf { hourlyMinutes.getOrElse(it) { 0L } } +
                 (22..23).sumOf { hourlyMinutes.getOrElse(it) { 0L } }
 
-            // Query weekly totals (last 7 days)
+            // Query weekly totals (last 7 days) using a single non-overlapping daily bucket scan
+            val windowDays = if (includePreviousWeek) 13 else 6
+            val earliestStart = Calendar.getInstance().apply {
+                add(Calendar.DAY_OF_YEAR, -windowDays)
+                set(Calendar.HOUR_OF_DAY, 0)
+                set(Calendar.MINUTE, 0)
+                set(Calendar.SECOND, 0)
+                set(Calendar.MILLISECOND, 0)
+            }.timeInMillis
+            val dailyStatsMs = mutableMapOf<Long, Long>()
+            val allDailyStats = usm.queryUsageStats(UsageStatsManager.INTERVAL_DAILY, earliestStart, now)
+            allDailyStats
+                .filter { it.packageName != context.packageName && it.totalTimeInForeground > 0L }
+                .forEach { stat ->
+                    val bucketCal = Calendar.getInstance().apply {
+                        timeInMillis = stat.lastTimeStamp.coerceIn(earliestStart, now)
+                        set(Calendar.HOUR_OF_DAY, 0)
+                        set(Calendar.MINUTE, 0)
+                        set(Calendar.SECOND, 0)
+                        set(Calendar.MILLISECOND, 0)
+                    }
+                    val bucketDayStart = bucketCal.timeInMillis
+                    dailyStatsMs[bucketDayStart] = (dailyStatsMs[bucketDayStart] ?: 0L) + stat.totalTimeInForeground
+                }
+
             val weeklyMinutes = mutableListOf<Long>()
             for (daysAgo in 6 downTo 0) {
-                val dayStart = Calendar.getInstance().apply {
-                    add(Calendar.DAY_OF_YEAR, -daysAgo)
-                    set(Calendar.HOUR_OF_DAY, 0)
-                    set(Calendar.MINUTE, 0)
-                    set(Calendar.SECOND, 0)
-                    set(Calendar.MILLISECOND, 0)
-                }.timeInMillis
-                val dayEnd = (dayStart + 86_400_000L).coerceAtMost(now)
                 if (daysAgo == 0) {
                     weeklyMinutes.add(totalMinutes)
                 } else {
-                    val stats = usm.queryUsageStats(UsageStatsManager.INTERVAL_DAILY, dayStart, dayEnd)
-                    val sumMin = stats
-                        .filter { it.packageName != context.packageName }
-                        .sumOf { it.totalTimeInForeground } / 60_000L
+                    val dayStart = Calendar.getInstance().apply {
+                        add(Calendar.DAY_OF_YEAR, -daysAgo)
+                        set(Calendar.HOUR_OF_DAY, 0)
+                        set(Calendar.MINUTE, 0)
+                        set(Calendar.SECOND, 0)
+                        set(Calendar.MILLISECOND, 0)
+                    }.timeInMillis
+                    val sumMin = (dailyStatsMs[dayStart] ?: 0L) / 60_000L
                     weeklyMinutes.add(sumMin.coerceIn(0L, 1440L))
                 }
             }
 
             val yesterdayTotal = weeklyMinutes.getOrNull(weeklyMinutes.size - 2) ?: 0L
 
-            // Query previous week total (days 13..7 ago) only when not in ultra battery saving mode
             var lastWeekTotal = 0L
             if (includePreviousWeek) {
                 for (daysAgo in 13 downTo 7) {
@@ -473,11 +499,7 @@ class UsageMonitor(private val context: Context) {
                         set(Calendar.SECOND, 0)
                         set(Calendar.MILLISECOND, 0)
                     }.timeInMillis
-                    val dayEnd = dayStart + 86_400_000L
-                    val stats = usm.queryUsageStats(UsageStatsManager.INTERVAL_DAILY, dayStart, dayEnd)
-                    val sumMin = stats
-                        .filter { it.packageName != context.packageName }
-                        .sumOf { it.totalTimeInForeground } / 60_000L
+                    val sumMin = (dailyStatsMs[dayStart] ?: 0L) / 60_000L
                     lastWeekTotal += sumMin.coerceIn(0L, 1440L)
                 }
             }
@@ -515,6 +537,25 @@ class UsageMonitor(private val context: Context) {
         val actualWallDelta = System.currentTimeMillis() - lastWallMs
         val driftMs = abs(actualWallDelta - expectedWallDelta)
         return if (driftMs > 5 * 60_000L) driftMs / 60_000L else 0L
+    }
+
+    private fun addDurationAcrossHours(hourlyMs: LongArray, startMs: Long, endMs: Long) {
+        if (endMs <= startMs) return
+        val cal = Calendar.getInstance()
+        var cursor = startMs
+        while (cursor < endMs) {
+            cal.timeInMillis = cursor
+            val hour = cal.get(Calendar.HOUR_OF_DAY).coerceIn(0, 23)
+            cal.add(Calendar.HOUR_OF_DAY, 1)
+            cal.set(Calendar.MINUTE, 0)
+            cal.set(Calendar.SECOND, 0)
+            cal.set(Calendar.MILLISECOND, 0)
+            val nextHourBoundary = cal.timeInMillis
+            val segmentEnd = minOf(endMs, nextHourBoundary)
+            if (segmentEnd <= cursor) break
+            hourlyMs[hour] += (segmentEnd - cursor)
+            cursor = segmentEnd
+        }
     }
 
     fun monotonicNowMs(): Long = SystemClock.elapsedRealtime()

@@ -60,6 +60,7 @@ import androidx.credentials.CredentialManager
 import androidx.credentials.CustomCredential
 import androidx.credentials.GetCredentialRequest
 import androidx.credentials.exceptions.GetCredentialCancellationException
+import androidx.credentials.exceptions.NoCredentialException
 import com.example.R
 import com.example.data.model.AppLanguage
 import com.example.ui.components.FocusCard
@@ -145,6 +146,7 @@ fun onGoogleSignInClicked(
     context: Context,
     credentialManager: CredentialManager,
     scope: CoroutineScope,
+    noCredentialsMessage: String,
     onAuthSuccess: () -> Unit,
     onAuthError: (String) -> Unit,
     onAuthCancelled: () -> Unit
@@ -163,16 +165,10 @@ fun onGoogleSignInClicked(
         onAuthError("Google Sign-In is not configured: add the Firebase Web OAuth client ID.")
         return
     }
-    // Use the standard Google ID option for the explicit account-picker flow.
-    // The dedicated Sign in with Google option was returning a cancellation on some devices
-    // immediately after the user selected an account.
-    val googleIdOption = GetGoogleIdOption.Builder()
-        .setFilterByAuthorizedAccounts(false)
-        .setServerClientId(clientId)
-        .setAutoSelectEnabled(false)
+    val signInOption = GetSignInWithGoogleOption.Builder(serverClientId = clientId)
         .build()
     val request = GetCredentialRequest.Builder()
-        .addCredentialOption(googleIdOption)
+        .addCredentialOption(signInOption)
         .build()
 
     scope.launch {
@@ -185,6 +181,9 @@ fun onGoogleSignInClicked(
             } else {
                 onAuthError("Unexpected credential type")
             }
+        } catch (e: NoCredentialException) {
+            Log.w("Auth", "No Google credentials available in Credential Manager: ${e.message}", e)
+            onAuthError(noCredentialsMessage)
         } catch (e: GetCredentialCancellationException) {
             Log.w("Auth", "Google account selection was cancelled by Credential Manager: ${e.message}", e)
             onAuthCancelled()
@@ -243,7 +242,7 @@ fun AuthScreen(
         )
     }
 
-    val glowColor = tokens.primary.copy(alpha = if (tokens.isDark) 0.16f else 0.10f)
+    val glowColor = tokens.ambientPrimary
 
     FocusSurfaceBackground(
         modifier = Modifier.drawBehind {
@@ -291,7 +290,7 @@ fun AuthScreen(
                     contentDescription = strings.appName,
                     modifier = Modifier
                         .size(84.dp)
-                        .clip(RoundedCornerShape(24.dp)),
+                        .clip(RoundedCornerShape(FocusRadius.xl)),
                     contentScale = ContentScale.Crop
                 )
 
@@ -355,6 +354,11 @@ fun AuthScreen(
                                     context = context,
                                     credentialManager = credentialManager,
                                     scope = scope,
+                                    noCredentialsMessage = if (isFa) {
+                                        "هیچ حساب گوگلی روی این دستگاه یافت نشد یا امضای برنامه ثبت نشده است. لطفاً یک حساب گوگل در تنظیمات دستگاه اضافه کنید یا با حالت آفلاین ادامه دهید."
+                                    } else {
+                                        "No Google account is available on this device, or the app signing key isn't registered yet. Add a Google account in device Settings or continue offline."
+                                    },
                                     onAuthSuccess = {
                                         isLoading = false
                                         onAuthSuccess()
@@ -370,7 +374,7 @@ fun AuthScreen(
                                 )
                             },
                             enabled = !isLoading,
-                            shape = RoundedCornerShape(FocusRadius.pill),
+                            shape = RoundedCornerShape(FocusRadius.md),
                             colors = ButtonDefaults.buttonColors(
                                 containerColor = tokens.primary,
                                 contentColor = MaterialTheme.colorScheme.onPrimary
@@ -398,7 +402,7 @@ fun AuthScreen(
                         OutlinedButton(
                             onClick = onContinueOffline,
                             enabled = !isLoading,
-                            shape = RoundedCornerShape(FocusRadius.pill),
+                            shape = RoundedCornerShape(FocusRadius.md),
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .height(50.dp)

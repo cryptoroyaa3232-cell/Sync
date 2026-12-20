@@ -108,7 +108,6 @@ fun DevicesScreen(
     Column(
         modifier = modifier
             .fillMaxSize()
-            .background(MaterialTheme.colorScheme.background)
     ) {
         if (onBack != null) {
             FocusSecondaryTopBar(
@@ -287,11 +286,20 @@ fun DevicesScreen(
                                 color = tokens.textPrimary
                             )
                             if (dev.pairingCode.isNotBlank()) {
-                                Text(
+                                val clipboard = androidx.compose.ui.platform.LocalClipboardManager.current
+                                val ctx = androidx.compose.ui.platform.LocalContext.current
+                                val isFaCode = com.example.ui.theme.LocalAppLanguage.current == com.example.data.model.AppLanguage.FA
+                                FocusStatusBadge(
                                     text = "${strings.pairingCodeLabel}: ${dev.pairingCode}",
-                                    style = MaterialTheme.typography.labelMedium,
                                     color = tokens.accent,
-                                    fontWeight = FontWeight.SemiBold
+                                    onClick = {
+                                        clipboard.setText(androidx.compose.ui.text.AnnotatedString(dev.pairingCode))
+                                        android.widget.Toast.makeText(
+                                            ctx,
+                                            if (isFaCode) "کد کپی شد" else "Code copied",
+                                            android.widget.Toast.LENGTH_SHORT
+                                        ).show()
+                                    }
                                 )
                             }
                         }
@@ -447,6 +455,8 @@ fun DevicesScreen(
         var role by remember { mutableStateOf(DeviceRole.MEMBER) }
         AlertDialog(
             onDismissRequest = { showPairDialog = false },
+            shape = RoundedCornerShape(FocusRadius.hero),
+            containerColor = tokens.glassSurface,
             title = { Text(strings.pairDevice) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -496,6 +506,8 @@ fun DevicesScreen(
         var groupName by remember { mutableStateOf("") }
         AlertDialog(
             onDismissRequest = { showGroupDialog = false },
+            shape = RoundedCornerShape(FocusRadius.hero),
+            containerColor = tokens.glassSurface,
             title = { Text(strings.addGroup) },
             text = {
                 OutlinedTextField(
@@ -526,6 +538,8 @@ fun DevicesScreen(
         var newName by remember(target.id) { mutableStateOf(target.deviceName) }
         AlertDialog(
             onDismissRequest = { renameTarget = null },
+            shape = RoundedCornerShape(FocusRadius.hero),
+            containerColor = tokens.glassSurface,
             title = { Text(strings.renameDevice) },
             text = {
                 OutlinedTextField(
@@ -555,6 +569,8 @@ fun DevicesScreen(
         var pkg by remember { mutableStateOf("com.google.android.youtube") }
         AlertDialog(
             onDismissRequest = { blockTarget = null },
+            shape = RoundedCornerShape(FocusRadius.hero),
+            containerColor = tokens.glassSurface,
             title = { Text(strings.blockAppRemotely) },
             text = {
                 OutlinedTextField(

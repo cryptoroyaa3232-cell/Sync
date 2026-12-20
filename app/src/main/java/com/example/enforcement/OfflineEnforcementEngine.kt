@@ -291,7 +291,8 @@ object OfflineEnforcementEngine {
         val poolRemaining = (dailyLimitMinutes - sharedConsumedMinutes.coerceAtLeast(0L)).coerceAtLeast(0L)
         if (poolRemaining == 0L) return 0L
         val devices = activeDeviceCount.coerceAtLeast(1)
-        val fairShare = (poolRemaining + devices - 1) / devices
-        return fairShare.coerceIn(1L, minOf(poolRemaining, maxLeaseMinutes.coerceAtLeast(1L)))
+        val fairShare = poolRemaining / devices
+        if (fairShare <= 0L) return 0L
+        return fairShare.coerceAtMost(minOf(poolRemaining, maxLeaseMinutes.coerceAtLeast(1L)))
     }
 }

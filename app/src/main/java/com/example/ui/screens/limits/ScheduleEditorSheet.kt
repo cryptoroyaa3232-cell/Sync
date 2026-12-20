@@ -101,7 +101,7 @@ fun ScheduleEditorSheet(
                         Icon(
                             imageVector = Icons.Rounded.DeleteOutline,
                             contentDescription = if (isFa) "حذف برنامه زمانی" else "Delete schedule",
-                            tint = Color(0xFFEF4444)
+                            tint = com.example.ui.theme.LocalGlassTokens.current.danger
                         )
                     }
                 }
@@ -148,12 +148,8 @@ fun ScheduleEditorSheet(
                         val selected = (daysMask and bit) != 0
                         Box(
                             modifier = Modifier
-                                .size(42.dp)
+                                .size(48.dp)
                                 .clip(CircleShape)
-                                .background(
-                                    if (selected) WellbeingPalette.selectedBlue
-                                    else WellbeingPalette.subtleSurface()
-                                )
                                 .clickable {
                                     haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                     val next = daysMask xor bit
@@ -162,12 +158,23 @@ fun ScheduleEditorSheet(
                                 .testTag("schedule_day_$idx"),
                             contentAlignment = Alignment.Center
                         ) {
-                            Text(
-                                text = label,
-                                color = if (selected) Color.White else WellbeingPalette.primaryText(),
-                                fontWeight = FontWeight.SemiBold,
-                                fontSize = 13.sp
-                            )
+                            Box(
+                                modifier = Modifier
+                                    .size(40.dp)
+                                    .clip(RoundedCornerShape(com.example.ui.theme.FocusRadius.sm))
+                                    .background(
+                                        if (selected) WellbeingPalette.accent()
+                                        else WellbeingPalette.subtleSurface()
+                                    ),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = label,
+                                    color = if (selected) WellbeingPalette.onAccent() else WellbeingPalette.primaryText(),
+                                    fontWeight = FontWeight.SemiBold,
+                                    fontSize = 13.sp
+                                )
+                            }
                         }
                     }
                 }
@@ -206,7 +213,7 @@ fun ScheduleEditorSheet(
             ) {
                 OutlinedButton(
                     onClick = onDismiss,
-                    shape = RoundedCornerShape(999.dp),
+                    shape = RoundedCornerShape(com.example.ui.theme.FocusRadius.md),
                     modifier = Modifier
                         .weight(1f)
                         .height(48.dp)
@@ -225,14 +232,17 @@ fun ScheduleEditorSheet(
                             )
                         )
                     },
-                    shape = RoundedCornerShape(999.dp),
-                    colors = ButtonDefaults.buttonColors(containerColor = WellbeingPalette.selectedBlue),
+                    shape = RoundedCornerShape(com.example.ui.theme.FocusRadius.md),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = WellbeingPalette.accent(),
+                        contentColor = WellbeingPalette.onAccent()
+                    ),
                     modifier = Modifier
                         .weight(1f)
                         .height(48.dp)
                         .testTag("save_schedule_button")
                 ) {
-                    Text(if (isFa) "ذخیره" else "Save", color = Color.White, fontWeight = FontWeight.SemiBold)
+                    Text(if (isFa) "ذخیره" else "Save", fontWeight = FontWeight.SemiBold)
                 }
             }
         }
@@ -252,7 +262,7 @@ private fun TimeStepperCard(
 
     Column(
         modifier = modifier
-            .clip(RoundedCornerShape(18.dp))
+            .clip(RoundedCornerShape(com.example.ui.theme.FocusRadius.lg))
             .background(WellbeingPalette.subtleSurface())
             .padding(vertical = 12.dp, horizontal = 8.dp),
         horizontalAlignment = Alignment.CenterHorizontally,

@@ -1,13 +1,21 @@
 package com.example.ui.screens.limits
 
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AccountBalance
@@ -25,18 +33,24 @@ import androidx.compose.material.icons.rounded.Work
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -44,58 +58,68 @@ import com.example.data.model.InstalledAppInfo
 import com.example.data.model.LimitTimerRule
 import com.example.data.model.WellbeingAppCategory
 import com.example.ui.components.FocusAppIcon
+import com.example.ui.components.pressableScale
+import com.example.ui.theme.FocusMotion
+import com.example.ui.theme.LocalGlassTokens
+import com.example.ui.theme.LocalReduceMotion
 
 /**
- * Clean Samsung Digital Wellbeing-inspired surface tokens respecting Light and Dark mode.
- * Flat white cards on light neutral gray background — zero heavy shadows, zero glass effects.
+ * Unified warm-neutral wellbeing chart palette backed directly by LocalGlassTokens
+ * so Light/Dark cream, stone, charcoal, and ivory tones stay cohesive across every screen.
  */
 object WellbeingPalette {
-    val selectedBlue = Color(0xFF2F7CF6)
-    val addGreen = Color(0xFF10B981)
+    val selectedBlue = Color(0xFF57534E)
+    val addGreen = Color(0xFF3F7D58)
     val segmentColors = listOf(
-        Color(0xFF3B82F6),
-        Color(0xFF14B8A6),
-        Color(0xFF34D399),
-        Color(0xFF94A3B8)
+        Color(0xFF24221F),
+        Color(0xFF6B655D),
+        Color(0xFF9E968A),
+        Color(0xFFC9C2B6)
     )
 
     @Composable
-    fun pageBackground(): Color =
-        if (MaterialTheme.colorScheme.background.luminanceIsDark()) Color(0xFF0E1116)
-        else Color(0xFFF3F4F6)
+    fun accent(): Color = LocalGlassTokens.current.primary
 
     @Composable
-    fun cardSurface(): Color =
-        if (MaterialTheme.colorScheme.background.luminanceIsDark()) Color(0xFF171C23)
-        else Color(0xFFFFFFFF)
+    fun onAccent(): Color = androidx.compose.material3.MaterialTheme.colorScheme.onPrimary
 
     @Composable
-    fun subtleSurface(): Color =
-        if (MaterialTheme.colorScheme.background.luminanceIsDark()) Color(0xFF212832)
-        else Color(0xFFF0F2F5)
+    fun chartSegments(): List<Color> = if (LocalGlassTokens.current.isDark) {
+        listOf(
+            Color(0xFFE6E1D8),
+            Color(0xFFB0A99F),
+            Color(0xFF7D776E),
+            Color(0xFF545049)
+        )
+    } else {
+        listOf(
+            Color(0xFF24221F),
+            Color(0xFF6B655D),
+            Color(0xFF9E968A),
+            Color(0xFFC9C2B6)
+        )
+    }
 
     @Composable
-    fun hairlineDivider(): Color =
-        if (MaterialTheme.colorScheme.background.luminanceIsDark()) Color(0xFF28313E)
-        else Color(0xFFE8EBF0)
+    fun pageBackground(): Color = LocalGlassTokens.current.background
 
     @Composable
-    fun primaryText(): Color =
-        if (MaterialTheme.colorScheme.background.luminanceIsDark()) Color(0xFFF1F5F9)
-        else Color(0xFF111827)
+    fun cardSurface(): Color = LocalGlassTokens.current.glassSurface
 
     @Composable
-    fun secondaryText(): Color =
-        if (MaterialTheme.colorScheme.background.luminanceIsDark()) Color(0xFF94A3B8)
-        else Color(0xFF6B7280)
+    fun subtleSurface(): Color = LocalGlassTokens.current.tileSurface
 
     @Composable
-    fun progressTrack(): Color =
-        if (MaterialTheme.colorScheme.background.luminanceIsDark()) Color(0xFF2A3442)
-        else Color(0xFFE5E7EB)
+    fun hairlineDivider(): Color = LocalGlassTokens.current.divider
 
-    private fun Color.luminanceIsDark(): Boolean =
-        (0.299f * red + 0.587f * green + 0.114f * blue) < 0.5f
+    @Composable
+    fun primaryText(): Color = LocalGlassTokens.current.textPrimary
+
+    @Composable
+    fun secondaryText(): Color = LocalGlassTokens.current.textSecondary
+
+    @Composable
+    fun progressTrack(): Color = LocalGlassTokens.current.trackColor
 }
 
 fun WellbeingAppCategory.iconVector(): ImageVector = when (this) {
@@ -123,7 +147,14 @@ fun WellbeingCategoryIcon(
         modifier = modifier
             .size(size)
             .clip(CircleShape)
-            .background(category.accentColor),
+            .background(
+                brush = Brush.linearGradient(
+                    listOf(
+                        category.accentColor,
+                        category.accentColor.copy(alpha = 0.78f)
+                    )
+                )
+            ),
         contentAlignment = Alignment.Center
     ) {
         Icon(
@@ -181,19 +212,21 @@ fun WellbeingRuleIconBadge(
 }
 
 /**
- * Clean thick donut chart matching the Samsung Digital Wellbeing screen time card.
+ * Collision-free thick Donut Chart (min 196.dp, 16.dp stroke default) with Liquid Glass colors.
+ * Use [WellbeingDonutGauge] to automatically enforce the safe inner text inset (strokeWidth + 14.dp).
  */
 @Composable
 fun WellbeingDonutChart(
     slices: List<Pair<Long, Color>>,
     modifier: Modifier = Modifier,
-    strokeWidth: Dp = 18.dp
+    strokeWidth: Dp = 16.dp
 ) {
+    val reduceMotion = LocalReduceMotion.current
     val track = WellbeingPalette.progressTrack()
     val total = slices.sumOf { it.first.coerceAtLeast(0L) }.toFloat()
     val animProgress by animateFloatAsState(
         targetValue = 1f,
-        animationSpec = tween(durationMillis = 550),
+        animationSpec = FocusMotion.emphasizedTween(reduceMotion),
         label = "donut_progress"
     )
 
@@ -222,7 +255,7 @@ fun WellbeingDonutChart(
             drawArc(
                 color = color,
                 startAngle = startAngle,
-                sweepAngle = sweep.coerceAtLeast(1f),
+                sweepAngle = sweep.coerceAtLeast(1.5f),
                 useCenter = false,
                 topLeft = topLeft,
                 size = arcSize,
@@ -234,26 +267,116 @@ fun WellbeingDonutChart(
 }
 
 /**
- * Clean semi-circular goal arc gauge matching the Samsung Digital Wellbeing Screen Time Goal card.
+ * Donut chart + strictly constrained center label overlay (inset: strokeWidth + 14.dp, clipped).
+ * Automatically shrinks center text > 10 chars (e.g. Persian "8 ساعت 16 دقیقه") to 13.sp.
+ */
+@Composable
+fun WellbeingDonutGauge(
+    slices: List<Pair<Long, Color>>,
+    centerValue: String,
+    centerLabel: String,
+    modifier: Modifier = Modifier,
+    chartSize: Dp = 196.dp,
+    strokeWidth: Dp = 16.dp,
+    onClick: (() -> Unit)? = null
+) {
+    val tokens = LocalGlassTokens.current
+    val reduceMotion = LocalReduceMotion.current
+    val interactionSource = remember { MutableInteractionSource() }
+    val safeSize = chartSize.coerceAtLeast(196.dp)
+    val isLongText = centerValue.length > 10
+
+    Box(
+        modifier = modifier
+            .size(safeSize)
+            .then(if (onClick != null) Modifier.pressableScale(interactionSource, reduceMotion) else Modifier)
+            .clip(CircleShape)
+            .then(
+                if (onClick != null) {
+                    Modifier.clickable(
+                        interactionSource = interactionSource,
+                        indication = ripple(bounded = true, color = tokens.primary.copy(alpha = 0.16f)),
+                        onClick = onClick
+                    )
+                } else Modifier
+            ),
+        contentAlignment = Alignment.Center
+    ) {
+        WellbeingDonutChart(
+            slices = slices,
+            strokeWidth = strokeWidth,
+            modifier = Modifier.fillMaxSize()
+        )
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(strokeWidth + 14.dp)
+                .clip(CircleShape)
+                .clipToBounds(),
+            contentAlignment = Alignment.Center
+        ) {
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.Center,
+                modifier = Modifier.padding(horizontal = 4.dp)
+            ) {
+                Text(
+                    text = centerValue,
+                    style = if (isLongText) {
+                        MaterialTheme.typography.bodyMedium.copy(
+                            fontSize = 13.sp,
+                            lineHeight = 17.sp,
+                            fontWeight = FontWeight.Bold,
+                            fontFeatureSettings = "tnum"
+                        )
+                    } else {
+                        MaterialTheme.typography.headlineMedium.copy(fontWeight = FontWeight.ExtraBold)
+                    },
+                    color = tokens.textPrimary,
+                    textAlign = TextAlign.Center,
+                    maxLines = if (isLongText) 2 else 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                if (centerLabel.isNotBlank()) {
+                    Text(
+                        text = centerLabel,
+                        style = MaterialTheme.typography.labelMedium,
+                        color = tokens.textMuted,
+                        textAlign = TextAlign.Center,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+        }
+    }
+}
+
+/**
+ * Semi-circular goal arc gauge (216.dp wide, 14.dp stroke) with cobalt -> teal gradient
+ * and warning/danger threshold coloring.
  */
 @Composable
 fun ScreenTimeGoalArc(
     progress: Float,
     modifier: Modifier = Modifier,
-    strokeWidth: Dp = 18.dp,
+    strokeWidth: Dp = 14.dp,
     arcColor: Color? = null
 ) {
+    val tokens = LocalGlassTokens.current
+    val reduceMotion = LocalReduceMotion.current
     val track = WellbeingPalette.progressTrack()
     val clamped = progress.coerceIn(0f, 1f)
     val animated by animateFloatAsState(
         targetValue = clamped,
-        animationSpec = tween(durationMillis = 600),
+        animationSpec = FocusMotion.emphasizedTween(reduceMotion),
         label = "goal_arc_progress"
     )
-    val activeColor = arcColor ?: when {
-        clamped >= 1f -> Color(0xFFEF4444)
-        clamped >= 0.85f -> Color(0xFFF59E0B)
-        else -> WellbeingPalette.selectedBlue
+    val activeBrush = when {
+        arcColor != null -> Brush.horizontalGradient(listOf(arcColor, arcColor))
+        clamped >= 1f -> Brush.horizontalGradient(listOf(tokens.danger, tokens.warning))
+        clamped >= 0.85f -> Brush.horizontalGradient(listOf(tokens.warning, tokens.accent))
+        else -> Brush.horizontalGradient(listOf(tokens.primary, tokens.accent))
     }
 
     Canvas(modifier = modifier) {
@@ -274,7 +397,7 @@ fun ScreenTimeGoalArc(
         )
         if (animated > 0.01f) {
             drawArc(
-                color = activeColor,
+                brush = activeBrush,
                 startAngle = 155f,
                 sweepAngle = 230f * animated,
                 useCenter = false,
@@ -282,6 +405,74 @@ fun ScreenTimeGoalArc(
                 size = arcSize,
                 style = Stroke(width = strokePx, cap = StrokeCap.Round)
             )
+        }
+    }
+}
+
+/**
+ * Goal Arc with strictly constrained center content inside the hollow beneath the arc.
+ */
+@Composable
+fun ScreenTimeGoalGauge(
+    progress: Float,
+    centerValue: String,
+    centerSubtitle: String,
+    modifier: Modifier = Modifier,
+    arcWidth: Dp = 216.dp,
+    strokeWidth: Dp = 14.dp,
+    onClick: (() -> Unit)? = null
+) {
+    val tokens = LocalGlassTokens.current
+    val isLongText = centerValue.length > 10
+    Box(
+        modifier = modifier
+            .width(arcWidth)
+            .height(148.dp)
+            .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier),
+        contentAlignment = Alignment.Center
+    ) {
+        ScreenTimeGoalArc(
+            progress = progress,
+            strokeWidth = strokeWidth,
+            modifier = Modifier
+                .width(arcWidth)
+                .height(148.dp)
+        )
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .padding(bottom = 18.dp)
+                .widthIn(max = arcWidth - strokeWidth * 2 - 44.dp)
+                .clipToBounds()
+        ) {
+            Text(
+                text = centerValue,
+                style = if (isLongText) {
+                    MaterialTheme.typography.bodyMedium.copy(
+                        fontSize = 13.sp,
+                        lineHeight = 17.sp,
+                        fontWeight = FontWeight.Bold,
+                        fontFeatureSettings = "tnum"
+                    )
+                } else {
+                    MaterialTheme.typography.headlineMedium.copy(fontWeight = FontWeight.ExtraBold)
+                },
+                color = tokens.textPrimary,
+                textAlign = TextAlign.Center,
+                maxLines = if (isLongText) 2 else 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            if (centerSubtitle.isNotBlank()) {
+                Text(
+                    text = centerSubtitle,
+                    style = MaterialTheme.typography.labelMedium,
+                    color = tokens.textMuted,
+                    textAlign = TextAlign.Center,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
         }
     }
 }

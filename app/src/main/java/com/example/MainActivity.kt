@@ -99,9 +99,19 @@ import com.example.ui.components.CapsuleNavItem
 import com.example.ui.components.DockedNavBar
 import com.example.ui.components.FloatingNavCapsule
 import com.example.ui.components.FocusSurfaceBackground
+import com.example.ui.components.GlassSidebar
 import com.example.ui.components.backdropSource
+import com.example.data.model.ThemeMode
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Surface
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.foundation.isSystemInDarkTheme
+import com.example.ui.theme.FocusRadius
+import com.example.ui.theme.LocalGlassTokens
 import com.example.ui.screens.AnalyticsScreen
 import com.example.ui.screens.AuthScreen
+import com.example.ui.screens.attemptAutoSignIn
 import com.example.ui.screens.BlockShieldDialog
 import com.example.ui.screens.DashboardScreen
 import com.example.ui.screens.DevicesScreen
@@ -144,20 +154,52 @@ class MainActivity : ComponentActivity() {
 private fun FocusSyncAppRoot() {
     val context = LocalContext.current
     val prefsStore = remember(context) { LocalPreferencesStore(context.applicationContext) }
-    val prefs by prefsStore.preferencesFlow.collectAsStateWithLifecycle(initialValue = AppPreferences())
+    val prefsOrNull by prefsStore.preferencesFlow.collectAsStateWithLifecycle(initialValue = null)
+    val prefs = prefsOrNull ?: AppPreferences()
     val scope = rememberCoroutineScope()
+    val credentialManager = remember(context) { CredentialManager.create(context) }
 
     var currentUser by remember { mutableStateOf(Firebase.auth.currentUser) }
-    var continueOfflineLocal by rememberSaveable { mutableStateOf(false) }
+    var showExplicitSignIn by rememberSaveable { mutableStateOf(false) }
+    var autoSignInChecked by rememberSaveable { mutableStateOf(Firebase.auth.currentUser != null) }
+
     DisposableEffect(Unit) {
         val listener = FirebaseAuth.AuthStateListener { auth ->
             currentUser = auth.currentUser
             if (auth.currentUser != null) {
-                continueOfflineLocal = false
+                showExplicitSignIn = false
+                autoSignInChecked = true
             }
         }
         Firebase.auth.addAuthStateListener(listener)
         onDispose { Firebase.auth.removeAuthStateListener(listener) }
+    }
+
+    LaunchedEffect(prefsOrNull != null) {
+        if (prefsOrNull == null) return@LaunchedEffect
+        if (Firebase.auth.currentUser != null) {
+            autoSignInChecked = true
+            if (!prefs.onboardingDismissed) {
+                scope.launch { prefsStore.setOnboardingDismissed(true) }
+            }
+            return@LaunchedEffect
+        }
+        if (!autoSignInChecked) {
+            attemptAutoSignIn(
+                context = context,
+                credentialManager = credentialManager,
+                scope = scope,
+                onAuthSuccess = {
+                    currentUser = Firebase.auth.currentUser
+                    showExplicitSignIn = false
+                    autoSignInChecked = true
+                    scope.launch { prefsStore.setOnboardingDismissed(true) }
+                },
+                onUnauthenticated = {
+                    autoSignInChecked = true
+                }
+            )
+        }
     }
 
     FocusSyncTheme(
@@ -166,53 +208,79 @@ private fun FocusSyncAppRoot() {
         reduceMotion = prefs.reduceMotion,
         blurEnabled = prefs.blurEnabled
     ) {
+        val loadedPrefs = prefsOrNull
+        if (loadedPrefs == null) {
+            FocusSurfaceBackground {
+                Box(modifier = Modifier.fillMaxSize())
+            }
+            return@FocusSyncTheme
+        }
+
         val user = currentUser
         val strings = LocalAppStrings.current
-        if (user == null && !continueOfflineLocal) {
-            AuthScreen(
-                onToggleLanguage = { lang: AppLanguage ->
-                    scope.launch { prefsStore.setLanguage(lang) }
-                },
-                onAuthSuccess = {
-                    currentUser = Firebase.auth.currentUser
-                    continueOfflineLocal = false
-                },
-                onContinueOffline = {
-                    continueOfflineLocal = true
+        val isFirstRunPending = user == null && !loadedPrefs.onboardingDismissed
+        val shouldWaitForFirstRunAutoSignIn = isFirstRunPending && !autoSignInChecked && !showExplicitSignIn
+
+        when {
+            shouldWaitForFirstRunAutoSignIn -> {
+                FocusSurfaceBackground {
+                    Box(modifier = Modifier.fillMaxSize())
                 }
-            )
-        } else {
-            val vmKey = user?.uid ?: "local_offline_session"
-            key(vmKey) {
-                val vm: FocusSyncViewModel = viewModel(
-                    key = vmKey,
-                    factory = viewModelFactory {
-                        initializer {
-                            val app = checkNotNull(this[APPLICATION_KEY])
-                            val dbId = app.getString(R.string.firestore_database_id)
-                            val firestore = FirebaseFirestore.getInstance(dbId)
-                            val localDb = FocusSyncDatabase.getInstance(app)
-                            FocusSyncViewModel(
-                                repository = FocusSyncRepository(firestore, localDb),
-                                prefsStore = LocalPreferencesStore(app),
-                                usageMonitor = UsageMonitor(app),
-                                recommender = GeminiRecommenderService(),
-                                networkMonitor = NetworkMonitor(app),
-                                currentUserId = user?.uid.orEmpty(),
-                                displayName = user?.displayName ?: strings.localOfflineAccountLabel,
-                                email = user?.email,
-                                limitTimersStore = LimitTimersStore(app)
-                            )
-                        }
+            }
+
+            showExplicitSignIn || isFirstRunPending -> {
+                BackHandler(enabled = showExplicitSignIn && loadedPrefs.onboardingDismissed) {
+                    showExplicitSignIn = false
+                }
+                AuthScreen(
+                    onToggleLanguage = { lang: AppLanguage ->
+                        scope.launch { prefsStore.setLanguage(lang) }
+                    },
+                    onAuthSuccess = {
+                        currentUser = Firebase.auth.currentUser
+                        showExplicitSignIn = false
+                        scope.launch { prefsStore.setOnboardingDismissed(true) }
+                    },
+                    onContinueOffline = {
+                        showExplicitSignIn = false
+                        scope.launch { prefsStore.setOnboardingDismissed(true) }
                     }
                 )
-                FocusSyncMainShell(
-                    viewModel = vm,
-                    userEmail = user?.email.orEmpty(),
-                    userName = user?.displayName ?: strings.localOfflineAccountLabel,
-                    isSignedIn = user != null,
-                    onRequestSignIn = { continueOfflineLocal = false }
-                )
+            }
+
+            else -> {
+                val vmKey = user?.uid ?: "local_offline_session"
+                key(vmKey) {
+                    val vm: FocusSyncViewModel = viewModel(
+                        key = vmKey,
+                        factory = viewModelFactory {
+                            initializer {
+                                val app = checkNotNull(this[APPLICATION_KEY])
+                                val dbId = app.getString(R.string.firestore_database_id)
+                                val firestore = FirebaseFirestore.getInstance(dbId)
+                                val localDb = FocusSyncDatabase.getInstance(app)
+                                FocusSyncViewModel(
+                                    repository = FocusSyncRepository(firestore, localDb),
+                                    prefsStore = LocalPreferencesStore(app),
+                                    usageMonitor = UsageMonitor(app),
+                                    recommender = GeminiRecommenderService(),
+                                    networkMonitor = NetworkMonitor(app),
+                                    currentUserId = user?.uid.orEmpty(),
+                                    displayName = user?.displayName ?: strings.localOfflineAccountLabel,
+                                    email = user?.email,
+                                    limitTimersStore = LimitTimersStore(app)
+                                )
+                            }
+                        }
+                    )
+                    FocusSyncMainShell(
+                        viewModel = vm,
+                        userEmail = user?.email.orEmpty(),
+                        userName = user?.displayName ?: strings.localOfflineAccountLabel,
+                        isSignedIn = user != null,
+                        onRequestSignIn = { showExplicitSignIn = true }
+                    )
+                }
             }
         }
     }
@@ -346,12 +414,15 @@ private fun FocusSyncMainShell(
     val directionSign = if (layoutDirection == LayoutDirection.Rtl) -1 else 1
 
     val backdropState = rememberFocusBackdropState()
+    val tokens = LocalGlassTokens.current
+    val systemDark = isSystemInDarkTheme()
+    var scrubFractionOverride by remember { mutableFloatStateOf(-1f) }
 
     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
-        val useRail = maxWidth >= 600.dp
+        val useSidebar = maxWidth >= 768.dp
 
-        val showCapsule = !useRail && secondaryRoute == SecondaryRoute.NONE && !(pagerState.currentPage == 1 && inLimitsSubScreen)
-        val showDockedSettingsBar = !useRail && secondaryRoute == SecondaryRoute.SETTINGS
+        val showCapsule = !useSidebar && secondaryRoute == SecondaryRoute.NONE && !(pagerState.currentPage == 1 && inLimitsSubScreen)
+        val showDockedSettingsBar = !useSidebar && secondaryRoute == SecondaryRoute.SETTINGS
         val shouldCaptureBackdrop = effectiveBlurEnabled && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && showCapsule
 
         LaunchedEffect(shouldCaptureBackdrop) {
@@ -374,13 +445,31 @@ private fun FocusSyncMainShell(
                     SnackbarHost(
                         hostState = snackbarHostState,
                         modifier = Modifier.padding(
-                            bottom = when {
-                                showCapsule -> 94.dp
-                                showDockedSettingsBar -> 76.dp
-                                else -> 0.dp
+                            horizontal = 20.dp,
+                            vertical = when {
+                                showCapsule -> 96.dp
+                                showDockedSettingsBar -> 78.dp
+                                else -> 16.dp
                             }
                         )
-                    )
+                    ) { data ->
+                        Surface(
+                            shape = RoundedCornerShape(FocusRadius.md),
+                            color = if (tokens.isDark) Color(0xFF2B2924).copy(alpha = 0.96f)
+                            else Color(0xFF24221F).copy(alpha = 0.95f),
+                            border = BorderStroke(1.dp, tokens.glassBorder.copy(alpha = if (tokens.isDark) 0.7f else 0.16f)),
+                            shadowElevation = 6.dp
+                        ) {
+                            Text(
+                                text = data.visuals.message,
+                                style = MaterialTheme.typography.labelLarge,
+                                color = Color(0xFFF5F2EC),
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.padding(horizontal = 18.dp, vertical = 12.dp)
+                            )
+                        }
+                    }
                 }
             ) { innerPadding ->
                 Box(
@@ -394,67 +483,27 @@ private fun FocusSyncMainShell(
                         .backdropSource(backdropState, enabled = shouldCaptureBackdrop)
                         .statusBarsPadding()
                 ) {
-                    if (useRail) {
-                        NavigationRail(
-                            containerColor = MaterialTheme.colorScheme.surfaceContainer,
-                            modifier = Modifier.fillMaxHeight()
-                        ) {
-                            Spacer(Modifier.height(12.dp))
-                            navItems.forEach { item ->
-                                val selected = secondaryRoute == SecondaryRoute.NONE && pagerState.currentPage == item.pageIndex
-                                NavigationRailItem(
-                                    selected = selected,
-                                    onClick = { navigateToPage(item.pageIndex) },
-                                    icon = {
-                                        Icon(
-                                            if (selected) item.selectedIcon else item.unselectedIcon,
-                                            contentDescription = item.label
-                                        )
-                                    },
-                                    label = {
-                                        Text(
-                                            text = item.label,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
-                                    },
-                                    modifier = Modifier.testTag(item.tag)
-                                )
+                    if (useSidebar) {
+                        GlassSidebar(
+                            items = navItems,
+                            selectedPage = pagerState.currentPage,
+                            onSelectPage = navigateToPage,
+                            onOpenDevices = { secondaryRoute = SecondaryRoute.DEVICES },
+                            onOpenSettings = { secondaryRoute = SecondaryRoute.SETTINGS },
+                            isDevicesSelected = secondaryRoute == SecondaryRoute.DEVICES,
+                            isSettingsSelected = secondaryRoute == SecondaryRoute.SETTINGS,
+                            onToggleTheme = {
+                                val nextTheme = when (prefs.themeMode) {
+                                    ThemeMode.DARK -> ThemeMode.LIGHT
+                                    ThemeMode.LIGHT -> ThemeMode.DARK
+                                    ThemeMode.SYSTEM -> if (systemDark) ThemeMode.LIGHT else ThemeMode.DARK
+                                }
+                                viewModel.setThemeMode(nextTheme)
+                            },
+                            onToggleLanguage = {
+                                val nextLang = if (prefs.language == AppLanguage.FA) AppLanguage.EN else AppLanguage.FA
+                                viewModel.setLanguage(nextLang)
                             }
-                            Spacer(Modifier.weight(1f))
-                            IconButton(
-                                onClick = { secondaryRoute = SecondaryRoute.DEVICES },
-                                modifier = Modifier.testTag("nav_devices")
-                            ) {
-                                Icon(
-                                    Icons.Outlined.Devices,
-                                    contentDescription = strings.navDevices,
-                                    tint = if (secondaryRoute == SecondaryRoute.DEVICES) {
-                                        MaterialTheme.colorScheme.primary
-                                    } else {
-                                        MaterialTheme.colorScheme.onSurfaceVariant
-                                    }
-                                )
-                            }
-                            IconButton(
-                                onClick = { secondaryRoute = SecondaryRoute.SETTINGS },
-                                modifier = Modifier.testTag("nav_settings")
-                            ) {
-                                Icon(
-                                    Icons.Outlined.Settings,
-                                    contentDescription = strings.navSettings,
-                                    tint = if (secondaryRoute == SecondaryRoute.SETTINGS) {
-                                        MaterialTheme.colorScheme.primary
-                                    } else {
-                                        MaterialTheme.colorScheme.onSurfaceVariant
-                                    }
-                                )
-                            }
-                            Spacer(Modifier.height(12.dp))
-                        }
-                        VerticalDivider(
-                            thickness = 1.dp,
-                            color = MaterialTheme.colorScheme.outlineVariant
                         )
                     }
 
@@ -657,11 +706,32 @@ private fun FocusSyncMainShell(
                 }
 
                 if (showCapsule) {
+                    val liveFraction = if (scrubFractionOverride >= 0f) {
+                        scrubFractionOverride
+                    } else {
+                        pagerState.currentPage + pagerState.currentPageOffsetFraction
+                    }
                     FloatingNavCapsule(
                         items = navItems,
                         selectedPage = pagerState.currentPage,
-                        pageFraction = pagerState.currentPage + pagerState.currentPageOffsetFraction,
-                        onSelectPage = navigateToPage,
+                        pageFraction = liveFraction,
+                        onScrubPage = { f ->
+                            scrubFractionOverride = f
+                            val pageIdx = kotlin.math.round(f).toInt().coerceIn(0, 3)
+                            val offsetFrac = (f - pageIdx).coerceIn(-0.5f, 0.5f)
+                            scope.launch {
+                                try {
+                                    pagerState.scrollToPage(pageIdx, offsetFrac)
+                                } catch (_: Throwable) { }
+                            }
+                        },
+                        onScrubCancel = {
+                            scrubFractionOverride = -1f
+                        },
+                        onSelectPage = { page ->
+                            scrubFractionOverride = -1f
+                            navigateToPage(page)
+                        },
                         reduceMotion = effectiveReduceMotion,
                         blurEnabled = effectiveBlurEnabled,
                         modifier = Modifier.align(Alignment.BottomCenter)

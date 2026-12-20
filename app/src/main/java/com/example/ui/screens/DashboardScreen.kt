@@ -146,9 +146,13 @@ fun DashboardScreen(
         it.status == FocusSessionStatus.ACTIVE.name || it.status == FocusSessionStatus.PAUSED.name
     }
     val enabledPolicies = policies.filter { it.enabled }
+    val todayKey = remember { com.example.data.remote.FocusSyncRepository.todayDateKey() }
+    val todayQuotas = remember(quotas, todayKey) {
+        quotas.filter { it.dateKey == todayKey || it.dateKey.isBlank() }
+    }
     val totalDailyQuotaMin = enabledPolicies.filter { it.dailyLimitMinutes > 0L }.sumOf { it.dailyLimitMinutes }
         .takeIf { it > 0L } ?: prefs.dailyScreenTimeGoalMinutes.coerceAtLeast(60L)
-    val totalConsumedMin = quotas.sumOf { it.consumedMinutes }
+    val totalConsumedMin = todayQuotas.sumOf { it.consumedMinutes }
         .takeIf { it > 0L } ?: usageSummary.totalMinutesToday
     val remainingMin = (totalDailyQuotaMin - totalConsumedMin).coerceAtLeast(0L)
     val usedRatio = (totalConsumedMin.toFloat() / totalDailyQuotaMin.toFloat()).coerceIn(0f, 1f)
@@ -177,7 +181,7 @@ fun DashboardScreen(
                 subtitle = strings.tagline,
                 trailing = {
                     Surface(
-                        shape = RoundedCornerShape(12.dp),
+                        shape = RoundedCornerShape(FocusRadius.sm),
                         color = MaterialTheme.colorScheme.surfaceContainerLow,
                         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
                     ) {
@@ -195,7 +199,7 @@ fun DashboardScreen(
                     }
                     Spacer(modifier = Modifier.width(6.dp))
                     Surface(
-                        shape = RoundedCornerShape(12.dp),
+                        shape = RoundedCornerShape(FocusRadius.sm),
                         color = MaterialTheme.colorScheme.surfaceContainerLow,
                         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
                     ) {
@@ -524,11 +528,11 @@ fun DashboardScreen(
                         ) {
                             listOf(15L, 25L, 50L).forEach { mins ->
                                 Surface(
-                                    shape = RoundedCornerShape(16.dp),
+                                    shape = RoundedCornerShape(FocusRadius.md),
                                     color = MaterialTheme.colorScheme.surfaceContainer,
                                     modifier = Modifier
                                         .weight(1f)
-                                        .clip(RoundedCornerShape(16.dp))
+                                        .clip(RoundedCornerShape(FocusRadius.md))
                                         .clickable { onQuickStartFocus(mins) }
                                         .testTag("quick_focus_${mins}_chip")
                                 ) {
@@ -593,9 +597,10 @@ fun DashboardScreen(
                             )
                         }
                     }
-                    Switch(
+                    com.example.ui.components.FocusToggleSwitch(
                         checked = prefs.bedtimeEnabled,
                         onCheckedChange = onToggleBedtime,
+                        contentDescriptionLabel = strings.bedtimeTitle,
                         modifier = Modifier.testTag("bedtime_toggle")
                     )
                 }
@@ -708,7 +713,7 @@ fun DashboardScreen(
                 val preview = enabledPolicies.take(4)
                 FocusGroupCard(cornerRadius = FocusRadius.hero) {
                     preview.forEachIndexed { idx, policy ->
-                        val quota = quotas.firstOrNull { it.packageId == policy.packageId }
+                        val quota = todayQuotas.firstOrNull { it.packageId == policy.packageId }
                         val used = quota?.consumedMinutes ?: usageSummary.perAppMinutes[policy.packageId] ?: 0L
                         val isZeroBlock = policy.dailyLimitMinutes == 0L
                         val limit = policy.dailyLimitMinutes.coerceAtLeast(1L)
@@ -827,7 +832,7 @@ fun DashboardScreen(
                 }
             }
         } else {
-            items(newRecs.take(3), key = { it.id }) { rec ->
+            items(newRecs.take(3), key = { it.id.ifBlank { "${it.suggestedPackageId}_${it.title}" } }) { rec ->
                 FocusCard(modifier = Modifier.fillMaxWidth(), cornerRadius = FocusRadius.hero) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -884,6 +889,8 @@ fun DashboardScreen(
     mindfulTarget?.let { policy ->
         AlertDialog(
             onDismissRequest = { mindfulTarget = null },
+            shape = RoundedCornerShape(FocusRadius.hero),
+            containerColor = tokens.glassSurface,
             title = { Text(strings.mindfulPromptTitle) },
             text = { Text("${strings.mindfulPromptBody}\n\n${policy.appLabel}") },
             confirmButton = {
@@ -911,7 +918,7 @@ private fun HeroMiniTile(
     val tokens = LocalGlassTokens.current
     Column(
         modifier = modifier
-            .clip(RoundedCornerShape(16.dp))
+            .clip(RoundedCornerShape(FocusRadius.md))
             .background(MaterialTheme.colorScheme.surfaceContainer)
             .padding(horizontal = 10.dp, vertical = 12.dp),
         verticalArrangement = Arrangement.spacedBy(4.dp)
