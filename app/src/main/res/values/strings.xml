@@ -1,3 +1,5 @@
 <resources>
     <string name="app_name">Focus</string>
+    <!-- Empty fallback keeps CI builds working when the Firebase OAuth client ID is not configured. -->
+    <string name="default_web_client_id" translatable="false"></string>
 </resources>
