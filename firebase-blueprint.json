@@ -1,0 +1,231 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Account settings and preferences for FocusSync",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "displayName": { "type": "string" },
+        "email": { "type": "string" },
+        "offlinePolicy": { "type": "string", "enum": ["STRICT", "FLEXIBLE"] },
+        "language": { "type": "string", "enum": ["FA", "EN"] },
+        "themeMode": { "type": "string", "enum": ["SYSTEM", "LIGHT", "DARK"] },
+        "reduceMotion": { "type": "boolean" },
+        "blurEnabled": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp" },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp" }
+      },
+      "required": ["userId", "displayName", "offlinePolicy", "language", "themeMode", "createdAt", "updatedAt"]
+    },
+    "Device": {
+      "title": "Device",
+      "description": "Connected device belonging to the user account",
+      "type": "object",
+      "properties": {
+        "deviceName": { "type": "string" },
+        "model": { "type": "string" },
+        "platform": { "type": "string", "enum": ["ANDROID", "IOS", "WINDOWS", "WEB"] },
+        "appVersion": { "type": "string" },
+        "groupId": { "type": "string" },
+        "role": { "type": "string", "enum": ["PRIMARY", "MANAGER", "MEMBER"] },
+        "status": { "type": "string", "enum": ["ONLINE", "OFFLINE", "REVOKED"] },
+        "todayUsageMinutes": { "type": "integer" },
+        "policyVersion": { "type": "integer" },
+        "pairingCode": { "type": "string" },
+        "locked": { "type": "boolean" },
+        "lastSeenAt": { "type": "string", "format": "date-time" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["deviceName", "model", "platform", "appVersion", "role", "status", "todayUsageMinutes", "policyVersion", "locked", "lastSeenAt", "createdAt", "updatedAt"]
+    },
+    "DeviceGroup": {
+      "title": "DeviceGroup",
+      "description": "Logical group of devices (Personal, Work, Family, etc.)",
+      "type": "object",
+      "properties": {
+        "name": { "type": "string" },
+        "iconKey": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["name", "iconKey", "createdAt", "updatedAt"]
+    },
+    "AppPolicy": {
+      "title": "AppPolicy",
+      "description": "Shared or device-specific app limit and schedule policy",
+      "type": "object",
+      "properties": {
+        "packageId": { "type": "string" },
+        "appLabel": { "type": "string" },
+        "category": { "type": "string" },
+        "listType": { "type": "string", "enum": ["LIMITED", "ALWAYS_ALLOWED", "ALWAYS_BLOCKED", "FOCUS_ALLOWED"] },
+        "dailyLimitMinutes": { "type": "integer" },
+        "weeklyLimitMinutes": { "type": "integer" },
+        "sharedQuota": { "type": "boolean" },
+        "targetDeviceIds": { "type": "array" },
+        "targetGroupId": { "type": "string" },
+        "maxLaunchesPerDay": { "type": "integer" },
+        "minCooldownMinutes": { "type": "integer" },
+        "breakIntervalMinutes": { "type": "integer" },
+        "breakDurationMinutes": { "type": "integer" },
+        "scheduleStartMin": { "type": "integer" },
+        "scheduleEndMin": { "type": "integer" },
+        "scheduleDaysMask": { "type": "integer" },
+        "holidayExempt": { "type": "boolean" },
+        "strictLocked": { "type": "boolean" },
+        "enabled": { "type": "boolean" },
+        "version": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["packageId", "appLabel", "category", "listType", "dailyLimitMinutes", "weeklyLimitMinutes", "sharedQuota", "targetDeviceIds", "maxLaunchesPerDay", "minCooldownMinutes", "breakIntervalMinutes", "breakDurationMinutes", "scheduleStartMin", "scheduleEndMin", "scheduleDaysMask", "holidayExempt", "strictLocked", "enabled", "version", "createdAt", "updatedAt"]
+    },
+    "SharedQuota": {
+      "title": "SharedQuota",
+      "description": "Daily shared app quota pool updated atomically across devices",
+      "type": "object",
+      "properties": {
+        "dateKey": { "type": "string" },
+        "packageId": { "type": "string" },
+        "consumedMinutes": { "type": "integer" },
+        "consumedLaunches": { "type": "integer" },
+        "deviceUsageMap": { "type": "object" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["dateKey", "packageId", "consumedMinutes", "consumedLaunches", "createdAt", "updatedAt"]
+    },
+    "UsageEvent": {
+      "title": "UsageEvent",
+      "description": "Append-only idempotent usage event from a device",
+      "type": "object",
+      "properties": {
+        "sessionId": { "type": "string" },
+        "idempotencyKey": { "type": "string" },
+        "deviceId": { "type": "string" },
+        "packageId": { "type": "string" },
+        "dateKey": { "type": "string" },
+        "durationSeconds": { "type": "integer" },
+        "monotonicElapsedMs": { "type": "integer" },
+        "launchCount": { "type": "integer" },
+        "hourOfDay": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["sessionId", "idempotencyKey", "deviceId", "packageId", "dateKey", "durationSeconds", "monotonicElapsedMs", "launchCount", "hourOfDay", "createdAt"]
+    },
+    "RemoteCommand": {
+      "title": "RemoteCommand",
+      "description": "Signed remote enforcement command with delivery lifecycle",
+      "type": "object",
+      "properties": {
+        "targetDeviceId": { "type": "string" },
+        "targetGroupId": { "type": "string" },
+        "commandType": { "type": "string" },
+        "payload": { "type": "string" },
+        "policyVersion": { "type": "integer" },
+        "status": { "type": "string", "enum": ["PENDING", "DELIVERED", "EXECUTED", "FAILED", "EXPIRED"] },
+        "signatureHash": { "type": "string" },
+        "expiresAtEpochMs": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["targetDeviceId", "commandType", "payload", "policyVersion", "status", "signatureHash", "expiresAtEpochMs", "createdAt", "updatedAt"]
+    },
+    "FocusSession": {
+      "title": "FocusSession",
+      "description": "Cross-device synchronized deep focus session",
+      "type": "object",
+      "properties": {
+        "title": { "type": "string" },
+        "durationMinutes": { "type": "integer" },
+        "remainingSeconds": { "type": "integer" },
+        "status": { "type": "string", "enum": ["ACTIVE", "PAUSED", "COMPLETED", "CANCELLED"] },
+        "blockedPackages": { "type": "array" },
+        "allowedEssentials": { "type": "array" },
+        "strictMode": { "type": "boolean" },
+        "crossDevice": { "type": "boolean" },
+        "participatingDeviceIds": { "type": "array" },
+        "startedAtEpochMs": { "type": "integer" },
+        "endsAtEpochMs": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["title", "durationMinutes", "remainingSeconds", "status", "blockedPackages", "allowedEssentials", "strictMode", "crossDevice", "participatingDeviceIds", "startedAtEpochMs", "endsAtEpochMs", "createdAt", "updatedAt"]
+    },
+    "Goal": {
+      "title": "Goal",
+      "description": "Positive wellbeing goal and achievement badge",
+      "type": "object",
+      "properties": {
+        "titleKey": { "type": "string" },
+        "goalType": { "type": "string" },
+        "targetValue": { "type": "integer" },
+        "currentValue": { "type": "integer" },
+        "streakDays": { "type": "integer" },
+        "unlocked": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["titleKey", "goalType", "targetValue", "currentValue", "streakDays", "unlocked", "createdAt", "updatedAt"]
+    },
+    "TamperEvent": {
+      "title": "TamperEvent",
+      "description": "Audit log of permission revocations, clock drift, or service stops",
+      "type": "object",
+      "properties": {
+        "eventType": { "type": "string" },
+        "deviceId": { "type": "string" },
+        "detail": { "type": "string" },
+        "severity": { "type": "string", "enum": ["INFO", "WARNING", "CRITICAL"] },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["eventType", "deviceId", "detail", "severity", "createdAt"]
+    },
+    "OverrideLog": {
+      "title": "OverrideLog",
+      "description": "Audit log for emergency override requests",
+      "type": "object",
+      "properties": {
+        "packageId": { "type": "string" },
+        "durationMinutes": { "type": "integer" },
+        "reason": { "type": "string" },
+        "deviceId": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["packageId", "durationMinutes", "reason", "deviceId", "createdAt"]
+    },
+    "Recommendation": {
+      "title": "Recommendation",
+      "description": "Opt-in smart recommendation from Gemini API or local analysis",
+      "type": "object",
+      "properties": {
+        "title": { "type": "string" },
+        "rationale": { "type": "string" },
+        "suggestedPackageId": { "type": "string" },
+        "suggestedAppLabel": { "type": "string" },
+        "suggestedLimitMinutes": { "type": "integer" },
+        "source": { "type": "string", "enum": ["GEMINI", "LOCAL"] },
+        "status": { "type": "string", "enum": ["NEW", "APPLIED", "DISMISSED"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["title", "rationale", "suggestedLimitMinutes", "source", "status", "createdAt", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": { "schema": { "$ref": "UserProfile" }, "description": "User profile & preferences" },
+    "/users/{userId}/devices/{deviceId}": { "schema": { "$ref": "Device" }, "description": "Connected user devices" },
+    "/users/{userId}/deviceGroups/{groupId}": { "schema": { "$ref": "DeviceGroup" }, "description": "Device groups" },
+    "/users/{userId}/policies/{policyId}": { "schema": { "$ref": "AppPolicy" }, "description": "App limits & schedules" },
+    "/users/{userId}/sharedQuotas/{quotaId}": { "schema": { "$ref": "SharedQuota" }, "description": "Shared daily app quota pools" },
+    "/users/{userId}/usageEvents/{eventId}": { "schema": { "$ref": "UsageEvent" }, "description": "Append-only usage events" },
+    "/users/{userId}/commands/{commandId}": { "schema": { "$ref": "RemoteCommand" }, "description": "Remote blocking commands" },
+    "/users/{userId}/focusSessions/{sessionId}": { "schema": { "$ref": "FocusSession" }, "description": "Cross-device focus sessions" },
+    "/users/{userId}/goals/{goalId}": { "schema": { "$ref": "Goal" }, "description": "Goals & achievements" },
+    "/users/{userId}/tamperEvents/{eventId}": { "schema": { "$ref": "TamperEvent" }, "description": "Tamper detection logs" },
+    "/users/{userId}/overrideLogs/{logId}": { "schema": { "$ref": "OverrideLog" }, "description": "Emergency override logs" },
+    "/users/{userId}/recommendations/{recId}": { "schema": { "$ref": "Recommendation" }, "description": "Smart recommendations" }
+  }
+}

@@ -1,0 +1,521 @@
+package com.example.enforcement
+
+import android.app.AlarmManager
+import android.app.AppOpsManager
+import android.app.NotificationManager
+import android.app.usage.UsageEvents
+import android.app.usage.UsageStatsManager
+import android.content.Context
+import android.content.Intent
+import android.content.pm.ApplicationInfo
+import android.content.pm.PackageManager
+import android.net.Uri
+import android.os.Build
+import android.os.PowerManager
+import android.os.Process
+import android.os.SystemClock
+import android.provider.Settings
+import androidx.core.content.ContextCompat
+import com.example.data.model.AppCategory
+import com.example.data.model.InstalledAppInfo
+import com.example.data.model.LocalAppUsageSummary
+import com.example.data.model.PermissionStatuses
+import com.example.data.model.WellbeingAppCategory
+import java.util.Calendar
+import kotlin.math.abs
+
+class UsageMonitor(private val context: Context) {
+
+    fun hasUsageStatsPermission(): Boolean {
+        return try {
+            val appOps = context.getSystemService(Context.APP_OPS_SERVICE) as AppOpsManager
+            val mode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                appOps.unsafeCheckOpNoThrow(
+                    AppOpsManager.OPSTR_GET_USAGE_STATS,
+                    Process.myUid(),
+                    context.packageName
+                )
+            } else {
+                @Suppress("DEPRECATION")
+                appOps.checkOpNoThrow(
+                    AppOpsManager.OPSTR_GET_USAGE_STATS,
+                    Process.myUid(),
+                    context.packageName
+                )
+            }
+            mode == AppOpsManager.MODE_ALLOWED
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    fun hasNotificationPermission(): Boolean {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            ContextCompat.checkSelfPermission(
+                context,
+                android.Manifest.permission.POST_NOTIFICATIONS
+            ) == PackageManager.PERMISSION_GRANTED
+        } else true
+    }
+
+    fun hasOverlayPermission(): Boolean {
+        return try {
+            Settings.canDrawOverlays(context)
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    fun isIgnoringBatteryOptimizations(): Boolean {
+        return try {
+            val pm = context.getSystemService(Context.POWER_SERVICE) as PowerManager
+            pm.isIgnoringBatteryOptimizations(context.packageName)
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    fun isSystemPowerSaveMode(): Boolean {
+        return try {
+            val pm = context.getSystemService(Context.POWER_SERVICE) as PowerManager
+            pm.isPowerSaveMode
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    @Volatile
+    private var cachedInstalledAppsBase: List<InstalledAppInfo> = emptyList()
+    @Volatile
+    private var cachedAppsTimestampMs: Long = 0L
+    private val appCacheTtlMs = 10 * 60_000L // 10 minutes — avoids repeated PackageManager IPC scans
+
+    fun canScheduleExactAlarms(): Boolean {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            try {
+                val am = context.getSystemService(Context.ALARM_SERVICE) as AlarmManager
+                am.canScheduleExactAlarms()
+            } catch (_: Exception) {
+                false
+            }
+        } else true
+    }
+
+    fun hasDndAccess(): Boolean {
+        return try {
+            val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+            nm.isNotificationPolicyAccessGranted
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    fun queryPermissionStatuses(): PermissionStatuses = PermissionStatuses(
+        usageAccess = hasUsageStatsPermission(),
+        notifications = hasNotificationPermission(),
+        overlay = hasOverlayPermission(),
+        batteryUnrestricted = isIgnoringBatteryOptimizations(),
+        exactAlarms = canScheduleExactAlarms(),
+        dndAccess = hasDndAccess()
+    )
+
+    fun openUsageAccessSettings() {
+        val targeted = Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS).apply {
+            data = Uri.parse("package:${context.packageName}")
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        val fallback = Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        runCatching { context.startActivity(targeted) }
+            .onFailure { runCatching { context.startActivity(fallback) } }
+    }
+
+    fun openOverlayPermissionSettings() {
+        val targeted = Intent(
+            Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+            Uri.parse("package:${context.packageName}")
+        ).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        val fallback = Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        runCatching { context.startActivity(targeted) }
+            .onFailure { runCatching { context.startActivity(fallback) } }
+    }
+
+    fun openBatteryOptimizationSettings() {
+        val requestDirect = Intent(
+            Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+            Uri.parse("package:${context.packageName}")
+        ).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        val listFallback = Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        runCatching { context.startActivity(requestDirect) }
+            .onFailure { runCatching { context.startActivity(listFallback) } }
+    }
+
+    fun openExactAlarmSettings() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            val targeted = Intent(
+                Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM,
+                Uri.parse("package:${context.packageName}")
+            ).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            val fallback = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+                data = Uri.parse("package:${context.packageName}")
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            runCatching { context.startActivity(targeted) }
+                .onFailure { runCatching { context.startActivity(fallback) } }
+        } else {
+            openAppDetailsSettings()
+        }
+    }
+
+    fun openDndAccessSettings() {
+        val intent = Intent(Settings.ACTION_NOTIFICATION_POLICY_ACCESS_SETTINGS).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        runCatching { context.startActivity(intent) }
+            .onFailure { openAppDetailsSettings() }
+    }
+
+    fun openAppDetailsSettings() {
+        val intent = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+            data = Uri.parse("package:${context.packageName}")
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        runCatching { context.startActivity(intent) }
+    }
+
+    /**
+     * Play-compliant launcher app discovery via explicit <queries> launcher intent filter
+     * rather than broad QUERY_ALL_PACKAGES.
+     */
+    fun getLaunchableApps(
+        usageSummary: LocalAppUsageSummary? = null,
+        forceRescan: Boolean = false
+    ): List<InstalledAppInfo> {
+        val now = SystemClock.elapsedRealtime()
+        val baseApps = if (!forceRescan && cachedInstalledAppsBase.isNotEmpty() && (now - cachedAppsTimestampMs) < appCacheTtlMs) {
+            cachedInstalledAppsBase
+        } else {
+            queryInstalledAppsBase().also {
+                cachedInstalledAppsBase = it
+                cachedAppsTimestampMs = now
+            }
+        }
+        return baseApps
+            .map { app ->
+                app.copy(
+                    todayMinutes = usageSummary?.perAppMinutes?.get(app.packageId) ?: 0L,
+                    todayLaunches = usageSummary?.perAppLaunches?.get(app.packageId) ?: 0L
+                )
+            }
+            .sortedWith(compareByDescending<InstalledAppInfo> { it.todayMinutes }.thenBy { it.label.lowercase() })
+    }
+
+    private fun queryInstalledAppsBase(): List<InstalledAppInfo> {
+        val pm = context.packageManager
+        val intent = Intent(Intent.ACTION_MAIN, null).apply {
+            addCategory(Intent.CATEGORY_LAUNCHER)
+        }
+        val resolved = try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                pm.queryIntentActivities(intent, PackageManager.ResolveInfoFlags.of(0))
+            } else {
+                @Suppress("DEPRECATION")
+                pm.queryIntentActivities(intent, 0)
+            }
+        } catch (_: Exception) {
+            emptyList()
+        }
+
+        val browserPackages = queryIntentPackages(
+            pm,
+            Intent(Intent.ACTION_VIEW, Uri.parse("https://example.com")).addCategory(Intent.CATEGORY_BROWSABLE)
+        )
+        val commPackages = queryIntentPackages(
+            pm,
+            Intent(Intent.ACTION_SENDTO, Uri.parse("smsto:"))
+        ) + queryIntentPackages(
+            pm,
+            Intent(Intent.ACTION_DIAL)
+        )
+
+        val myPkg = context.packageName
+        return resolved
+            .mapNotNull { info ->
+                val appInfo = info.activityInfo.applicationInfo ?: return@mapNotNull null
+                Triple(info.activityInfo.packageName, info.loadLabel(pm).toString(), appInfo)
+            }
+            .filter { (pkg, _, _) -> pkg != myPkg }
+            .distinctBy { it.first }
+            .map { (pkg, label, appInfo) ->
+                val safeLabel = label.ifBlank { pkg.substringAfterLast('.') }
+                val displayCategory = resolveWellbeingCategory(
+                    pkg = pkg,
+                    label = safeLabel,
+                    appInfo = appInfo,
+                    browserPackages = browserPackages,
+                    commPackages = commPackages
+                )
+                InstalledAppInfo(
+                    packageId = pkg,
+                    label = safeLabel,
+                    category = displayCategory.toAppCategory(),
+                    todayMinutes = 0L,
+                    todayLaunches = 0L,
+                    displayCategory = displayCategory
+                )
+            }
+    }
+
+    private fun queryIntentPackages(pm: PackageManager, intent: Intent): Set<String> {
+        return try {
+            val matches = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                pm.queryIntentActivities(intent, PackageManager.ResolveInfoFlags.of(PackageManager.MATCH_DEFAULT_ONLY.toLong()))
+            } else {
+                @Suppress("DEPRECATION")
+                pm.queryIntentActivities(intent, PackageManager.MATCH_DEFAULT_ONLY)
+            }
+            matches.map { it.activityInfo.packageName }.toSet()
+        } catch (_: Exception) {
+            emptySet()
+        }
+    }
+
+    private fun resolveWellbeingCategory(
+        pkg: String,
+        label: String,
+        appInfo: ApplicationInfo,
+        browserPackages: Set<String>,
+        commPackages: Set<String>
+    ): WellbeingAppCategory {
+        // 1. Real Android PackageManager intent capability probes
+        if (pkg in browserPackages) return WellbeingAppCategory.BROWSERS
+        if (pkg in commPackages) return WellbeingAppCategory.COMMUNICATION
+
+        // 2. Real Android ApplicationInfo.category metadata (API 26+)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            when (appInfo.category) {
+                ApplicationInfo.CATEGORY_GAME -> return WellbeingAppCategory.GAMES
+                ApplicationInfo.CATEGORY_AUDIO -> return WellbeingAppCategory.AUDIO
+                ApplicationInfo.CATEGORY_VIDEO -> return WellbeingAppCategory.VIDEO
+                ApplicationInfo.CATEGORY_IMAGE -> return WellbeingAppCategory.ENTERTAINMENT
+                ApplicationInfo.CATEGORY_SOCIAL -> {
+                    val refined = refineSocialOrCommunication(pkg, label)
+                    return refined
+                }
+                ApplicationInfo.CATEGORY_PRODUCTIVITY -> {
+                    return refineProductivityCategory(pkg, label)
+                }
+                ApplicationInfo.CATEGORY_NEWS -> return WellbeingAppCategory.EDUCATION
+                ApplicationInfo.CATEGORY_MAPS -> return WellbeingAppCategory.TOOLS
+                ApplicationInfo.CATEGORY_ACCESSIBILITY -> return WellbeingAppCategory.TOOLS
+            }
+        } else {
+            @Suppress("DEPRECATION")
+            if ((appInfo.flags and ApplicationInfo.FLAG_IS_GAME) != 0) {
+                return WellbeingAppCategory.GAMES
+            }
+        }
+
+        // 3. Secondary fallback for apps without ApplicationInfo.category declared
+        val s = "$pkg $label".lowercase()
+        return when {
+            listOf("instagram", "facebook", "tiktok", "twitter", "x.com", "reddit", "snapchat", "threads", "linkedin", "pinterest").any { it in s } -> WellbeingAppCategory.SOCIAL
+            listOf("telegram", "whatsapp", "signal", "messenger", "viber", "bale", "eitaa", "rubika", "discord", "slack", "gmail", "outlook", "mail", "chat", "sms", "phone", "dialer", "contacts", "meet", "zoom", "teams").any { it in s } -> WellbeingAppCategory.COMMUNICATION
+            listOf("game", "roblox", "clash", "pubg", "cod", "minecraft", "supercell", "chess", "puzzle", "2048", "arrows").any { it in s } -> WellbeingAppCategory.GAMES
+            listOf("spotify", "music", "castbox", "podcast", "sound", "audio", "radio", "deezer", "elevenlabs").any { it in s } -> WellbeingAppCategory.AUDIO
+            listOf("youtube", "netflix", "twitch", "aparat", "filimo", "vimeo", "video", "mxtech", "vlc").any { it in s } -> WellbeingAppCategory.VIDEO
+            listOf("chrome", "firefox", "opera", "brave", "browser", "edge", "safari", "duckduckgo").any { it in s } -> WellbeingAppCategory.BROWSERS
+            listOf("duolingo", "coursera", "udemy", "khan", "quizlet", "translate", "book", "kindle", "classroom", "learn", "dictionary", "school", "academy").any { it in s } -> WellbeingAppCategory.EDUCATION
+            listOf("bank", "pay", "wallet", "finance", "crypto", "binance", "blu", "snapp", "digipay", "investing", "budget", "money", "stock").any { it in s } -> WellbeingAppCategory.FINANCE
+            listOf("health", "fit", "strava", "meditat", "calm", "headspace", "sleep", "run", "water", "workout", "samsung.android.voc", "step").any { it in s } -> WellbeingAppCategory.HEALTH
+            listOf("docs", "sheets", "drive", "calendar", "office", "jira", "github", "notes", "keep", "notion", "obsidian", "todo", "task", "chatgpt", "claude", "gemini", "grok", "pdf").any { it in s } -> WellbeingAppCategory.PRODUCTIVITY
+            listOf("netflix", "disney", "hbo", "cinema", "movie", "ticket", "fun", "meme", "fotmob", "sport").any { it in s } -> WellbeingAppCategory.ENTERTAINMENT
+            else -> WellbeingAppCategory.TOOLS
+        }
+    }
+
+    private fun refineSocialOrCommunication(pkg: String, label: String): WellbeingAppCategory {
+        val s = "$pkg $label".lowercase()
+        val isComm = listOf("telegram", "whatsapp", "signal", "messenger", "viber", "bale", "eitaa", "rubika", "discord", "slack", "sms", "messages", "chat", "talk", "call", "meet", "zoom", "teams").any { it in s }
+        return if (isComm) WellbeingAppCategory.COMMUNICATION else WellbeingAppCategory.SOCIAL
+    }
+
+    private fun refineProductivityCategory(pkg: String, label: String): WellbeingAppCategory {
+        val s = "$pkg $label".lowercase()
+        return when {
+            listOf("bank", "pay", "wallet", "finance", "crypto", "budget", "money", "invoice").any { it in s } -> WellbeingAppCategory.FINANCE
+            listOf("health", "fit", "strava", "meditat", "sleep", "workout", "calm").any { it in s } -> WellbeingAppCategory.HEALTH
+            listOf("learn", "duolingo", "coursera", "udemy", "classroom", "quiz", "book", "kindle", "study").any { it in s } -> WellbeingAppCategory.EDUCATION
+            listOf("gmail", "outlook", "mail", "email", "slack", "teams", "zoom", "meet").any { it in s } -> WellbeingAppCategory.COMMUNICATION
+            else -> WellbeingAppCategory.PRODUCTIVITY
+        }
+    }
+
+    fun queryTodayUsageSummary(includePreviousWeek: Boolean = true): LocalAppUsageSummary {
+        val hasPerm = hasUsageStatsPermission()
+        if (!hasPerm) {
+            return LocalAppUsageSummary(
+                totalMinutesToday = 0L,
+                perAppMinutes = emptyMap(),
+                perAppLaunches = emptyMap(),
+                hourlyMinutes = List(24) { 0L },
+                weeklyDailyMinutes = List(7) { 0L },
+                hasUsagePermission = false
+            )
+        }
+
+        return try {
+            val usm = context.getSystemService(Context.USAGE_STATS_SERVICE) as UsageStatsManager
+            val now = System.currentTimeMillis()
+            val cal = Calendar.getInstance().apply {
+                set(Calendar.HOUR_OF_DAY, 0)
+                set(Calendar.MINUTE, 0)
+                set(Calendar.SECOND, 0)
+                set(Calendar.MILLISECOND, 0)
+            }
+            val startOfDay = cal.timeInMillis
+
+            val perAppMs = mutableMapOf<String, Long>()
+            val perAppLaunches = mutableMapOf<String, Long>()
+            val hourlyMs = LongArray(24)
+
+            val events = usm.queryEvents(startOfDay, now)
+            val event = UsageEvents.Event()
+            val activeStarts = mutableMapOf<String, Long>()
+
+            var unlockCountToday = 0L
+
+            while (events.hasNextEvent()) {
+                events.getNextEvent(event)
+                val pkg = event.packageName ?: continue
+                when (event.eventType) {
+                    UsageEvents.Event.KEYGUARD_HIDDEN -> {
+                        unlockCountToday++
+                    }
+                    UsageEvents.Event.ACTIVITY_RESUMED -> {
+                        if (pkg != context.packageName) {
+                            activeStarts[pkg] = event.timeStamp
+                            perAppLaunches[pkg] = (perAppLaunches[pkg] ?: 0L) + 1L
+                        }
+                    }
+                    UsageEvents.Event.ACTIVITY_PAUSED,
+                    UsageEvents.Event.ACTIVITY_STOPPED -> {
+                        if (pkg != context.packageName) {
+                            val started = activeStarts.remove(pkg) ?: continue
+                            val delta = (event.timeStamp - started).coerceIn(0L, 4 * 3_600_000L)
+                            perAppMs[pkg] = (perAppMs[pkg] ?: 0L) + delta
+                            val hr = Calendar.getInstance().apply { timeInMillis = started }.get(Calendar.HOUR_OF_DAY)
+                            hourlyMs[hr.coerceIn(0, 23)] += delta
+                        }
+                    }
+                }
+            }
+
+            // Close any currently open foreground activity up to now
+            activeStarts.forEach { (pkg, started) ->
+                val delta = (now - started).coerceIn(0L, 3_600_000L)
+                perAppMs[pkg] = (perAppMs[pkg] ?: 0L) + delta
+                val hr = Calendar.getInstance().apply { timeInMillis = started }.get(Calendar.HOUR_OF_DAY)
+                hourlyMs[hr.coerceIn(0, 23)] += delta
+            }
+
+            val perAppMinutes = perAppMs.mapValues { (it.value / 60_000L).coerceAtLeast(0L) }
+                .filterValues { it > 0L }
+            val totalMinutes = perAppMinutes.values.sum()
+            val totalLaunchesToday = perAppLaunches.values.sum()
+            val hourlyMinutes = hourlyMs.map { (it / 60_000L).coerceAtLeast(0L) }
+            val nightUsageMinutes = (0..5).sumOf { hourlyMinutes.getOrElse(it) { 0L } } +
+                (22..23).sumOf { hourlyMinutes.getOrElse(it) { 0L } }
+
+            // Query weekly totals (last 7 days)
+            val weeklyMinutes = mutableListOf<Long>()
+            for (daysAgo in 6 downTo 0) {
+                val dayStart = Calendar.getInstance().apply {
+                    add(Calendar.DAY_OF_YEAR, -daysAgo)
+                    set(Calendar.HOUR_OF_DAY, 0)
+                    set(Calendar.MINUTE, 0)
+                    set(Calendar.SECOND, 0)
+                    set(Calendar.MILLISECOND, 0)
+                }.timeInMillis
+                val dayEnd = (dayStart + 86_400_000L).coerceAtMost(now)
+                if (daysAgo == 0) {
+                    weeklyMinutes.add(totalMinutes)
+                } else {
+                    val stats = usm.queryUsageStats(UsageStatsManager.INTERVAL_DAILY, dayStart, dayEnd)
+                    val sumMin = stats
+                        .filter { it.packageName != context.packageName }
+                        .sumOf { it.totalTimeInForeground } / 60_000L
+                    weeklyMinutes.add(sumMin.coerceIn(0L, 1440L))
+                }
+            }
+
+            val yesterdayTotal = weeklyMinutes.getOrNull(weeklyMinutes.size - 2) ?: 0L
+
+            // Query previous week total (days 13..7 ago) only when not in ultra battery saving mode
+            var lastWeekTotal = 0L
+            if (includePreviousWeek) {
+                for (daysAgo in 13 downTo 7) {
+                    val dayStart = Calendar.getInstance().apply {
+                        add(Calendar.DAY_OF_YEAR, -daysAgo)
+                        set(Calendar.HOUR_OF_DAY, 0)
+                        set(Calendar.MINUTE, 0)
+                        set(Calendar.SECOND, 0)
+                        set(Calendar.MILLISECOND, 0)
+                    }.timeInMillis
+                    val dayEnd = dayStart + 86_400_000L
+                    val stats = usm.queryUsageStats(UsageStatsManager.INTERVAL_DAILY, dayStart, dayEnd)
+                    val sumMin = stats
+                        .filter { it.packageName != context.packageName }
+                        .sumOf { it.totalTimeInForeground } / 60_000L
+                    lastWeekTotal += sumMin.coerceIn(0L, 1440L)
+                }
+            }
+
+            LocalAppUsageSummary(
+                totalMinutesToday = totalMinutes,
+                perAppMinutes = perAppMinutes,
+                perAppLaunches = perAppLaunches,
+                hourlyMinutes = hourlyMinutes,
+                weeklyDailyMinutes = weeklyMinutes,
+                hasUsagePermission = true,
+                unlockCountToday = unlockCountToday,
+                totalLaunchesToday = totalLaunchesToday,
+                yesterdayTotalMinutes = yesterdayTotal,
+                lastWeekTotalMinutes = lastWeekTotal,
+                nightUsageMinutes = nightUsageMinutes
+            )
+        } catch (_: Exception) {
+            LocalAppUsageSummary(0L, emptyMap(), emptyMap(), List(24) { 0L }, List(7) { 0L }, true)
+        }
+    }
+
+    /**
+     * Detects potential wall-clock tampering by comparing elapsed wall-clock time
+     * against monotonic SystemClock.elapsedRealtime().
+     */
+    fun detectClockDriftMinutes(lastWallMs: Long, lastElapsedMs: Long): Long {
+        if (lastWallMs <= 0L || lastElapsedMs <= 0L) return 0L
+        val currentElapsed = SystemClock.elapsedRealtime()
+        if (currentElapsed < lastElapsedMs) {
+            // Device rebooted since last anchor; not necessarily tampering
+            return 0L
+        }
+        val expectedWallDelta = currentElapsed - lastElapsedMs
+        val actualWallDelta = System.currentTimeMillis() - lastWallMs
+        val driftMs = abs(actualWallDelta - expectedWallDelta)
+        return if (driftMs > 5 * 60_000L) driftMs / 60_000L else 0L
+    }
+
+    fun monotonicNowMs(): Long = SystemClock.elapsedRealtime()
+}

@@ -1,0 +1,523 @@
+package com.example.ui.screens
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Block
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Devices
+import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.Groups
+import androidx.compose.material.icons.filled.History
+import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.LockOpen
+import androidx.compose.material.icons.filled.PhoneAndroid
+import androidx.compose.material.icons.filled.Security
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import com.example.data.model.CommandStatus
+import com.example.data.model.CommandType
+import com.example.data.model.DeviceGroup
+import com.example.data.model.DeviceRecord
+import com.example.data.model.DeviceRole
+import com.example.data.model.DeviceStatus
+import com.example.data.model.RemoteCommand
+import com.example.data.model.TamperEvent
+import com.example.ui.components.EmptyStateGlassCard
+import com.example.ui.components.FocusSecondaryTopBar
+import com.example.ui.components.GlassCard
+import com.example.ui.components.GlassPill
+import com.example.ui.components.SectionTitleRow
+import com.example.ui.i18n.formatDuration
+import com.example.ui.theme.LocalAppStrings
+import com.example.ui.theme.LocalGlassTokens
+
+@Composable
+fun DevicesScreen(
+    devices: List<DeviceRecord>,
+    groups: List<DeviceGroup>,
+    commands: List<RemoteCommand>,
+    tamperEvents: List<TamperEvent>,
+    currentDeviceId: String,
+    onPairDevice: (name: String, model: String, groupId: String, role: DeviceRole) -> Unit,
+    onRenameDevice: (deviceId: String, newName: String) -> Unit,
+    onCreateGroup: (name: String) -> Unit,
+    onSendCommand: (deviceId: String, type: CommandType, payload: String) -> Unit,
+    onAckCommand: (commandId: String, status: CommandStatus) -> Unit,
+    onRemoveDevice: (deviceId: String) -> Unit,
+    onBack: (() -> Unit)? = null,
+    modifier: Modifier = Modifier
+) {
+    val tokens = LocalGlassTokens.current
+    val strings = LocalAppStrings.current
+
+    var selectedGroupId by remember { mutableStateOf("") }
+    var showPairDialog by remember { mutableStateOf(false) }
+    var showGroupDialog by remember { mutableStateOf(false) }
+    var renameTarget by remember { mutableStateOf<DeviceRecord?>(null) }
+    var blockTarget by remember { mutableStateOf<DeviceRecord?>(null) }
+
+    val filteredDevices = remember(devices, selectedGroupId) {
+        if (selectedGroupId.isBlank()) devices else devices.filter { it.groupId == selectedGroupId }
+    }
+
+    Column(modifier = modifier.fillMaxSize()) {
+        if (onBack != null) {
+            FocusSecondaryTopBar(
+                title = strings.devicesTitle,
+                onBack = onBack,
+                actions = {
+                    IconButton(onClick = { showGroupDialog = true }, modifier = Modifier.testTag("add_group_button")) {
+                        Icon(Icons.Filled.Groups, contentDescription = strings.addGroup, tint = tokens.textPrimary)
+                    }
+                    IconButton(onClick = { showPairDialog = true }, modifier = Modifier.testTag("pair_device_button")) {
+                        Icon(Icons.Filled.Add, contentDescription = strings.pairDevice, tint = tokens.primary)
+                    }
+                }
+            )
+        }
+        LazyColumn(
+            modifier = Modifier
+                .fillMaxSize()
+                .widthIn(max = 840.dp),
+            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp)
+        ) {
+            if (onBack == null) {
+                item {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = strings.devicesTitle,
+                            style = MaterialTheme.typography.headlineMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = tokens.textPrimary
+                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            OutlinedButton(
+                                onClick = { showGroupDialog = true },
+                                shape = RoundedCornerShape(999.dp),
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
+                            ) {
+                                Icon(Icons.Filled.Groups, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(modifier = Modifier.size(6.dp))
+                                Text(strings.addGroup, style = MaterialTheme.typography.labelLarge)
+                            }
+                            Button(
+                                onClick = { showPairDialog = true },
+                                shape = RoundedCornerShape(999.dp),
+                                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp)
+                            ) {
+                                Icon(Icons.Filled.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(modifier = Modifier.size(6.dp))
+                                Text(strings.pairDevice, style = MaterialTheme.typography.labelLarge)
+                            }
+                        }
+                    }
+                }
+            }
+
+        // Device Group filter chips
+        item {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                FilterChip(
+                    selected = selectedGroupId.isBlank(),
+                    onClick = { selectedGroupId = "" },
+                    label = { Text(strings.allGroups) }
+                )
+                groups.forEach { group ->
+                    FilterChip(
+                        selected = selectedGroupId == group.id,
+                        onClick = { selectedGroupId = group.id },
+                        label = { Text(group.name) }
+                    )
+                }
+            }
+        }
+
+        if (filteredDevices.isEmpty()) {
+            item {
+                EmptyStateGlassCard(
+                    icon = Icons.Filled.Devices,
+                    title = strings.devicesTitle,
+                    actionLabel = strings.pairDevice,
+                    onAction = { showPairDialog = true }
+                )
+            }
+        } else {
+            items(filteredDevices, key = { it.id }) { dev ->
+                val isOnline = dev.status == DeviceStatus.ONLINE.name
+                val groupName = groups.firstOrNull { it.id == dev.groupId }?.name
+                GlassCard(
+                    modifier = Modifier.fillMaxWidth(),
+                    accentBorderColor = if (dev.locked) tokens.danger.copy(alpha = 0.55f) else null
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(44.dp)
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .background(tokens.primary.copy(alpha = 0.14f)),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(Icons.Filled.PhoneAndroid, contentDescription = null, tint = tokens.primary)
+                            }
+                            Column {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Text(
+                                        text = dev.deviceName,
+                                        style = MaterialTheme.typography.titleMedium,
+                                        color = tokens.textPrimary
+                                    )
+                                    if (dev.id == currentDeviceId) {
+                                        GlassPill(text = "★", color = tokens.accent)
+                                    }
+                                }
+                                Text(
+                                    text = "${dev.model} • ${strings.policyVersionLabel}${dev.policyVersion}" +
+                                        (if (!groupName.isNullOrBlank()) " • $groupName" else ""),
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = tokens.textSecondary
+                                )
+                            }
+                        }
+                        GlassPill(
+                            text = if (dev.locked) strings.locked else if (isOnline) strings.online else strings.offline,
+                            color = if (dev.locked) tokens.danger else if (isOnline) tokens.online else tokens.textSecondary,
+                            dotColor = if (dev.locked) tokens.danger else if (isOnline) tokens.online else tokens.textSecondary
+                        )
+                    }
+
+                    Spacer(modifier = Modifier.height(12.dp))
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "${strings.usedToday}: ${formatDuration(dev.todayUsageMinutes, strings)}",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = tokens.textPrimary
+                        )
+                        if (dev.pairingCode.isNotBlank()) {
+                            Text(
+                                text = "${strings.pairingCodeLabel}: ${dev.pairingCode}",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = tokens.accent
+                            )
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.height(10.dp))
+
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        GlassPill(
+                            text = if (dev.locked) strings.unlockDevice else strings.lockDevice,
+                            color = if (dev.locked) tokens.online else tokens.danger,
+                            icon = if (dev.locked) Icons.Filled.LockOpen else Icons.Filled.Lock,
+                            onClick = {
+                                onSendCommand(
+                                    dev.id,
+                                    if (dev.locked) CommandType.UNLOCK_DEVICE else CommandType.LOCK_DEVICE,
+                                    dev.deviceName
+                                )
+                            }
+                        )
+                        GlassPill(
+                            text = strings.blockAppRemotely,
+                            color = tokens.warning,
+                            icon = Icons.Filled.Block,
+                            onClick = { blockTarget = dev }
+                        )
+                        IconButton(onClick = { renameTarget = dev }) {
+                            Icon(Icons.Filled.Edit, contentDescription = strings.renameDevice, tint = tokens.textSecondary)
+                        }
+                        if (dev.id != currentDeviceId) {
+                            IconButton(onClick = { onRemoveDevice(dev.id) }) {
+                                Icon(Icons.Filled.Delete, contentDescription = strings.removeDevice, tint = tokens.danger)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Command execution log
+        item {
+            SectionTitleRow(title = strings.commandLogTitle, icon = Icons.Filled.History)
+        }
+        if (commands.isEmpty()) {
+            item {
+                GlassCard(modifier = Modifier.fillMaxWidth(), contentPadding = 14.dp) {
+                    Text(strings.noCommandsYet, style = MaterialTheme.typography.bodyMedium, color = tokens.textSecondary)
+                }
+            }
+        } else {
+            items(commands.take(6), key = { it.id }) { cmd ->
+                val statusColor = when (cmd.status) {
+                    CommandStatus.EXECUTED.name -> tokens.online
+                    CommandStatus.FAILED.name, CommandStatus.EXPIRED.name -> tokens.danger
+                    CommandStatus.DELIVERED.name -> tokens.accent
+                    else -> tokens.warning
+                }
+                GlassCard(modifier = Modifier.fillMaxWidth(), contentPadding = 14.dp) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "${cmd.commandType} • ${cmd.payload}",
+                                style = MaterialTheme.typography.titleSmall,
+                                color = tokens.textPrimary
+                            )
+                            Text(
+                                text = "sig: ${cmd.signatureHash.take(12)}…",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = tokens.textSecondary
+                            )
+                        }
+                        GlassPill(
+                            text = cmd.status,
+                            color = statusColor,
+                            onClick = {
+                                if (cmd.status == CommandStatus.PENDING.name) {
+                                    onAckCommand(cmd.id, CommandStatus.EXECUTED)
+                                }
+                            }
+                        )
+                    }
+                }
+            }
+        }
+
+        // Tamper audit log
+        item {
+            SectionTitleRow(title = strings.tamperLogTitle, icon = Icons.Filled.Security)
+        }
+        if (tamperEvents.isEmpty()) {
+            item {
+                GlassCard(modifier = Modifier.fillMaxWidth(), contentPadding = 14.dp) {
+                    Text(strings.noTamperEvents, style = MaterialTheme.typography.bodyMedium, color = tokens.textSecondary)
+                }
+            }
+        } else {
+            items(tamperEvents.take(5), key = { it.id }) { ev ->
+                GlassCard(modifier = Modifier.fillMaxWidth(), contentPadding = 14.dp) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(10.dp)
+                                .clip(CircleShape)
+                                .background(
+                                    when (ev.severity) {
+                                        "CRITICAL" -> tokens.danger
+                                        "WARNING" -> tokens.warning
+                                        else -> tokens.accent
+                                    }
+                                )
+                        )
+                        Column {
+                            Text(ev.eventType, style = MaterialTheme.typography.labelLarge, color = tokens.textPrimary)
+                            Text(ev.detail, style = MaterialTheme.typography.bodyMedium, color = tokens.textSecondary)
+                        }
+                    }
+                }
+            }
+        }
+
+            item { Spacer(modifier = Modifier.height(32.dp)) }
+        }
+    }
+
+    if (showPairDialog) {
+        var name by remember { mutableStateOf("") }
+        var model by remember { mutableStateOf("") }
+        var role by remember { mutableStateOf(DeviceRole.MEMBER) }
+        AlertDialog(
+            onDismissRequest = { showPairDialog = false },
+            title = { Text(strings.pairDevice) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    OutlinedTextField(
+                        value = name,
+                        onValueChange = { name = it },
+                        label = { Text(strings.deviceNameLabel) },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    OutlinedTextField(
+                        value = model,
+                        onValueChange = { model = it },
+                        label = { Text(strings.deviceModelLabel) },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        DeviceRole.entries.forEach { r ->
+                            GlassPill(
+                                text = r.name,
+                                color = if (role == r) tokens.primary else tokens.textSecondary,
+                                onClick = { role = r }
+                            )
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                Button(onClick = {
+                    onPairDevice(name.ifBlank { "My Phone" }, model, selectedGroupId, role)
+                    showPairDialog = false
+                }) { Text(strings.confirm) }
+            },
+            dismissButton = {
+                TextButton(onClick = { showPairDialog = false }) { Text(strings.cancel) }
+            }
+        )
+    }
+
+    if (showGroupDialog) {
+        var groupName by remember { mutableStateOf("") }
+        AlertDialog(
+            onDismissRequest = { showGroupDialog = false },
+            title = { Text(strings.addGroup) },
+            text = {
+                OutlinedTextField(
+                    value = groupName,
+                    onValueChange = { groupName = it },
+                    label = { Text(strings.addGroup) },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            },
+            confirmButton = {
+                Button(onClick = {
+                    if (groupName.isNotBlank()) onCreateGroup(groupName)
+                    showGroupDialog = false
+                }) { Text(strings.save) }
+            },
+            dismissButton = {
+                TextButton(onClick = { showGroupDialog = false }) { Text(strings.cancel) }
+            }
+        )
+    }
+
+    renameTarget?.let { target ->
+        var newName by remember(target.id) { mutableStateOf(target.deviceName) }
+        AlertDialog(
+            onDismissRequest = { renameTarget = null },
+            title = { Text(strings.renameDevice) },
+            text = {
+                OutlinedTextField(
+                    value = newName,
+                    onValueChange = { newName = it },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            },
+            confirmButton = {
+                Button(onClick = {
+                    if (newName.isNotBlank()) onRenameDevice(target.id, newName)
+                    renameTarget = null
+                }) { Text(strings.save) }
+            },
+            dismissButton = {
+                TextButton(onClick = { renameTarget = null }) { Text(strings.cancel) }
+            }
+        )
+    }
+
+    blockTarget?.let { target ->
+        var pkg by remember { mutableStateOf("com.google.android.youtube") }
+        AlertDialog(
+            onDismissRequest = { blockTarget = null },
+            title = { Text(strings.blockAppRemotely) },
+            text = {
+                OutlinedTextField(
+                    value = pkg,
+                    onValueChange = { pkg = it },
+                    label = { Text("Package ID") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            },
+            confirmButton = {
+                Button(onClick = {
+                    onSendCommand(target.id, CommandType.BLOCK_APP, pkg)
+                    blockTarget = null
+                }) { Text(strings.confirm) }
+            },
+            dismissButton = {
+                TextButton(onClick = { blockTarget = null }) { Text(strings.cancel) }
+            }
+        )
+    }
+}

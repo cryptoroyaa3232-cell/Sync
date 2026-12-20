@@ -1,0 +1,222 @@
+package com.example.data.local
+
+import android.content.Context
+import androidx.datastore.core.DataStore
+import androidx.datastore.preferences.core.Preferences
+import androidx.datastore.preferences.core.booleanPreferencesKey
+import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.intPreferencesKey
+import androidx.datastore.preferences.core.longPreferencesKey
+import androidx.datastore.preferences.core.stringPreferencesKey
+import androidx.datastore.preferences.preferencesDataStore
+import com.example.data.model.AppLanguage
+import com.example.data.model.FocusProfile
+import com.example.data.model.OfflinePolicy
+import com.example.data.model.ThemeMode
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import java.util.UUID
+
+private val Context.focusSyncDataStore: DataStore<Preferences> by preferencesDataStore(
+    name = "focussync_prefs"
+)
+
+enum class BatteryProfile(val labelFa: String, val labelEn: String, val minRefreshIntervalMs: Long) {
+    ECO("اقتصادی هوشمند", "Smart Eco", 60_000L),
+    BALANCED("متعادل", "Balanced", 30_000L),
+    ULTRA("فوق‌اقتصادی", "Ultra Saver", 120_000L);
+
+    companion object {
+        fun fromRaw(raw: String?): BatteryProfile =
+            entries.firstOrNull { it.name.equals(raw, ignoreCase = true) } ?: ECO
+    }
+}
+
+data class AppPreferences(
+    val language: AppLanguage = AppLanguage.FA,
+    val themeMode: ThemeMode = ThemeMode.SYSTEM,
+    val offlinePolicy: OfflinePolicy = OfflinePolicy.STRICT,
+    val batteryProfile: BatteryProfile = BatteryProfile.ECO,
+    val reduceMotion: Boolean = false,
+    val blurEnabled: Boolean = true,
+    val notificationsEnabled: Boolean = true,
+    val breakRemindersEnabled: Boolean = true,
+    val mindfulPauseEnabled: Boolean = true,
+    val bedtimeEnabled: Boolean = false,
+    val bedtimeStartMin: Int = 23 * 60, // 23:00
+    val bedtimeEndMin: Int = 7 * 60,    // 07:00
+    val bedtimeDndEnabled: Boolean = false,
+    val dailyFocusGoalMinutes: Long = 90L,
+    val dailyScreenTimeGoalMinutes: Long = 180L,
+    val activeProfile: FocusProfile = FocusProfile.NONE,
+    val focusCompletedMinutesToday: Long = 0L,
+    val focusCompletedDateKey: String = "",
+    val focusStreakDays: Long = 0L,
+    val deviceId: String = "",
+    val lastKnownWallMs: Long = 0L,
+    val lastKnownElapsedMs: Long = 0L,
+    val onboardingDismissed: Boolean = false
+)
+
+class LocalPreferencesStore(private val context: Context) {
+    private object Keys {
+        val LANGUAGE = stringPreferencesKey("language")
+        val THEME_MODE = stringPreferencesKey("theme_mode")
+        val OFFLINE_POLICY = stringPreferencesKey("offline_policy")
+        val BATTERY_PROFILE = stringPreferencesKey("battery_profile")
+        val REDUCE_MOTION = booleanPreferencesKey("reduce_motion")
+        val BLUR_ENABLED = booleanPreferencesKey("blur_enabled")
+        val NOTIFICATIONS_ENABLED = booleanPreferencesKey("notifications_enabled")
+        val BREAK_REMINDERS_ENABLED = booleanPreferencesKey("break_reminders_enabled")
+        val MINDFUL_PAUSE_ENABLED = booleanPreferencesKey("mindful_pause_enabled")
+        val BEDTIME_ENABLED = booleanPreferencesKey("bedtime_enabled")
+        val BEDTIME_START_MIN = intPreferencesKey("bedtime_start_min")
+        val BEDTIME_END_MIN = intPreferencesKey("bedtime_end_min")
+        val BEDTIME_DND_ENABLED = booleanPreferencesKey("bedtime_dnd_enabled")
+        val DAILY_FOCUS_GOAL_MIN = longPreferencesKey("daily_focus_goal_min")
+        val DAILY_SCREEN_TIME_GOAL_MIN = longPreferencesKey("daily_screen_time_goal_min")
+        val ACTIVE_PROFILE = stringPreferencesKey("active_profile")
+        val FOCUS_COMPLETED_TODAY_MIN = longPreferencesKey("focus_completed_today_min")
+        val FOCUS_COMPLETED_DATE_KEY = stringPreferencesKey("focus_completed_date_key")
+        val FOCUS_STREAK_DAYS = longPreferencesKey("focus_streak_days")
+        val DEVICE_ID = stringPreferencesKey("device_id")
+        val LAST_WALL_MS = longPreferencesKey("last_wall_ms")
+        val LAST_ELAPSED_MS = longPreferencesKey("last_elapsed_ms")
+        val ONBOARDING_DISMISSED = booleanPreferencesKey("onboarding_dismissed")
+    }
+
+    val preferencesFlow: Flow<AppPreferences> = context.focusSyncDataStore.data.map { prefs ->
+        val todayKey = currentDateKey()
+        val storedDate = prefs[Keys.FOCUS_COMPLETED_DATE_KEY] ?: ""
+        val focusToday = if (storedDate == todayKey) prefs[Keys.FOCUS_COMPLETED_TODAY_MIN] ?: 0L else 0L
+        AppPreferences(
+            language = AppLanguage.fromRaw(prefs[Keys.LANGUAGE]),
+            themeMode = ThemeMode.fromRaw(prefs[Keys.THEME_MODE]),
+            offlinePolicy = OfflinePolicy.fromRaw(prefs[Keys.OFFLINE_POLICY]),
+            batteryProfile = BatteryProfile.fromRaw(prefs[Keys.BATTERY_PROFILE]),
+            reduceMotion = prefs[Keys.REDUCE_MOTION] ?: false,
+            blurEnabled = prefs[Keys.BLUR_ENABLED] ?: true,
+            notificationsEnabled = prefs[Keys.NOTIFICATIONS_ENABLED] ?: true,
+            breakRemindersEnabled = prefs[Keys.BREAK_REMINDERS_ENABLED] ?: true,
+            mindfulPauseEnabled = prefs[Keys.MINDFUL_PAUSE_ENABLED] ?: true,
+            bedtimeEnabled = prefs[Keys.BEDTIME_ENABLED] ?: false,
+            bedtimeStartMin = prefs[Keys.BEDTIME_START_MIN] ?: (23 * 60),
+            bedtimeEndMin = prefs[Keys.BEDTIME_END_MIN] ?: (7 * 60),
+            bedtimeDndEnabled = prefs[Keys.BEDTIME_DND_ENABLED] ?: false,
+            dailyFocusGoalMinutes = prefs[Keys.DAILY_FOCUS_GOAL_MIN] ?: 90L,
+            dailyScreenTimeGoalMinutes = prefs[Keys.DAILY_SCREEN_TIME_GOAL_MIN] ?: 180L,
+            activeProfile = FocusProfile.fromRaw(prefs[Keys.ACTIVE_PROFILE]),
+            focusCompletedMinutesToday = focusToday,
+            focusCompletedDateKey = storedDate,
+            focusStreakDays = prefs[Keys.FOCUS_STREAK_DAYS] ?: 0L,
+            deviceId = prefs[Keys.DEVICE_ID] ?: "",
+            lastKnownWallMs = prefs[Keys.LAST_WALL_MS] ?: 0L,
+            lastKnownElapsedMs = prefs[Keys.LAST_ELAPSED_MS] ?: 0L,
+            onboardingDismissed = prefs[Keys.ONBOARDING_DISMISSED] ?: false
+        )
+    }
+
+    suspend fun getOrCreateDeviceId(): String {
+        val current = context.focusSyncDataStore.data.first()[Keys.DEVICE_ID]
+        if (!current.isNullOrBlank()) return current
+        val newId = "dev_${UUID.randomUUID().toString().replace("-", "").take(12)}"
+        context.focusSyncDataStore.edit { it[Keys.DEVICE_ID] = newId }
+        return newId
+    }
+
+    suspend fun setLanguage(language: AppLanguage) {
+        context.focusSyncDataStore.edit { it[Keys.LANGUAGE] = language.name }
+    }
+
+    suspend fun setThemeMode(themeMode: ThemeMode) {
+        context.focusSyncDataStore.edit { it[Keys.THEME_MODE] = themeMode.name }
+    }
+
+    suspend fun setOfflinePolicy(policy: OfflinePolicy) {
+        context.focusSyncDataStore.edit { it[Keys.OFFLINE_POLICY] = policy.name }
+    }
+
+    suspend fun setBatteryProfile(profile: BatteryProfile) {
+        context.focusSyncDataStore.edit { it[Keys.BATTERY_PROFILE] = profile.name }
+    }
+
+    suspend fun setReduceMotion(enabled: Boolean) {
+        context.focusSyncDataStore.edit { it[Keys.REDUCE_MOTION] = enabled }
+    }
+
+    suspend fun setBlurEnabled(enabled: Boolean) {
+        context.focusSyncDataStore.edit { it[Keys.BLUR_ENABLED] = enabled }
+    }
+
+    suspend fun setNotificationsEnabled(enabled: Boolean) {
+        context.focusSyncDataStore.edit { it[Keys.NOTIFICATIONS_ENABLED] = enabled }
+    }
+
+    suspend fun setBreakRemindersEnabled(enabled: Boolean) {
+        context.focusSyncDataStore.edit { it[Keys.BREAK_REMINDERS_ENABLED] = enabled }
+    }
+
+    suspend fun setMindfulPauseEnabled(enabled: Boolean) {
+        context.focusSyncDataStore.edit { it[Keys.MINDFUL_PAUSE_ENABLED] = enabled }
+    }
+
+    suspend fun setBedtimeConfig(
+        enabled: Boolean,
+        startMin: Int,
+        endMin: Int,
+        dndEnabled: Boolean
+    ) {
+        context.focusSyncDataStore.edit {
+            it[Keys.BEDTIME_ENABLED] = enabled
+            it[Keys.BEDTIME_START_MIN] = startMin.coerceIn(0, 1439)
+            it[Keys.BEDTIME_END_MIN] = endMin.coerceIn(0, 1439)
+            it[Keys.BEDTIME_DND_ENABLED] = dndEnabled
+        }
+    }
+
+    suspend fun setDailyFocusGoalMinutes(minutes: Long) {
+        context.focusSyncDataStore.edit { it[Keys.DAILY_FOCUS_GOAL_MIN] = minutes.coerceIn(15L, 480L) }
+    }
+
+    suspend fun setDailyScreenTimeGoalMinutes(minutes: Long) {
+        context.focusSyncDataStore.edit { it[Keys.DAILY_SCREEN_TIME_GOAL_MIN] = minutes.coerceIn(30L, 720L) }
+    }
+
+    suspend fun setActiveProfile(profile: FocusProfile) {
+        context.focusSyncDataStore.edit { it[Keys.ACTIVE_PROFILE] = profile.name }
+    }
+
+    suspend fun recordCompletedFocusMinutes(addedMinutes: Long) {
+        val safeAdd = addedMinutes.coerceAtLeast(0L)
+        if (safeAdd == 0L) return
+        val todayKey = currentDateKey()
+        context.focusSyncDataStore.edit { prefs ->
+            val prevDate = prefs[Keys.FOCUS_COMPLETED_DATE_KEY] ?: ""
+            val prevToday = if (prevDate == todayKey) prefs[Keys.FOCUS_COMPLETED_TODAY_MIN] ?: 0L else 0L
+            val newToday = prevToday + safeAdd
+            prefs[Keys.FOCUS_COMPLETED_DATE_KEY] = todayKey
+            prefs[Keys.FOCUS_COMPLETED_TODAY_MIN] = newToday
+            if (prevDate != todayKey) {
+                prefs[Keys.FOCUS_STREAK_DAYS] = (prefs[Keys.FOCUS_STREAK_DAYS] ?: 0L) + 1L
+            }
+        }
+    }
+
+    suspend fun setOnboardingDismissed(dismissed: Boolean) {
+        context.focusSyncDataStore.edit { it[Keys.ONBOARDING_DISMISSED] = dismissed }
+    }
+
+    suspend fun recordClockAnchor(wallMs: Long, elapsedMs: Long) {
+        context.focusSyncDataStore.edit {
+            it[Keys.LAST_WALL_MS] = wallMs
+            it[Keys.LAST_ELAPSED_MS] = elapsedMs
+        }
+    }
+
+    private fun currentDateKey(): String =
+        SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())
+}

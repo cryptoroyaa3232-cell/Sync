@@ -1,0 +1,6 @@
+{
+  "name": "FocusSync",
+  "description": "Multi-device digital wellbeing platform with shared app quotas, remote blocking, cross-device focus sessions, offline enforcement, and Liquid Glass Persian RTL/English LTR UI.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
