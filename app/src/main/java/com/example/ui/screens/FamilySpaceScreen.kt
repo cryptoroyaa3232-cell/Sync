@@ -103,7 +103,7 @@ fun FamilySpaceScreen(
     onSyncChildNow: () -> Unit,
     onRequestRoleSwitch: () -> Unit,
     onClearTamperLog: () -> Unit,
-    onBack: () -> Unit,
+    onBack: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val tokens = LocalGlassTokens.current
@@ -121,10 +121,37 @@ fun FamilySpaceScreen(
             .fillMaxSize()
             .background(tokens.background)
     ) {
-        FocusSecondaryTopBar(
-            title = if (isFa) "فضای خانواده (وای‌فای محلی)" else "Family Space (Local Wi-Fi)",
-            onBack = onBack,
-            actions = {
+        if (onBack != null) {
+            FocusSecondaryTopBar(
+                title = if (isFa) "فضای خانواده (وای‌فای محلی)" else "Family Space (Local Wi-Fi)",
+                onBack = onBack,
+                actions = {
+                    if (isChild && config.isPairedChild) {
+                        IconButton(onClick = onSyncChildNow, modifier = Modifier.testTag("child_sync_now_btn")) {
+                            Icon(Icons.Rounded.Refresh, contentDescription = strings.syncNow, tint = tokens.primary)
+                        }
+                    }
+                    if (isParent) {
+                        IconButton(
+                            onClick = {
+                                onGenerateInvite()
+                                showQrInvite = true
+                            },
+                            modifier = Modifier.testTag("family_invite_qr_btn")
+                        ) {
+                            Icon(Icons.Rounded.QrCode2, contentDescription = if (isFa) "دعوت کودک" else "Invite Child", tint = tokens.primary)
+                        }
+                    }
+                }
+            )
+        } else if (isParent || (isChild && config.isPairedChild)) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 2.dp),
+                horizontalArrangement = Arrangement.End,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
                 if (isChild && config.isPairedChild) {
                     IconButton(onClick = onSyncChildNow, modifier = Modifier.testTag("child_sync_now_btn")) {
                         Icon(Icons.Rounded.Refresh, contentDescription = strings.syncNow, tint = tokens.primary)
@@ -142,7 +169,7 @@ fun FamilySpaceScreen(
                     }
                 }
             }
-        )
+        }
 
         LazyColumn(
             modifier = Modifier.fillMaxSize(),

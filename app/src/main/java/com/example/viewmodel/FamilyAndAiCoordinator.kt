@@ -96,6 +96,15 @@ class FamilyAndAiCoordinator(
     private val _geminiKeyTestMsg = MutableStateFlow<String?>(null)
     val geminiKeyTestMsg: StateFlow<String?> = _geminiKeyTestMsg.asStateFlow()
 
+    private val _availableGeminiModels = MutableStateFlow(GeminiAgentController.FALLBACK_MODELS)
+    val availableGeminiModels: StateFlow<List<com.example.ai.GeminiModelInfo>> = _availableGeminiModels.asStateFlow()
+
+    private val _isLoadingGeminiModels = MutableStateFlow(false)
+    val isLoadingGeminiModels: StateFlow<Boolean> = _isLoadingGeminiModels.asStateFlow()
+
+    private val _geminiModelsError = MutableStateFlow<String?>(null)
+    val geminiModelsError: StateFlow<String?> = _geminiModelsError.asStateFlow()
+
     private val _canUndoAi = MutableStateFlow(false)
     val canUndoAi: StateFlow<Boolean> = _canUndoAi.asStateFlow()
 
@@ -594,6 +603,25 @@ class FamilyAndAiCoordinator(
                     } else {
                         err?.message ?: "Connection failed."
                     }
+                }
+            }
+        }
+    }
+
+    fun fetchGeminiModels(apiKey: String) {
+        scope.launch {
+            _isLoadingGeminiModels.value = true
+            _geminiModelsError.value = null
+            val isFa = viewModel.preferences.value.language == AppLanguage.FA
+            val res = geminiAgent.fetchAvailableModels(apiKey)
+            _isLoadingGeminiModels.value = false
+            res.onSuccess { list ->
+                _availableGeminiModels.value = list
+                _geminiModelsError.value = null
+            }.onFailure { err ->
+                _geminiModelsError.value = when (err) {
+                    is com.example.ai.GeminiApiException -> if (isFa) err.friendlyFa else err.friendlyEn
+                    else -> if (isFa) "خطا در دریافت لیست مدل‌ها." else (err.message ?: "Failed to load models.")
                 }
             }
         }

@@ -68,6 +68,15 @@ class GeminiApiException(
     val friendlyEn: String
 ) : Exception(friendlyEn)
 
+data class GeminiModelInfo(
+    val id: String,
+    val displayName: String,
+    val description: String = "",
+    val inputTokenLimit: Int = 0,
+    val outputTokenLimit: Int = 0,
+    val isRecommended: Boolean = false
+)
+
 /**
  * Full-access Gemini AI agent planner that translates natural language (Persian/English)
  * into structured, previewable app-control actions. Every change requires explicit user
@@ -83,6 +92,15 @@ class GeminiAgentController {
     companion object {
         const val DEFAULT_MODEL = "gemini-2.5-flash"
         val SUPPORTED_MODELS = listOf("gemini-2.5-flash", "gemini-2.0-flash", "gemini-2.5-pro")
+        val FALLBACK_MODELS: List<GeminiModelInfo> = listOf(
+            GeminiModelInfo("gemini-2.5-flash", "Gemini 2.5 Flash", "Fast hybrid reasoning & control", 1_048_576, 65_536, true),
+            GeminiModelInfo("gemini-2.5-flash-lite", "Gemini 2.5 Flash-Lite", "Ultra-fast, lowest cost", 1_048_576, 65_536, true),
+            GeminiModelInfo("gemini-2.5-pro", "Gemini 2.5 Pro", "Strongest reasoning & planning", 1_048_576, 65_536, true),
+            GeminiModelInfo("gemini-2.0-flash", "Gemini 2.0 Flash", "Stable, low-latency classic model", 1_048_576, 8_192, true),
+            GeminiModelInfo("gemini-2.0-flash-lite", "Gemini 2.0 Flash-Lite", "Lightweight rapid responses", 1_048_576, 8_192, false),
+            GeminiModelInfo("gemini-1.5-pro", "Gemini 1.5 Pro", "Long-context multimodal model", 2_097_152, 8_192, false),
+            GeminiModelInfo("gemini-1.5-flash", "Gemini 1.5 Flash", "Balanced speed & accuracy", 1_048_576, 8_192, false)
+        )
         private const val BASE_URL = "https://generativelanguage.googleapis.com/v1beta/models"
 
         /**
@@ -229,6 +247,102 @@ class GeminiAgentController {
             )
         }
     }
+
+    /**
+     * Fetches the full paginated catalog of generateContent-capable Gemini models
+     * accessible to the given API key.
+     */
+    suspend fun fetchAvailableModels(apiKey: String): Result<List<GeminiModelInfo>> =
+        withContext(Dispatchers.IO) {
+            val clean = sanitizeApiKey(apiKey)
+            if (clean.length < 16) {
+                return@withContext Result.failure(
+                    GeminiApiException(
+                        httpCode = 0,
+                        apiReason = "too_short",
+                        friendlyFa = "برای دریافت لیست زنده مدل‌ها، ابتدا کلید API معتبر وارد کنید.",
+                        friendlyEn = "Enter a valid API key to fetch live models from Google."
+                    )
+                )
+            }
+            val collected = linkedMapOf<String, GeminiModelInfo>()
+            var pageToken: String? = null
+            var pages = 0
+
+            try {
+                do {
+                    val urlBuilder = StringBuilder("$BASE_URL?pageSize=100")
+                    if (!pageToken.isNullOrBlank()) {
+                        urlBuilder.append("&pageToken=").append(java.net.URLEncoder.encode(pageToken, "UTF-8"))
+                    }
+                    val req = Request.Builder()
+                        .url(urlBuilder.toString())
+                        .header("x-goog-api-key", clean)
+                        .get()
+                        .build()
+
+                    client.newCall(req).execute().use { resp ->
+                        val body = resp.body?.string().orEmpty()
+                        if (!resp.isSuccessful) {
+                            return@withContext Result.failure(parseApiError(resp.code, body))
+                        }
+                        val root = JSONObject(body)
+                        val arr = root.optJSONArray("models") ?: JSONArray()
+                        for (i in 0 until arr.length()) {
+                            val obj = arr.optJSONObject(i) ?: continue
+                            val methods = obj.optJSONArray("supportedGenerationMethods")
+                            var supportsGenerate = false
+                            if (methods != null) {
+                                for (j in 0 until methods.length()) {
+                                    if (methods.optString(j) == "generateContent") {
+                                        supportsGenerate = true
+                                        break
+                                    }
+                                }
+                            }
+                            if (!supportsGenerate) continue
+
+                            val rawName = obj.optString("name").removePrefix("models/").trim()
+                            if (rawName.isBlank()) continue
+                            val lower = rawName.lowercase()
+                            if (lower.contains("embedding") || lower.contains("aqa") || lower.contains("imagen") || lower.contains("veo")) {
+                                continue
+                            }
+                            val displayName = obj.optString("displayName").ifBlank { rawName }
+                            val desc = obj.optString("description").trim()
+                            val inLimit = obj.optInt("inputTokenLimit", 0)
+                            val outLimit = obj.optInt("outputTokenLimit", 0)
+                            val isRecommended = rawName in setOf(
+                                "gemini-2.5-flash",
+                                "gemini-2.5-pro",
+                                "gemini-2.5-flash-lite",
+                                "gemini-2.0-flash"
+                            )
+                            collected[rawName] = GeminiModelInfo(
+                                id = rawName,
+                                displayName = displayName,
+                                description = desc,
+                                inputTokenLimit = inLimit,
+                                outputTokenLimit = outLimit,
+                                isRecommended = isRecommended
+                            )
+                        }
+                        pageToken = root.optString("nextPageToken").takeIf { it.isNotBlank() }
+                    }
+                    pages++
+                } while (pageToken != null && pages < 5)
+
+                val sorted = collected.values.sortedWith(
+                    compareByDescending<GeminiModelInfo> { it.isRecommended }
+                        .thenByDescending { it.id.startsWith("gemini-2.5") || it.id.startsWith("gemini-3") }
+                        .thenBy { it.id }
+                )
+                if (sorted.isEmpty()) Result.success(FALLBACK_MODELS)
+                else Result.success(sorted)
+            } catch (e: Exception) {
+                Result.failure(mapNetworkError(e))
+            }
+        }
 
     /**
      * Validates the API key against Google Gemini API and returns the working model ID.

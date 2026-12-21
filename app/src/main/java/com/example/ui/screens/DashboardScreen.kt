@@ -145,6 +145,9 @@ fun DashboardScreen(
     availableUpdate: ReleaseInfo? = null,
     onOpenUpdate: () -> Unit = {},
     onDismissUpdate: () -> Unit = {},
+    userName: String = "",
+    userPhotoUrl: String = "",
+    isSignedIn: Boolean = false,
     modifier: Modifier = Modifier
 ) {
     val tokens = LocalGlassTokens.current
@@ -247,11 +250,12 @@ fun DashboardScreen(
                             onClick = onOpenSettings,
                             modifier = Modifier.testTag("home_settings_button")
                         ) {
-                            Icon(
-                                Icons.Rounded.Settings,
-                                contentDescription = strings.navSettings,
-                                tint = tokens.textPrimary,
-                                modifier = Modifier.size(20.dp)
+                            com.example.ui.components.UserAvatar(
+                                displayName = userName.ifBlank { if (isSignedIn) strings.appName else strings.localOfflineAccountLabel },
+                                photoUrl = userPhotoUrl,
+                                size = 32.dp,
+                                borderColor = if (isSignedIn) tokens.online.copy(alpha = 0.65f) else tokens.primary.copy(alpha = 0.30f),
+                                contentDescription = strings.navSettings
                             )
                         }
                     }

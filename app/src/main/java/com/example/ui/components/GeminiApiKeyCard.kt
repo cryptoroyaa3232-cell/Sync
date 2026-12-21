@@ -6,33 +6,47 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.ErrorOutline
+import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.Key
+import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.Star
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -45,12 +59,16 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.example.ai.GeminiAgentController
+import com.example.ai.GeminiModelInfo
 import com.example.data.model.AppLanguage
 import com.example.ui.theme.FocusRadius
 import com.example.ui.theme.LocalAppLanguage
 import com.example.ui.theme.LocalGlassTokens
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun GeminiApiKeyCard(
     savedApiKey: String,
@@ -62,13 +80,22 @@ fun GeminiApiKeyCard(
     onTestKey: (key: String, model: String) -> Unit,
     onClearKey: () -> Unit,
     onOpenAssistant: () -> Unit,
+    availableModels: List<GeminiModelInfo> = GeminiAgentController.FALLBACK_MODELS,
+    isLoadingModels: Boolean = false,
+    modelsError: String? = null,
+    onFetchModels: (apiKey: String) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val tokens = LocalGlassTokens.current
     val isFa = LocalAppLanguage.current == AppLanguage.FA
     var keyDraft by remember(savedApiKey) { mutableStateOf(savedApiKey) }
-    var modelDraft by remember(savedModel) { mutableStateOf(savedModel.ifBlank { "gemini-2.5-flash" }) }
+    var modelDraft by remember(savedModel) { mutableStateOf(savedModel.ifBlank { GeminiAgentController.DEFAULT_MODEL }) }
     var showKey by remember { mutableStateOf(false) }
+    var showModelPicker by remember { mutableStateOf(false) }
+
+    val selectedModelInfo = remember(availableModels, modelDraft) {
+        availableModels.firstOrNull { it.id == modelDraft }
+    }
 
     FocusCard(
         modifier = modifier.fillMaxWidth(),
@@ -98,7 +125,7 @@ fun GeminiApiKeyCard(
                 )
                 Text(
                     text = if (savedApiKey.isNotBlank()) {
-                        if (isFa) "کلید روی همین دستگاه ذخیره شده (دسترسی کامل با تایید شما)" else "Key saved locally (full control with confirmation)"
+                        if (isFa) "کلید ذخیره شده (دسترسی کامل با تایید شما)" else "Key saved locally (full control with confirmation)"
                     } else {
                         if (isFa) "برای مدیریت کامل برنامه با هوش مصنوعی کلید را وارد کنید" else "Add your key to enable full-app AI control"
                     },
@@ -112,7 +139,7 @@ fun GeminiApiKeyCard(
 
         OutlinedTextField(
             value = keyDraft,
-            onValueChange = { keyDraft = com.example.ai.GeminiAgentController.sanitizeApiKey(it) },
+            onValueChange = { keyDraft = GeminiAgentController.sanitizeApiKey(it) },
             label = { Text(if (isFa) "کلید جمینای" else "Gemini API key") },
             placeholder = { Text("AIza...") },
             singleLine = true,
@@ -133,43 +160,78 @@ fun GeminiApiKeyCard(
                 )
             },
             shape = RoundedCornerShape(FocusRadius.md),
-            modifier = Modifier.fillMaxWidth().testTag("gemini_api_key_input")
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("gemini_api_key_input")
         )
 
         Spacer(Modifier.height(10.dp))
 
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        // Full searchable model selector row
+        Surface(
+            shape = RoundedCornerShape(FocusRadius.md),
+            color = tokens.tileSurface,
+            border = BorderStroke(1.dp, tokens.glassBorder),
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(FocusRadius.md))
+                .clickable {
+                    showModelPicker = true
+                    if (keyDraft.length >= 16) onFetchModels(keyDraft)
+                }
+                .testTag("gemini_model_picker_button")
         ) {
-            listOf(
-                "gemini-2.5-flash" to if (isFa) "2.5 سریع" else "2.5 Flash",
-                "gemini-2.0-flash" to if (isFa) "2.0 پایدار" else "2.0 Flash",
-                "gemini-2.5-pro" to if (isFa) "2.5 دقیق" else "2.5 Pro"
-            ).forEach { (modelId, label) ->
-                val selected = modelDraft == modelId
-                Surface(
-                    shape = CircleShape,
-                    color = if (selected) tokens.primary else tokens.tileSurface,
-                    border = BorderStroke(1.dp, if (selected) tokens.primary else tokens.glassBorder),
-                    modifier = Modifier
-                        .weight(1f)
-                        .clip(CircleShape)
-                        .clickable { modelDraft = modelId }
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = 14.dp, end = 6.dp, top = 10.dp, bottom = 10.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = if (isFa) "مدل فعال جمینای (${availableModels.size} مدل)" else "Active Gemini model (${availableModels.size} models)",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = tokens.textMuted
+                    )
+                    Spacer(Modifier.height(2.dp))
+                    Text(
+                        text = selectedModelInfo?.displayName ?: modelDraft,
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = tokens.textPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = modelDraft,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = tokens.primary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                IconButton(
+                    onClick = { onFetchModels(keyDraft) },
+                    enabled = !isLoadingModels && keyDraft.isNotBlank(),
+                    modifier = Modifier.testTag("gemini_refresh_models_button")
                 ) {
-                    Box(
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 10.dp),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Text(
-                            text = label,
-                            style = MaterialTheme.typography.labelSmall,
-                            fontWeight = FontWeight.Bold,
-                            color = if (selected) MaterialTheme.colorScheme.onPrimary else tokens.textPrimary,
-                            maxLines = 1
+                    if (isLoadingModels) {
+                        CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp, color = tokens.primary)
+                    } else {
+                        Icon(
+                            imageVector = Icons.Rounded.Refresh,
+                            contentDescription = if (isFa) "دریافت لیست زنده مدل‌ها" else "Refresh live models",
+                            tint = if (keyDraft.isNotBlank()) tokens.primary else tokens.textMuted,
+                            modifier = Modifier.size(20.dp)
                         )
                     }
                 }
+                Icon(
+                    imageVector = Icons.Rounded.ExpandMore,
+                    contentDescription = null,
+                    tint = tokens.textSecondary,
+                    modifier = Modifier.padding(end = 6.dp).size(20.dp)
+                )
             }
         }
 
@@ -204,7 +266,10 @@ fun GeminiApiKeyCard(
                 enabled = keyDraft.isNotBlank(),
                 shape = CircleShape,
                 colors = ButtonDefaults.buttonColors(containerColor = tokens.primary),
-                modifier = Modifier.weight(1f).testTag("gemini_save_key_button")
+                modifier = Modifier
+                    .weight(1f)
+                    .height(48.dp)
+                    .testTag("gemini_save_key_button")
             ) {
                 Text(if (isFa) "ذخیره کلید" else "Save Key", fontWeight = FontWeight.Bold)
             }
@@ -212,7 +277,10 @@ fun GeminiApiKeyCard(
                 onClick = { onTestKey(keyDraft, modelDraft) },
                 enabled = keyDraft.isNotBlank() && !isTesting,
                 shape = CircleShape,
-                modifier = Modifier.weight(1f).testTag("gemini_test_key_button")
+                modifier = Modifier
+                    .weight(1f)
+                    .height(48.dp)
+                    .testTag("gemini_test_key_button")
             ) {
                 if (isTesting) {
                     CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
@@ -235,7 +303,10 @@ fun GeminiApiKeyCard(
         OutlinedButton(
             onClick = onOpenAssistant,
             shape = CircleShape,
-            modifier = Modifier.fillMaxWidth().testTag("gemini_open_assistant_from_settings")
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(48.dp)
+                .testTag("gemini_open_assistant_from_settings")
         ) {
             Icon(Icons.Rounded.AutoAwesome, contentDescription = null, modifier = Modifier.size(18.dp), tint = tokens.primary)
             Spacer(Modifier.width(6.dp))
@@ -244,6 +315,266 @@ fun GeminiApiKeyCard(
                 fontWeight = FontWeight.Bold,
                 color = tokens.primary
             )
+        }
+    }
+
+    if (showModelPicker) {
+        GeminiModelPickerSheet(
+            models = availableModels,
+            selectedModelId = modelDraft,
+            isLoading = isLoadingModels,
+            errorMessage = modelsError,
+            hasApiKey = keyDraft.length >= 16,
+            isFa = isFa,
+            onRefresh = { onFetchModels(keyDraft) },
+            onSelectModel = { picked ->
+                modelDraft = picked
+                showModelPicker = false
+            },
+            onDismiss = { showModelPicker = false }
+        )
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun GeminiModelPickerSheet(
+    models: List<GeminiModelInfo>,
+    selectedModelId: String,
+    isLoading: Boolean,
+    errorMessage: String?,
+    hasApiKey: Boolean,
+    isFa: Boolean,
+    onRefresh: () -> Unit,
+    onSelectModel: (String) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val tokens = LocalGlassTokens.current
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    var searchQuery by remember { mutableStateOf("") }
+
+    val filtered = remember(models, searchQuery) {
+        val q = searchQuery.trim().lowercase()
+        if (q.isEmpty()) models
+        else models.filter {
+            it.id.lowercase().contains(q) ||
+                it.displayName.lowercase().contains(q) ||
+                it.description.lowercase().contains(q)
+        }
+    }
+    val canApplyCustom = searchQuery.trim().length >= 5 &&
+        models.none { it.id.equals(searchQuery.trim(), ignoreCase = true) }
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        containerColor = tokens.glassSurface,
+        contentColor = tokens.textPrimary
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp)
+                .padding(bottom = 24.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = if (isFa) "انتخاب مدل جمینای" else "Choose Gemini model",
+                        style = MaterialTheme.typography.titleLarge,
+                        fontWeight = FontWeight.Bold,
+                        color = tokens.textPrimary
+                    )
+                    Text(
+                        text = if (hasApiKey) {
+                            if (isFa) "لیست زنده از API گوگل (${models.size} مدل)" else "Live catalog from Google API (${models.size} models)"
+                        } else {
+                            if (isFa) "لیست پیش‌فرض آفلاین (برای دریافت زنده کلید را وارد کنید)" else "Offline catalog (add API key for live list)"
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = tokens.textSecondary
+                    )
+                }
+                IconButton(
+                    onClick = onRefresh,
+                    enabled = !isLoading && hasApiKey
+                ) {
+                    if (isLoading) {
+                        CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp, color = tokens.primary)
+                    } else {
+                        Icon(
+                            imageVector = Icons.Rounded.Refresh,
+                            contentDescription = if (isFa) "به‌روزرسانی لیست" else "Refresh list",
+                            tint = if (hasApiKey) tokens.primary else tokens.textMuted
+                        )
+                    }
+                }
+            }
+
+            OutlinedTextField(
+                value = searchQuery,
+                onValueChange = { searchQuery = it },
+                placeholder = {
+                    Text(if (isFa) "جستجو بین مدل‌ها (مثلاً flash، pro، 2.5)..." else "Search models (e.g. flash, pro, 2.5)...")
+                },
+                leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null) },
+                trailingIcon = {
+                    if (searchQuery.isNotEmpty()) {
+                        IconButton(onClick = { searchQuery = "" }) {
+                            Icon(Icons.Rounded.Close, contentDescription = if (isFa) "پاک کردن" else "Clear")
+                        }
+                    }
+                },
+                singleLine = true,
+                shape = CircleShape,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("gemini_model_search_input")
+            )
+
+            if (!errorMessage.isNullOrBlank()) {
+                Surface(
+                    shape = RoundedCornerShape(FocusRadius.md),
+                    color = tokens.danger.copy(alpha = 0.12f),
+                    border = BorderStroke(1.dp, tokens.danger.copy(alpha = 0.3f)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(Icons.Rounded.ErrorOutline, contentDescription = null, tint = tokens.danger, modifier = Modifier.size(18.dp))
+                        Text(
+                            text = errorMessage,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = tokens.danger,
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                }
+            }
+
+            if (canApplyCustom) {
+                Surface(
+                    shape = RoundedCornerShape(FocusRadius.md),
+                    color = tokens.primarySoft,
+                    border = BorderStroke(1.dp, tokens.primary.copy(alpha = 0.35f)),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(FocusRadius.md))
+                        .clickable { onSelectModel(GeminiAgentController.normalizeModel(searchQuery)) }
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Icon(Icons.Rounded.AutoAwesome, contentDescription = null, tint = tokens.primary, modifier = Modifier.size(18.dp))
+                        Text(
+                            text = if (isFa) "استفاده از شناسه دلخواه: ${searchQuery.trim()}" else "Use custom model ID: ${searchQuery.trim()}",
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.Bold,
+                            color = tokens.primary
+                        )
+                    }
+                }
+            }
+
+            LazyColumn(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 400.dp),
+                contentPadding = PaddingValues(vertical = 4.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                if (filtered.isEmpty() && !isLoading) {
+                    item {
+                        Text(
+                            text = if (isFa) "مدلی با این عبارت پیدا نشد." else "No matching models found.",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = tokens.textMuted,
+                            modifier = Modifier.padding(vertical = 20.dp)
+                        )
+                    }
+                } else {
+                    items(filtered, key = { it.id }) { info ->
+                        val selected = info.id == selectedModelId
+                        Surface(
+                            shape = RoundedCornerShape(FocusRadius.md),
+                            color = if (selected) tokens.primarySoft else tokens.tileSurface,
+                            border = BorderStroke(1.dp, if (selected) tokens.primary else tokens.glassBorder),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(FocusRadius.md))
+                                .clickable { onSelectModel(info.id) }
+                                .testTag("gemini_model_option_${info.id}")
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 14.dp, vertical = 12.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        Text(
+                                            text = info.displayName,
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            fontWeight = FontWeight.Bold,
+                                            color = if (selected) tokens.primary else tokens.textPrimary,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f, fill = false)
+                                        )
+                                        if (info.isRecommended) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.Star,
+                                                contentDescription = if (isFa) "پیشنهادی" else "Recommended",
+                                                tint = tokens.warning,
+                                                modifier = Modifier.size(14.dp)
+                                            )
+                                        }
+                                    }
+                                    Text(
+                                        text = info.id,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = tokens.textSecondary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    if (info.inputTokenLimit > 0 || info.outputTokenLimit > 0) {
+                                        val inK = info.inputTokenLimit / 1000
+                                        val outK = info.outputTokenLimit / 1000
+                                        Text(
+                                            text = if (isFa) "ورودی ${inK}K • خروجی ${outK}K توکن" else "In ${inK}K • Out ${outK}K tokens",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = tokens.textMuted
+                                        )
+                                    }
+                                }
+                                if (selected) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Check,
+                                        contentDescription = null,
+                                        tint = tokens.primary,
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            HorizontalDivider(color = tokens.divider)
         }
     }
 }

@@ -2,7 +2,9 @@ package com.example.enforcement
 
 import android.content.Intent
 import android.os.Bundle
+import android.graphics.Color as AndroidColor
 import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -57,6 +59,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -98,7 +101,10 @@ class BlockShieldActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        enableEdgeToEdge()
+        enableEdgeToEdge(
+            statusBarStyle = SystemBarStyle.dark(AndroidColor.BLACK),
+            navigationBarStyle = SystemBarStyle.dark(AndroidColor.BLACK)
+        )
         readExtras(intent)
 
         val prefsStore = LocalPreferencesStore(applicationContext)
@@ -319,216 +325,257 @@ fun BlockShieldScreenContent(
     }
 
     val canOfferExtension = !isStrictLocked && reason != BlockReason.DEVICE_LOCKED
+    val amoledBg = Color.Black
+    val amoledCard = Color(0xFF0A0A0C)
+    val amoledSubtle = Color(0xFF141418)
+    val amoledHairline = Color.White.copy(alpha = 0.14f)
+    val amoledTextPrimary = Color.White
+    val amoledTextSecondary = Color(0xFFA1A1AA)
+    val amoledTextMuted = Color(0xFF71717A)
 
-    FocusSurfaceBackground {
-        Box(
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(amoledBg)
+            .statusBarsPadding()
+            .navigationBarsPadding()
+            .padding(20.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Surface(
+            shape = RoundedCornerShape(FocusRadius.hero),
+            color = amoledCard,
+            border = BorderStroke(1.dp, amoledHairline),
+            shadowElevation = 0.dp,
             modifier = Modifier
-                .fillMaxSize()
-                .statusBarsPadding()
-                .navigationBarsPadding()
-                .padding(20.dp),
-            contentAlignment = Alignment.Center
+                .widthIn(max = 420.dp)
+                .fillMaxWidth()
         ) {
-            Surface(
-                shape = RoundedCornerShape(FocusRadius.hero),
-                color = MaterialTheme.colorScheme.surfaceContainerLow,
-                border = BorderStroke(1.dp, accent.copy(alpha = 0.28f)),
-                shadowElevation = 10.dp,
+            Column(
                 modifier = Modifier
-                    .widthIn(max = 440.dp)
                     .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 24.dp, vertical = 28.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(14.dp)
             ) {
-                Column(
+                Box(
                     modifier = Modifier
-                        .fillMaxWidth()
-                        .verticalScroll(rememberScrollState())
-                        .padding(24.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(14.dp)
+                        .size(68.dp)
+                        .clip(CircleShape)
+                        .background(amoledSubtle)
+                        .clip(CircleShape),
+                    contentAlignment = Alignment.Center
                 ) {
-                    Box(
-                        modifier = Modifier
-                            .size(72.dp)
-                            .clip(CircleShape)
-                            .background(accent.copy(alpha = 0.14f)),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(
-                            imageVector = icon,
-                            contentDescription = null,
-                            tint = accent,
-                            modifier = Modifier.size(36.dp)
-                        )
-                    }
-
-                    Text(
-                        text = titleText,
-                        style = MaterialTheme.typography.headlineSmall,
-                        fontWeight = FontWeight.Bold,
-                        color = tokens.textPrimary,
-                        textAlign = TextAlign.Center
-                    )
                     Surface(
                         shape = CircleShape,
-                        color = MaterialTheme.colorScheme.surfaceContainer
+                        color = amoledSubtle,
+                        border = BorderStroke(1.dp, accent.copy(alpha = 0.35f)),
+                        modifier = Modifier.size(68.dp)
                     ) {
-                        Text(
-                            text = appLabel,
-                            style = MaterialTheme.typography.labelLarge,
-                            fontWeight = FontWeight.SemiBold,
-                            color = tokens.textSecondary,
-                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp)
-                        )
-                    }
-                    Text(
-                        text = detailText,
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = tokens.textSecondary,
-                        textAlign = TextAlign.Center
-                    )
-
-                    if (!errorMessage.isNullOrBlank()) {
-                        Surface(
-                            shape = RoundedCornerShape(FocusRadius.md),
-                            color = tokens.danger.copy(alpha = 0.12f),
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Text(
-                                text = errorMessage,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = tokens.danger,
-                                textAlign = TextAlign.Center,
-                                modifier = Modifier.padding(12.dp)
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = icon,
+                                contentDescription = null,
+                                tint = amoledTextPrimary,
+                                modifier = Modifier.size(32.dp)
                             )
                         }
                     }
+                }
 
-                    Spacer(modifier = Modifier.height(2.dp))
+                Text(
+                    text = titleText,
+                    style = MaterialTheme.typography.headlineSmall,
+                    fontWeight = FontWeight.Bold,
+                    color = amoledTextPrimary,
+                    textAlign = TextAlign.Center
+                )
+                Surface(
+                    shape = CircleShape,
+                    color = amoledSubtle,
+                    border = BorderStroke(1.dp, amoledHairline)
+                ) {
+                    Text(
+                        text = appLabel,
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.SemiBold,
+                        color = amoledTextSecondary,
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp)
+                    )
+                }
+                Text(
+                    text = detailText,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = amoledTextSecondary,
+                    textAlign = TextAlign.Center
+                )
 
-                    Button(
-                        onClick = onGoHome,
-                        shape = CircleShape,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(52.dp)
-                            .testTag("shield_go_home_button")
+                if (!errorMessage.isNullOrBlank()) {
+                    Surface(
+                        shape = RoundedCornerShape(FocusRadius.md),
+                        color = Color(0xFF1F1215),
+                        border = BorderStroke(1.dp, tokens.danger.copy(alpha = 0.38f)),
+                        modifier = Modifier.fillMaxWidth()
                     ) {
-                        Icon(Icons.Rounded.Home, contentDescription = null, modifier = Modifier.size(20.dp))
-                        Spacer(modifier = Modifier.width(8.dp))
                         Text(
-                            text = if (isFa) "بازگشت به خانه" else "Go home",
-                            style = MaterialTheme.typography.titleSmall,
-                            fontWeight = FontWeight.Bold
+                            text = errorMessage,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = Color(0xFFFFB4B8),
+                            textAlign = TextAlign.Center,
+                            modifier = Modifier.padding(12.dp)
                         )
                     }
+                }
 
-                    if (canOfferExtension) {
-                        if (alreadyExtendedToday) {
-                            Surface(
-                                shape = CircleShape,
-                                color = tokens.warning.copy(alpha = 0.12f)
+                Spacer(modifier = Modifier.height(6.dp))
+
+                Button(
+                    onClick = onGoHome,
+                    shape = CircleShape,
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = Color.White,
+                        contentColor = Color.Black
+                    ),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(52.dp)
+                        .testTag("shield_go_home_button")
+                ) {
+                    Icon(Icons.Rounded.Home, contentDescription = null, modifier = Modifier.size(20.dp))
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(
+                        text = if (isFa) "بازگشت به خانه" else "Go home",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+
+                if (canOfferExtension) {
+                    if (alreadyExtendedToday) {
+                        Surface(
+                            shape = CircleShape,
+                            color = amoledSubtle,
+                            border = BorderStroke(1.dp, amoledHairline)
+                        ) {
+                            Text(
+                                text = if (isFa) "تمدید یک‌باره امروز برای این برنامه استفاده شده" else "One-time extension already used today",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = amoledTextSecondary,
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp)
+                            )
+                        }
+                    } else if (!showExtensionPanel) {
+                        OutlinedButton(
+                            onClick = { showExtensionPanel = true },
+                            shape = CircleShape,
+                            border = BorderStroke(1.dp, Color.White.copy(alpha = 0.24f)),
+                            colors = ButtonDefaults.outlinedButtonColors(contentColor = amoledTextPrimary),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(48.dp)
+                                .testTag("shield_show_extension_button")
+                        ) {
+                            Icon(Icons.Rounded.MoreTime, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(
+                                text = if (isFa) "تمدید یک‌باره (سهمیه هفتگی)" else "One-time extension",
+                                fontWeight = FontWeight.Medium
+                            )
+                        }
+                    } else {
+                        Surface(
+                            shape = RoundedCornerShape(FocusRadius.lg),
+                            color = amoledSubtle,
+                            border = BorderStroke(1.dp, amoledHairline),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(14.dp),
+                                verticalArrangement = Arrangement.spacedBy(10.dp)
                             ) {
                                 Text(
-                                    text = if (isFa) "تمدید یک‌باره امروز برای این برنامه استفاده شده" else "One-time extension already used today",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = tokens.warning,
-                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp)
+                                    text = if (isFa) "مدت تمدید را انتخاب کنید (یک بار در روز)" else "Choose extension (once per day)",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = FontWeight.Bold,
+                                    color = amoledTextPrimary
                                 )
-                            }
-                        } else if (!showExtensionPanel) {
-                            OutlinedButton(
-                                onClick = { showExtensionPanel = true },
-                                shape = CircleShape,
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .height(48.dp)
-                                    .testTag("shield_show_extension_button")
-                            ) {
-                                Icon(Icons.Rounded.MoreTime, contentDescription = null, modifier = Modifier.size(18.dp))
-                                Spacer(modifier = Modifier.width(8.dp))
-                                Text(
-                                    text = if (isFa) "تمدید یک‌باره (سهمیه هفتگی)" else "One-time extension",
-                                    fontWeight = FontWeight.SemiBold
-                                )
-                            }
-                        } else {
-                            Surface(
-                                shape = RoundedCornerShape(FocusRadius.lg),
-                                color = MaterialTheme.colorScheme.surfaceContainer,
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
-                                Column(
-                                    modifier = Modifier.padding(14.dp),
-                                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                                FlowRow(
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp)
                                 ) {
-                                    Text(
-                                        text = if (isFa) "مدت تمدید را انتخاب کنید (یک بار در روز)" else "Choose extension (once per day)",
-                                        style = MaterialTheme.typography.labelLarge,
-                                        fontWeight = FontWeight.Bold,
-                                        color = tokens.textPrimary
-                                    )
-                                    FlowRow(
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                        verticalArrangement = Arrangement.spacedBy(8.dp)
-                                    ) {
-                                        ExtensionTier.entries.forEach { tier ->
-                                            val remaining = quotaState.remainingFor(tier, weekKey)
-                                            val limit = quotaState.config.limitFor(tier)
-                                            val enabled = remaining > 0
-                                            val selected = selectedTier == tier
-                                            Surface(
-                                                shape = CircleShape,
+                                    ExtensionTier.entries.forEach { tier ->
+                                        val remaining = quotaState.remainingFor(tier, weekKey)
+                                        val limit = quotaState.config.limitFor(tier)
+                                        val enabled = remaining > 0
+                                        val selected = selectedTier == tier
+                                        Surface(
+                                            shape = CircleShape,
+                                            color = when {
+                                                selected && enabled -> Color.White
+                                                enabled -> amoledCard
+                                                else -> Color(0xFF0A0A0C)
+                                            },
+                                            border = BorderStroke(
+                                                1.dp,
+                                                if (selected && enabled) Color.White else amoledHairline
+                                            ),
+                                            modifier = Modifier
+                                                .clip(CircleShape)
+                                                .clickable(enabled = enabled) { selectedTier = tier }
+                                                .testTag("ext_tier_${tier.name.lowercase()}")
+                                        ) {
+                                            Text(
+                                                text = "${tier.label(isFa)} ($remaining/$limit)",
+                                                style = MaterialTheme.typography.labelMedium,
+                                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
                                                 color = when {
-                                                    selected && enabled -> tokens.primary
-                                                    enabled -> MaterialTheme.colorScheme.surfaceContainerLow
-                                                    else -> MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.5f)
+                                                    selected && enabled -> Color.Black
+                                                    enabled -> amoledTextPrimary
+                                                    else -> amoledTextMuted
                                                 },
-                                                border = if (selected && enabled) null else BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                                                modifier = Modifier
-                                                    .clip(CircleShape)
-                                                    .clickable(enabled = enabled) { selectedTier = tier }
-                                                    .testTag("ext_tier_${tier.name.lowercase()}")
-                                            ) {
-                                                Text(
-                                                    text = "${tier.label(isFa)} ($remaining/$limit)",
-                                                    style = MaterialTheme.typography.labelMedium,
-                                                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                                                    color = when {
-                                                        selected && enabled -> MaterialTheme.colorScheme.onPrimary
-                                                        enabled -> tokens.textPrimary
-                                                        else -> tokens.textMuted
-                                                    },
-                                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp)
-                                                )
-                                            }
+                                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp)
+                                            )
                                         }
                                     }
+                                }
 
-                                    OutlinedTextField(
-                                        value = reasonInput,
-                                        onValueChange = { reasonInput = it },
-                                        singleLine = true,
-                                        label = { Text(if (isFa) "دلیل (اختیاری)" else "Reason (optional)") },
-                                        shape = CircleShape,
-                                        modifier = Modifier.fillMaxWidth()
+                                OutlinedTextField(
+                                    value = reasonInput,
+                                    onValueChange = { reasonInput = it },
+                                    singleLine = true,
+                                    label = { Text(if (isFa) "دلیل (اختیاری)" else "Reason (optional)", color = amoledTextSecondary) },
+                                    shape = CircleShape,
+                                    colors = androidx.compose.material3.OutlinedTextFieldDefaults.colors(
+                                        focusedTextColor = amoledTextPrimary,
+                                        unfocusedTextColor = amoledTextPrimary,
+                                        focusedBorderColor = Color.White,
+                                        unfocusedBorderColor = amoledHairline,
+                                        cursorColor = Color.White
+                                    ),
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+
+                                val selectedRemaining = quotaState.remainingFor(selectedTier, weekKey)
+                                Button(
+                                    onClick = { onGrantExtension(selectedTier, reasonInput) },
+                                    enabled = selectedRemaining > 0,
+                                    shape = CircleShape,
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = Color.White,
+                                        contentColor = Color.Black,
+                                        disabledContainerColor = Color(0xFF27272A),
+                                        disabledContentColor = amoledTextMuted
+                                    ),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(48.dp)
+                                        .testTag("shield_confirm_extension_button")
+                                ) {
+                                    Text(
+                                        text = if (isFa) "تأیید تمدید ${selectedTier.labelFa}" else "Grant ${selectedTier.labelEn}",
+                                        fontWeight = FontWeight.Bold
                                     )
-
-                                    val selectedRemaining = quotaState.remainingFor(selectedTier, weekKey)
-                                    Button(
-                                        onClick = { onGrantExtension(selectedTier, reasonInput) },
-                                        enabled = selectedRemaining > 0,
-                                        shape = CircleShape,
-                                        colors = ButtonDefaults.buttonColors(containerColor = tokens.warning),
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .height(48.dp)
-                                            .testTag("shield_confirm_extension_button")
-                                    ) {
-                                        Text(
-                                            text = if (isFa) "تأیید تمدید ${selectedTier.labelFa}" else "Grant ${selectedTier.labelEn}",
-                                            fontWeight = FontWeight.Bold
-                                        )
-                                    }
                                 }
                             }
                         }

@@ -121,6 +121,7 @@ private enum class SettingsPage {
 fun SettingsScreen(
     userEmail: String,
     userName: String,
+    userPhotoUrl: String = "",
     isSignedIn: Boolean = true,
     prefs: AppPreferences,
     hasUsagePermission: Boolean,
@@ -172,6 +173,10 @@ fun SettingsScreen(
     onTestGeminiKey: (String, String) -> Unit = { _, _ -> },
     onClearGeminiKey: () -> Unit = {},
     onOpenGeminiAssistant: () -> Unit = {},
+    availableGeminiModels: List<com.example.ai.GeminiModelInfo> = com.example.ai.GeminiAgentController.FALLBACK_MODELS,
+    isLoadingGeminiModels: Boolean = false,
+    geminiModelsError: String? = null,
+    onFetchGeminiModels: (String) -> Unit = {},
     onRequestRoleSwitch: () -> Unit = {},
     onRequestChangePin: () -> Unit = {},
     openAiKeyInitially: Boolean = false,
@@ -262,7 +267,11 @@ fun SettingsScreen(
                                 onSaveKey = onSaveGeminiKey,
                                 onTestKey = onTestGeminiKey,
                                 onClearKey = onClearGeminiKey,
-                                onOpenAssistant = onOpenGeminiAssistant
+                                onOpenAssistant = onOpenGeminiAssistant,
+                                availableModels = availableGeminiModels,
+                                isLoadingModels = isLoadingGeminiModels,
+                                modelsError = geminiModelsError,
+                                onFetchModels = onFetchGeminiModels
                             )
                         }
                     }
@@ -296,10 +305,10 @@ fun SettingsScreen(
                         modifier = Modifier
                             .fillMaxSize()
                             .widthIn(max = 720.dp),
-                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
+                        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 14.dp, bottom = 112.dp),
                         verticalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
-                        // EXACT Account Card with soft red sign-out pill
+                        // Full User Profile Card (Google photo avatar / initials fallback + role badge)
                         item {
                             SettingsCard {
                                 Row(
@@ -308,22 +317,17 @@ fun SettingsScreen(
                                         .padding(horizontal = 16.dp, vertical = 16.dp),
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
-                                    Box(
-                                        modifier = Modifier
-                                            .size(48.dp)
-                                            .clip(CircleShape)
-                                            .background(tokens.primary.copy(alpha = 0.14f)),
-                                        contentAlignment = Alignment.Center
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.Rounded.Person,
-                                            contentDescription = null,
-                                            tint = tokens.primary,
-                                            modifier = Modifier.size(26.dp)
-                                        )
-                                    }
+                                    com.example.ui.components.UserAvatar(
+                                        displayName = userName.ifBlank {
+                                            if (isSignedIn) strings.appName else strings.localOfflineAccountLabel
+                                        },
+                                        photoUrl = userPhotoUrl,
+                                        size = 54.dp,
+                                        borderColor = if (isSignedIn) tokens.online.copy(alpha = 0.55f) else tokens.primary.copy(alpha = 0.30f),
+                                        contentDescription = userName
+                                    )
                                     Spacer(modifier = Modifier.width(12.dp))
-                                    Column(modifier = Modifier.weight(1f)) {
+                                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                                         Text(
                                             text = userName.ifBlank {
                                                 if (isSignedIn) strings.appName else strings.localOfflineAccountLabel
@@ -342,6 +346,21 @@ fun SettingsScreen(
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis
                                         )
+                                        Surface(
+                                            shape = CircleShape,
+                                            color = if (isSignedIn) tokens.online.copy(alpha = 0.14f) else tokens.primarySoft,
+                                            modifier = Modifier.padding(top = 4.dp)
+                                        ) {
+                                            Text(
+                                                text = if (isSignedIn) "$roleLabel • ${if (isFa) "همگام گوگل" else "Google Sync"}" else roleLabel,
+                                                style = MaterialTheme.typography.labelSmall,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = if (isSignedIn) tokens.online else tokens.primary,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                                            )
+                                        }
                                     }
                                     Spacer(modifier = Modifier.width(8.dp))
                                     if (isSignedIn) {

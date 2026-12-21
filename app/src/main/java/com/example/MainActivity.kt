@@ -120,6 +120,7 @@ import com.example.ui.screens.AuthScreen
 import com.example.ui.screens.attemptAutoSignIn
 import com.example.ui.screens.BlockShieldDialog
 import com.example.ui.screens.DashboardScreen
+import com.example.ui.screens.DevicesHubScreen
 import com.example.ui.screens.DevicesScreen
 import com.example.ui.screens.FocusScreen
 import com.example.ui.screens.LimitsScreen
@@ -362,6 +363,7 @@ private fun FocusSyncAppRoot() {
                                 updateManager = updateManager,
                                 userEmail = user?.email.orEmpty(),
                                 userName = user?.displayName ?: strings.localOfflineAccountLabel,
+                                userPhotoUrl = user?.photoUrl?.toString().orEmpty(),
                                 isSignedIn = user != null,
                                 onRequestSignIn = { showExplicitSignIn = true }
                             )
@@ -386,6 +388,7 @@ private fun FocusSyncMainShell(
     updateManager: AppUpdateManager,
     userEmail: String,
     userName: String,
+    userPhotoUrl: String = "",
     isSignedIn: Boolean = true,
     onRequestSignIn: () -> Unit = {}
 ) {
@@ -709,7 +712,10 @@ private fun FocusSyncMainShell(
                                                     },
                                                     onDismissUpdate = {
                                                         availableUpdate?.let { updateManager.dismissBannerForTag(it.tagName) }
-                                                    }
+                                                    },
+                                                    userName = userName,
+                                                    userPhotoUrl = userPhotoUrl,
+                                                    isSignedIn = isSignedIn
                                                 )
                                             }
 
@@ -795,31 +801,77 @@ private fun FocusSyncMainShell(
                                         coordinator.buildCurrentLanQrPayload()
                                     }
 
-                                    FamilySpaceScreen(
-                                        config = familyConfig,
-                                        lanServerRunning = lanServerRunning,
-                                        lanServerAddress = lanServerAddress,
-                                        lanQrPayload = qrPayload,
-                                        isLanBusy = isLanBusy,
-                                        lanError = lanError,
-                                        onGenerateInvite = coordinator::generateLanPairingOffer,
-                                        onPairChild = coordinator::pairChildViaLan,
-                                        onClearError = coordinator::clearLanError,
-                                        onSendCommand = coordinator::sendParentLanCommand,
-                                        onRemoveChild = coordinator::removeManagedChild,
-                                        onSyncChildNow = coordinator::syncChildNow,
-                                        onRequestRoleSwitch = {
-                                            if (familyConfig.deviceMode == DeviceMode.CHILD && familyConfig.hasParentPin) {
-                                                pinGateError = null
-                                                showPinGateForRole = true
-                                            } else {
-                                                showRoleChooser = true
-                                            }
+                                    val devicesState by viewModel.devicesState.collectAsStateWithLifecycle()
+                                    val groupsState by viewModel.groupsState.collectAsStateWithLifecycle()
+                                    val commandsState by viewModel.commandsState.collectAsStateWithLifecycle()
+                                    val tamperEventsState by viewModel.tamperEventsState.collectAsStateWithLifecycle()
+                                    val quotasState by viewModel.quotasState.collectAsStateWithLifecycle()
+                                    val activeHousehold by viewModel.activeHousehold.collectAsStateWithLifecycle()
+                                    val currentDeviceId by viewModel.currentDeviceId.collectAsStateWithLifecycle()
+                                    val activePairingToken by viewModel.activePairingToken.collectAsStateWithLifecycle()
+                                    val isPairingBusy by viewModel.isPairingBusy.collectAsStateWithLifecycle()
+                                    val pairingError by viewModel.pairingError.collectAsStateWithLifecycle()
+                                    val selectedDeviceApps by viewModel.selectedDeviceApps.collectAsStateWithLifecycle()
+
+                                    DevicesHubScreen(
+                                        deviceMode = familyConfig.deviceMode,
+                                        isSignedIn = isSignedIn,
+                                        userEmail = userEmail,
+                                        onRequestSignIn = onRequestSignIn,
+                                        onBack = { secondaryRoute = SecondaryRoute.NONE },
+                                        cloudContent = {
+                                            DevicesScreen(
+                                                devices = (devicesState as? UiState.Success)?.data.orEmpty(),
+                                                groups = (groupsState as? UiState.Success)?.data.orEmpty(),
+                                                commands = (commandsState as? UiState.Success)?.data.orEmpty(),
+                                                tamperEvents = (tamperEventsState as? UiState.Success)?.data.orEmpty(),
+                                                currentDeviceId = currentDeviceId,
+                                                household = activeHousehold,
+                                                sharedQuotas = (quotasState as? UiState.Success)?.data.orEmpty(),
+                                                activePairingToken = activePairingToken,
+                                                isPairingBusy = isPairingBusy,
+                                                pairingError = pairingError,
+                                                selectedDeviceApps = selectedDeviceApps,
+                                                onGenerateInvite = viewModel::generatePairingInvite,
+                                                onClearInvite = viewModel::clearPairingInvite,
+                                                onJoinHousehold = viewModel::joinHouseholdWithCodeOrQr,
+                                                onClearPairingError = viewModel::clearPairingError,
+                                                onInspectDeviceApps = viewModel::inspectDeviceApps,
+                                                onRenameDevice = viewModel::renameDevice,
+                                                onCreateGroup = viewModel::createGroup,
+                                                onSendCommand = viewModel::sendRemoteCommand,
+                                                onRemoveDevice = viewModel::removeDevice,
+                                                onBack = null
+                                            )
                                         },
-                                        onClearTamperLog = {
-                                            scope.launch { coordinator.lanStore.clearTamperEvents() }
-                                        },
-                                        onBack = { secondaryRoute = SecondaryRoute.NONE }
+                                        localFamilyContent = {
+                                            FamilySpaceScreen(
+                                                config = familyConfig,
+                                                lanServerRunning = lanServerRunning,
+                                                lanServerAddress = lanServerAddress,
+                                                lanQrPayload = qrPayload,
+                                                isLanBusy = isLanBusy,
+                                                lanError = lanError,
+                                                onGenerateInvite = coordinator::generateLanPairingOffer,
+                                                onPairChild = coordinator::pairChildViaLan,
+                                                onClearError = coordinator::clearLanError,
+                                                onSendCommand = coordinator::sendParentLanCommand,
+                                                onRemoveChild = coordinator::removeManagedChild,
+                                                onSyncChildNow = coordinator::syncChildNow,
+                                                onRequestRoleSwitch = {
+                                                    if (familyConfig.deviceMode == DeviceMode.CHILD && familyConfig.hasParentPin) {
+                                                        pinGateError = null
+                                                        showPinGateForRole = true
+                                                    } else {
+                                                        showRoleChooser = true
+                                                    }
+                                                },
+                                                onClearTamperLog = {
+                                                    scope.launch { coordinator.lanStore.clearTamperEvents() }
+                                                },
+                                                onBack = null
+                                            )
+                                        }
                                     )
                                 }
 
@@ -856,6 +908,9 @@ private fun FocusSyncMainShell(
                                     val isTestingGeminiKey by coordinator.isTestingGeminiKey.collectAsStateWithLifecycle()
                                     val geminiTestOk by coordinator.geminiKeyTestOk.collectAsStateWithLifecycle()
                                     val geminiTestMsg by coordinator.geminiKeyTestMsg.collectAsStateWithLifecycle()
+                                    val availableGeminiModels by coordinator.availableGeminiModels.collectAsStateWithLifecycle()
+                                    val isLoadingGeminiModels by coordinator.isLoadingGeminiModels.collectAsStateWithLifecycle()
+                                    val geminiModelsError by coordinator.geminiModelsError.collectAsStateWithLifecycle()
                                     val updateState by updateManager.state.collectAsStateWithLifecycle()
                                     val updateRepoSlug by updateManager.repoSlug.collectAsStateWithLifecycle()
                                     val updateLastCheckMs by updateManager.lastCheckMs.collectAsStateWithLifecycle()
@@ -863,6 +918,7 @@ private fun FocusSyncMainShell(
                                     SettingsScreen(
                                         userEmail = userEmail,
                                         userName = userName,
+                                        userPhotoUrl = userPhotoUrl,
                                         isSignedIn = isSignedIn,
                                         prefs = prefs,
                                         hasUsagePermission = hasUsagePerm,
@@ -923,6 +979,10 @@ private fun FocusSyncMainShell(
                                         onTestGeminiKey = coordinator::testGeminiApiKey,
                                         onClearGeminiKey = coordinator::clearGeminiApiKey,
                                         onOpenGeminiAssistant = { secondaryRoute = SecondaryRoute.AI_ASSISTANT },
+                                        availableGeminiModels = availableGeminiModels,
+                                        isLoadingGeminiModels = isLoadingGeminiModels,
+                                        geminiModelsError = geminiModelsError,
+                                        onFetchGeminiModels = coordinator::fetchGeminiModels,
                                         onRequestRoleSwitch = {
                                             if (familyConfig.deviceMode == DeviceMode.CHILD && familyConfig.hasParentPin) {
                                                 pinGateError = null
