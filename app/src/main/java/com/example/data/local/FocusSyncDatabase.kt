@@ -48,7 +48,11 @@ data class CachedPolicyEntity(
     val syncStatus: String = PolicySyncStatus.SYNCED,
     val localModifiedAtMs: Long = 0L,
     val targetDeviceIdsCsv: String = "",
-    val targetGroupId: String = ""
+    val targetGroupId: String = "",
+    val updatedByDeviceId: String = "",
+    val mutationId: String = "",
+    val isDeleted: Boolean = false,
+    val clientUpdatedAtEpochMs: Long = 0L
 ) {
     fun toAppPolicy(): AppPolicy = AppPolicy(
         id = policyId,
@@ -71,7 +75,11 @@ data class CachedPolicyEntity(
         holidayExempt = holidayExempt,
         strictLocked = strictLocked,
         enabled = enabled,
-        version = version
+        version = version,
+        updatedByDeviceId = updatedByDeviceId,
+        mutationId = mutationId,
+        isDeleted = isDeleted,
+        clientUpdatedAtEpochMs = clientUpdatedAtEpochMs
     )
 }
 
@@ -190,7 +198,7 @@ data class SyncMetadataEntity(
 
 @Dao
 interface PolicyCacheDao {
-    @Query("SELECT * FROM cached_policies WHERE syncStatus != '${PolicySyncStatus.PENDING_DELETE}' ORDER BY appLabel ASC")
+    @Query("SELECT * FROM cached_policies WHERE syncStatus != '${PolicySyncStatus.PENDING_DELETE}' AND isDeleted = 0 ORDER BY appLabel ASC")
     fun observeAll(): Flow<List<CachedPolicyEntity>>
 
     @Query("SELECT * FROM cached_policies WHERE policyId = :policyId LIMIT 1")
@@ -379,7 +387,7 @@ interface SyncMetadataDao {
         LocalUsageSnapshotEntity::class,
         SyncMetadataEntity::class
     ],
-    version = 2,
+    version = 3,
     exportSchema = false
 )
 abstract class FocusSyncDatabase : RoomDatabase() {
@@ -479,6 +487,15 @@ abstract class FocusSyncDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_2_3 = object : Migration(2, 3) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE cached_policies ADD COLUMN updatedByDeviceId TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE cached_policies ADD COLUMN mutationId TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE cached_policies ADD COLUMN isDeleted INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE cached_policies ADD COLUMN clientUpdatedAtEpochMs INTEGER NOT NULL DEFAULT 0")
+            }
+        }
+
         @Volatile
         private var INSTANCE: FocusSyncDatabase? = null
 
@@ -488,7 +505,7 @@ abstract class FocusSyncDatabase : RoomDatabase() {
                     context.applicationContext,
                     FocusSyncDatabase::class.java,
                     "focussync_offline.db"
-                ).addMigrations(MIGRATION_1_2)
+                ).addMigrations(MIGRATION_1_2, MIGRATION_2_3)
                     .build()
                     .also { INSTANCE = it }
             }

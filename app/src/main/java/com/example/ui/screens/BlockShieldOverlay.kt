@@ -1,5 +1,7 @@
 package com.example.ui.screens
 
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.spring
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -52,6 +54,9 @@ import com.example.data.model.AppPolicy
 import com.example.data.model.ExtensionQuotaManager
 import com.example.data.model.ExtensionQuotaState
 import com.example.data.model.ExtensionTier
+import com.example.ui.components.ambientBreathingGlow
+import com.example.ui.components.heroPopEntrance
+import com.example.ui.components.rememberFocusHaptics
 import com.example.ui.theme.FocusRadius
 import com.example.ui.theme.LocalAppLanguage
 import com.example.ui.theme.LocalAppStrings
@@ -70,6 +75,7 @@ fun BlockShieldDialog(
 ) {
     val strings = LocalAppStrings.current
     val isFa = LocalAppLanguage.current == AppLanguage.FA
+    val haptics = rememberFocusHaptics()
     val nowMs = System.currentTimeMillis()
     val weekKey = ExtensionQuotaManager.currentWeekKey(nowMs)
     val dateKey = ExtensionQuotaManager.currentDateKey(nowMs)
@@ -105,27 +111,41 @@ fun BlockShieldDialog(
                 modifier = Modifier
                     .widthIn(max = 420.dp)
                     .fillMaxWidth()
+                    .heroPopEntrance(key = policy.packageId, initialScale = 0.93f)
             ) {
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
+                        .animateContentSize(animationSpec = spring(dampingRatio = 0.80f, stiffness = 360f))
                         .padding(horizontal = 24.dp, vertical = 28.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
-                    Surface(
-                        shape = CircleShape,
-                        color = amoledSubtle,
-                        border = BorderStroke(1.dp, amoledHairline),
-                        modifier = Modifier.size(64.dp)
+                    Box(
+                        modifier = Modifier.ambientBreathingGlow(
+                            color = Color.White,
+                            enabled = true,
+                            radiusFactor = 0.92f,
+                            minAlpha = 0.04f,
+                            maxAlpha = 0.14f,
+                            durationMs = 3200
+                        ),
+                        contentAlignment = Alignment.Center
                     ) {
-                        Box(contentAlignment = Alignment.Center) {
-                            Icon(
-                                imageVector = Icons.Rounded.Shield,
-                                contentDescription = null,
-                                tint = amoledTextPrimary,
-                                modifier = Modifier.size(30.dp)
-                            )
+                        Surface(
+                            shape = CircleShape,
+                            color = amoledSubtle,
+                            border = BorderStroke(1.dp, amoledHairline),
+                            modifier = Modifier.size(64.dp)
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Shield,
+                                    contentDescription = null,
+                                    tint = amoledTextPrimary,
+                                    modifier = Modifier.size(30.dp)
+                                )
+                            }
                         }
                     }
                     Text(
@@ -165,7 +185,10 @@ fun BlockShieldDialog(
                                     ),
                                     modifier = Modifier
                                         .clip(CircleShape)
-                                        .clickable(enabled = enabled) { selectedTier = tier }
+                                        .clickable(enabled = enabled) {
+                                            haptics.tick()
+                                            selectedTier = tier
+                                        }
                                 ) {
                                     Text(
                                         text = "${tier.label(isFa)} ($remaining/$limit)",
@@ -204,7 +227,10 @@ fun BlockShieldDialog(
                     ) {
                         if (!showReason && !policy.strictLocked) {
                             OutlinedButton(
-                                onClick = { showReason = true },
+                                onClick = {
+                                    haptics.tap()
+                                    showReason = true
+                                },
                                 enabled = !alreadyExtendedToday,
                                 shape = RoundedCornerShape(FocusRadius.pill),
                                 border = BorderStroke(1.dp, Color.White.copy(alpha = 0.24f)),

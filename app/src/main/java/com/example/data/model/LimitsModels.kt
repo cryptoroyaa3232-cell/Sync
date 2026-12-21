@@ -102,6 +102,18 @@ data class TimerSchedule(
  *
  * Each rule cleanly maps onto underlying [AppPolicy] records persisted in Room and Firestore.
  */
+enum class PolicySyncScope(val labelFa: String, val labelEn: String) {
+    SHARED_ALL("سهمیه مشترک", "Shared Quota"),
+    SEPARATE_PER_DEVICE("جداگانه هر گوشی", "Separate/Phone"),
+    LOCAL_ONLY("فقط همین گوشی", "This Phone");
+
+    companion object {
+        fun fromRaw(raw: String?, fallbackShared: Boolean = true): PolicySyncScope =
+            entries.firstOrNull { it.name.equals(raw, ignoreCase = true) }
+                ?: if (fallbackShared) SHARED_ALL else SEPARATE_PER_DEVICE
+    }
+}
+
 data class LimitTimerRule(
     val id: String,
     val name: String = "",
@@ -115,6 +127,8 @@ data class LimitTimerRule(
     val alertMinutesBefore: List<Int> = listOf(1, 5, 10),
     val schedules: List<TimerSchedule> = emptyList(),
     val sharedQuota: Boolean = true,
+    val syncScope: PolicySyncScope = PolicySyncScope.SHARED_ALL,
+    val targetDeviceIds: List<String> = emptyList(),
     val strictLocked: Boolean = false,
     val holidayExempt: Boolean = false,
     val enabled: Boolean = true,

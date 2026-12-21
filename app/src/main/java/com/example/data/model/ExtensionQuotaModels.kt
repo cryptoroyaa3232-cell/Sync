@@ -217,7 +217,8 @@ object ExtensionQuotaManager {
         packageId: String,
         tier: ExtensionTier,
         reason: String,
-        nowWallMs: Long
+        nowWallMs: Long,
+        baseOffsetMinutes: Long = 0L
     ): GrantExtensionResult {
         val weekKey = currentWeekKey(nowWallMs)
         val dateKey = currentDateKey(nowWallMs)
@@ -233,10 +234,11 @@ object ExtensionQuotaManager {
             return GrantExtensionResult.WeeklyQuotaExhausted
         }
 
+        val safeOffset = baseOffsetMinutes.coerceIn(0L, 1440L)
         val expiresAt = if (tier.isUnlimitedForDay) {
             endOfDayEpochMs(nowWallMs)
         } else {
-            nowWallMs + tier.durationMinutes * 60_000L
+            nowWallMs + (safeOffset + tier.durationMinutes) * 60_000L
         }
 
         val extension = ActiveAppExtension(

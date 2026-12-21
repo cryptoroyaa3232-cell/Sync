@@ -404,6 +404,8 @@ fun FamilySpaceScreen(
     }
 
     if (showQrInvite) {
+        val clipboard = androidx.compose.ui.platform.LocalClipboardManager.current
+        val context = androidx.compose.ui.platform.LocalContext.current
         AlertDialog(
             onDismissRequest = { showQrInvite = false },
             shape = RoundedCornerShape(FocusRadius.hero),
@@ -415,17 +417,65 @@ fun FamilySpaceScreen(
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                     modifier = Modifier.fillMaxWidth()
                 ) {
-                    if (!lanQrPayload.isNullOrBlank()) {
-                        QrCodeCard(payload = lanQrPayload, size = 196.dp)
+                    QrCodeCard(
+                        payload = lanQrPayload.orEmpty(),
+                        size = 200.dp,
+                        isLoadingExternal = isLanBusy && lanQrPayload.isNullOrBlank(),
+                        errorMessage = if (!isLanBusy && lanQrPayload.isNullOrBlank()) {
+                            if (isFa) "وای‌فای یا هات‌اسپات متصل نیست" else "No Wi-Fi / hotspot IP"
+                        } else null,
+                        onRetry = onGenerateInvite
+                    )
+                    if (!lanError.isNullOrBlank()) {
+                        Text(
+                            text = lanError,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = tokens.danger,
+                            textAlign = TextAlign.Center
+                        )
                     }
                     Text(
-                        text = if (isFa) "آدرس والد: ${lanServerAddress.orEmpty()}\nکد ۶ رقمی: ${config.activePairCode}"
-                        else "Parent IP: ${lanServerAddress.orEmpty()}\n6-digit code: ${config.activePairCode}",
+                        text = if (isFa) {
+                            "آدرس والد: ${lanServerAddress?.takeIf { it.isNotBlank() } ?: "در انتظار وای‌فای"}\nکد ۶ رقمی: ${config.activePairCode.ifBlank { "—" }}"
+                        } else {
+                            "Parent IP: ${lanServerAddress?.takeIf { it.isNotBlank() } ?: "Waiting for Wi-Fi"}\n6-digit code: ${config.activePairCode.ifBlank { "—" }}"
+                        },
                         style = MaterialTheme.typography.titleSmall,
                         fontWeight = FontWeight.Bold,
                         textAlign = TextAlign.Center,
                         color = tokens.primary
                     )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        OutlinedButton(
+                            onClick = {
+                                val toCopy = lanQrPayload?.takeIf { it.isNotBlank() } ?: config.activePairCode
+                                if (toCopy.isNotBlank()) {
+                                    clipboard.setText(androidx.compose.ui.text.AnnotatedString(toCopy))
+                                    android.widget.Toast.makeText(
+                                        context,
+                                        if (isFa) "کد/لینک اتصال کپی شد" else "Pairing code/link copied",
+                                        android.widget.Toast.LENGTH_SHORT
+                                    ).show()
+                                }
+                            },
+                            enabled = config.activePairCode.isNotBlank() || !lanQrPayload.isNullOrBlank(),
+                            shape = CircleShape,
+                            modifier = Modifier.weight(1f).testTag("lan_copy_qr_btn")
+                        ) {
+                            Text(if (isFa) "کپی لینک/کد" else "Copy", maxLines = 1)
+                        }
+                        OutlinedButton(
+                            onClick = onGenerateInvite,
+                            enabled = !isLanBusy,
+                            shape = CircleShape,
+                            modifier = Modifier.weight(1f).testTag("lan_regenerate_qr_btn")
+                        ) {
+                            Text(if (isFa) "ساخت مجدد" else "Regenerate", maxLines = 1)
+                        }
+                    }
                     Text(
                         text = if (isFa) "هر دو گوشی باید به یک وای‌فای یا هات‌اسپات متصل باشند. این کد تا ۱۰ دقیقه معتبر است."
                         else "Keep both phones on the same Wi-Fi or Hotspot. Code expires in 10 minutes.",

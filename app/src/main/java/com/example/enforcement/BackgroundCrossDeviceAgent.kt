@@ -9,11 +9,14 @@ import com.example.data.local.LocalPreferencesStore
 import com.example.data.local.PolicySyncStatus
 import com.example.data.model.AppCategory
 import com.example.data.model.AppLanguage
+import com.example.data.model.AppPolicy
 import com.example.data.model.CommandStatus
 import com.example.data.model.CommandType
 import com.example.data.model.CrossDeviceEngine
 import com.example.data.model.DeviceRole
 import com.example.data.model.FocusSessionStatus
+import com.example.data.model.PolicyAckRecord
+import com.example.data.model.PolicyAckState
 import com.example.data.model.PolicyListType
 import com.example.data.model.RemoteCommand
 import com.example.data.model.TamperEventType
@@ -50,6 +53,7 @@ class BackgroundCrossDeviceAgent(
     private val householdService = HouseholdSyncService(context)
     private val repository = FocusSyncRepository(context)
     private val processedCommandIds = mutableSetOf<String>()
+    private val lastAckedMutationByPolicy = mutableMapOf<String, String>()
 
     private var watchJob: Job? = null
     private var listenersJob: Job? = null
@@ -116,7 +120,7 @@ class BackgroundCrossDeviceAgent(
                     }
             }
 
-            // 2. Live remote policies → mirror into Room for sub-second Accessibility enforcement
+            // 2. Live remote policies → mirror into Room with HLC merge & report real ACK status
             launch {
                 householdService.observePolicies(householdId)
                     .catch { err ->
@@ -126,6 +130,7 @@ class BackgroundCrossDeviceAgent(
                     .collect { policies ->
                         repository.cachePoliciesLocally(policies)
                         onRefreshEnforcement()
+                        reportPolicyAcksForDevice(householdId, deviceId, policies)
                     }
             }
 
@@ -363,6 +368,25 @@ class BackgroundCrossDeviceAgent(
                     )
                     prefsStore.setHouseholdState("", "", DeviceRole.MANAGER.name)
                 }
+
+                CommandType.SYNC_NOW -> {
+                    onRefreshEnforcement()
+                    val current = db.policyDao().getAllIncludingDeleted().map { it.toAppPolicy() }
+                    reportPolicyAcksForDevice(householdId, deviceId, current)
+                }
+
+                CommandType.PING -> {
+                    val battery = DeviceTelemetryHelper.readBattery(context)
+                    val maxPolicyVer = db.policyDao().observeAll().first().maxOfOrNull { it.version } ?: 1L
+                    householdService.sendHeartbeat(
+                        householdId = householdId,
+                        deviceId = deviceId,
+                        batteryPct = battery.percentage,
+                        isCharging = battery.isCharging,
+                        todayUsageMinutes = todayUsageMinutesProvider(),
+                        policyVersion = maxPolicyVer
+                    )
+                }
             }
         }
 
@@ -371,6 +395,67 @@ class BackgroundCrossDeviceAgent(
         } else {
             val reason = execResult.exceptionOrNull()?.localizedMessage ?: "Execution error"
             householdService.updateCommandStatus(householdId, cmd.id, CommandStatus.FAILED, reason)
+        }
+    }
+
+    private suspend fun reportPolicyAcksForDevice(
+        householdId: String,
+        deviceId: String,
+        policies: List<AppPolicy>
+    ) {
+        val a11yOk = FocusAccessibilityService.isConnected.value
+        val usageOk = UsageMonitor(context).hasUsageStatsPermission()
+        val overlayOk = android.provider.Settings.canDrawOverlays(context)
+        val deviceName = android.os.Build.MODEL.orEmpty().ifBlank { "Android" }.take(60)
+        val now = System.currentTimeMillis()
+        for (p in policies.take(40)) {
+            val pid = p.id.ifBlank { FocusSyncRepository.sanitizeDocId(p.packageId) }
+            val sig = "${p.version}:${p.mutationId}:${p.enabled}:${p.isDeleted}:$a11yOk:$usageOk"
+            if (lastAckedMutationByPolicy[pid] == sig) continue
+            lastAckedMutationByPolicy[pid] = sig
+
+            val applies = CrossDeviceEngine.doesPolicyApplyToDevice(p, deviceId)
+            val state: String
+            val reason: String
+            when {
+                !applies -> {
+                    state = PolicyAckState.SKIPPED_TARGET
+                    reason = "Targeted to another device"
+                }
+                p.isDeleted || !p.enabled -> {
+                    state = PolicyAckState.ENFORCED
+                    reason = "Policy disabled/removed"
+                }
+                !a11yOk && !usageOk -> {
+                    state = PolicyAckState.FAILED
+                    reason = "Accessibility & Usage Access disabled"
+                }
+                !a11yOk -> {
+                    state = PolicyAckState.DELIVERED
+                    reason = if (overlayOk) "Waiting for Accessibility Service" else "Accessibility & Overlay disabled"
+                }
+                else -> {
+                    state = PolicyAckState.ENFORCED
+                    reason = ""
+                }
+            }
+            runCatching {
+                householdService.reportPolicyAck(
+                    householdId = householdId,
+                    ack = PolicyAckRecord(
+                        policyId = pid,
+                        packageId = p.packageId,
+                        deviceId = deviceId,
+                        deviceName = deviceName,
+                        version = p.version,
+                        state = state,
+                        transport = "CLOUD",
+                        reason = reason,
+                        accessibilityEnabled = a11yOk,
+                        updatedAtEpochMs = now
+                    )
+                )
+            }
         }
     }
 

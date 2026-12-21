@@ -51,12 +51,20 @@ class ExtensionQuotaStore(private val context: Context) {
         packageId: String,
         tier: ExtensionTier,
         reason: String,
-        nowWallMs: Long = System.currentTimeMillis()
+        nowWallMs: Long = System.currentTimeMillis(),
+        baseOffsetMinutes: Long = 0L
     ): GrantExtensionResult {
         var result: GrantExtensionResult = GrantExtensionResult.WeeklyQuotaExhausted
         context.extensionQuotasDataStore.edit { prefs ->
             val current = decodeState(prefs[Keys.STATE_JSON].orEmpty())
-            val attempt = ExtensionQuotaManager.tryGrantExtension(current, packageId, tier, reason, nowWallMs)
+            val attempt = ExtensionQuotaManager.tryGrantExtension(
+                current,
+                packageId,
+                tier,
+                reason,
+                nowWallMs,
+                baseOffsetMinutes = baseOffsetMinutes
+            )
             result = attempt
             if (attempt is GrantExtensionResult.Success) {
                 prefs[Keys.STATE_JSON] = encodeState(attempt.updatedState)

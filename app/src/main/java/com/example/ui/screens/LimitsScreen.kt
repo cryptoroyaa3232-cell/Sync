@@ -67,6 +67,8 @@ fun LimitsScreen(
     onApplyGroupLimit: (AppCategory, Long) -> Unit = { _, _ -> },
     extensionQuotaState: ExtensionQuotaState = ExtensionQuotaState(),
     onSaveExtensionQuotas: (Map<ExtensionTier, Int>) -> Unit = {},
+    availableDevices: List<com.example.data.model.DeviceRecord> = emptyList(),
+    currentDeviceId: String = "",
     onSubScreenChanged: (Boolean) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
@@ -199,7 +201,9 @@ fun LimitsScreen(
                     onSaveRule(finalRule, editingOriginalRule)
                     route = returnAfterSetTimer
                 },
-                onRequestOverride = onRequestOverride
+                onRequestOverride = onRequestOverride,
+                availableDevices = availableDevices,
+                currentDeviceId = currentDeviceId
             )
 
             LimitsRoute.ACTIVE_LIMITS -> ActiveLimitsView(

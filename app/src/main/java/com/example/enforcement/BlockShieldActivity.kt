@@ -98,6 +98,7 @@ class BlockShieldActivity : ComponentActivity() {
     private val usedMinState = mutableLongStateOf(0L)
     private val limitMinState = mutableLongStateOf(0L)
     private val strictLockedState = mutableStateOf(false)
+    private val openExtensionsState = mutableStateOf(false)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -134,6 +135,7 @@ class BlockShieldActivity : ComponentActivity() {
                     usedMinutesToday = usedMinState.longValue,
                     limitMinutesToday = limitMinState.longValue,
                     isStrictLocked = strictLockedState.value,
+                    initialOpenExtensions = openExtensionsState.value,
                     quotaState = quotaState,
                     isFa = prefs.language == AppLanguage.FA,
                     errorMessage = errorMsg,
@@ -161,6 +163,7 @@ class BlockShieldActivity : ComponentActivity() {
                                         pkgState.value,
                                         result.extension.expiresAtEpochMs
                                     )
+                                    OverlayShieldController.dismiss()
                                     AppBlockingService.refreshIfRunning(applicationContext)
                                     finish()
                                 }
@@ -204,9 +207,11 @@ class BlockShieldActivity : ComponentActivity() {
         usedMinState.longValue = intent.getLongExtra(EXTRA_USED_MINUTES, 0L)
         limitMinState.longValue = intent.getLongExtra(EXTRA_LIMIT_MINUTES, 0L)
         strictLockedState.value = intent.getBooleanExtra(EXTRA_STRICT_LOCKED, false)
+        openExtensionsState.value = intent.getBooleanExtra(EXTRA_OPEN_EXTENSIONS, false)
     }
 
     private fun goHome() {
+        OverlayShieldController.dismiss()
         val home = Intent(Intent.ACTION_MAIN).apply {
             addCategory(Intent.CATEGORY_HOME)
             flags = Intent.FLAG_ACTIVITY_NEW_TASK
@@ -224,6 +229,7 @@ class BlockShieldActivity : ComponentActivity() {
         const val EXTRA_USED_MINUTES = "extra_used_minutes"
         const val EXTRA_LIMIT_MINUTES = "extra_limit_minutes"
         const val EXTRA_STRICT_LOCKED = "extra_strict_locked"
+        const val EXTRA_OPEN_EXTENSIONS = "extra_open_extensions"
     }
 }
 
@@ -242,7 +248,8 @@ fun BlockShieldScreenContent(
     errorMessage: String?,
     onGoHome: () -> Unit,
     onGrantExtension: (ExtensionTier, String) -> Unit,
-    isStrictLocked: Boolean = false
+    isStrictLocked: Boolean = false,
+    initialOpenExtensions: Boolean = false
 ) {
     val tokens = LocalGlassTokens.current
     val nowMs = System.currentTimeMillis()
@@ -250,7 +257,7 @@ fun BlockShieldScreenContent(
     val dateKey = ExtensionQuotaManager.currentDateKey(nowMs)
     val alreadyExtendedToday = quotaState.hasUsedToday(packageId, dateKey)
 
-    var showExtensionPanel by remember { mutableStateOf(false) }
+    var showExtensionPanel by remember(initialOpenExtensions) { mutableStateOf(initialOpenExtensions) }
     var selectedTier by remember { mutableStateOf(ExtensionTier.MIN_5) }
     var reasonInput by remember { mutableStateOf("") }
     var liveCooldown by remember(cooldownRemainingSeconds) { mutableLongStateOf(cooldownRemainingSeconds) }

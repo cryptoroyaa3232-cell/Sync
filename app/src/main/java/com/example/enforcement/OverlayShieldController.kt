@@ -18,25 +18,31 @@ import android.view.WindowManager
 import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.TextView
+import androidx.core.content.res.ResourcesCompat
+import com.example.R
 import com.example.data.model.BlockReason
 
 /**
- * Displays a true full-screen `TYPE_APPLICATION_OVERLAY` system shield directly over blocked apps
- * in under a single frame with zero Compose Lifecycle overhead. In strict mode, the one-time
- * extension action is completely hidden and the hardware/gesture Back key routes straight to Home.
+ * Displays a persistent pure-AMOLED (#000000) `TYPE_APPLICATION_OVERLAY` system shield directly
+ * over blocked apps. It stays pinned solidly until the user explicitly taps "Go Home", presses
+ * Back, or grants a valid one-time extension — preventing instant eviction or flicker.
  */
 object OverlayShieldController {
 
     private val mainHandler = Handler(Looper.getMainLooper())
-    private var activeView: View? = null
-    private var activePackage: String? = null
-    private var windowManager: WindowManager? = null
+    @Volatile private var activeView: View? = null
+    @Volatile private var activePackage: String? = null
+    @Volatile private var windowManager: WindowManager? = null
 
     fun canShow(context: Context): Boolean = try {
         Settings.canDrawOverlays(context)
     } catch (_: Exception) {
         false
     }
+
+    fun isShowing(): Boolean = activeView != null
+
+    fun isShowingFor(packageId: String): Boolean = activeView != null && activePackage == packageId
 
     fun show(
         context: Context,
@@ -64,19 +70,28 @@ object OverlayShieldController {
             val wm = appCtx.getSystemService(Context.WINDOW_SERVICE) as? WindowManager ?: return@post
             windowManager = wm
 
-            val isNight = (appCtx.resources.configuration.uiMode and
-                android.content.res.Configuration.UI_MODE_NIGHT_MASK) ==
-                android.content.res.Configuration.UI_MODE_NIGHT_YES
+            val boldTypeface: Typeface = runCatching {
+                val resId = if (isFa) R.font.vazirmatn_700 else R.font.plus_jakarta_sans_700
+                ResourcesCompat.getFont(appCtx, resId) ?: Typeface.DEFAULT_BOLD
+            }.getOrDefault(Typeface.DEFAULT_BOLD)
 
-            val bgColor = if (isNight) Color.parseColor("#F5141311") else Color.parseColor("#F5FFFFFF")
-            val cardColor = if (isNight) Color.parseColor("#1F1E1A") else Color.parseColor("#F4F5F7")
-            val primaryText = if (isNight) Color.parseColor("#F5F2EC") else Color.parseColor("#111827")
-            val secondaryText = if (isNight) Color.parseColor("#B5AFA5") else Color.parseColor("#6B7280")
+            val semiBoldTypeface: Typeface = runCatching {
+                val resId = if (isFa) R.font.vazirmatn_600 else R.font.plus_jakarta_sans_600
+                ResourcesCompat.getFont(appCtx, resId) ?: Typeface.DEFAULT_BOLD
+            }.getOrDefault(Typeface.DEFAULT_BOLD)
+
+            // Pure AMOLED #000000 palette matching BlockShieldActivity
+            val bgColor = Color.BLACK
+            val cardColor = Color.parseColor("#0A0A0C")
+            val subtleColor = Color.parseColor("#141418")
+            val hairlineColor = Color.argb(38, 255, 255, 255)
+            val primaryText = Color.WHITE
+            val secondaryText = Color.parseColor("#A1A1AA")
             val accentColor = when (reason) {
-                BlockReason.BEDTIME -> Color.parseColor("#2563EB")
-                BlockReason.FOCUS_MODE -> Color.parseColor("#16A34A")
-                BlockReason.COOLDOWN -> Color.parseColor("#D97706")
-                else -> Color.parseColor("#DC2626")
+                BlockReason.BEDTIME -> Color.parseColor("#60A5FA")
+                BlockReason.FOCUS_MODE -> Color.parseColor("#4ADE80")
+                BlockReason.COOLDOWN -> Color.parseColor("#FBBF24")
+                else -> Color.parseColor("#F87171")
             }
 
             fun dp(v: Int): Int = TypedValue.applyDimension(
@@ -98,6 +113,7 @@ object OverlayShieldController {
                 setBackgroundColor(bgColor)
                 isFocusable = true
                 isFocusableInTouchMode = true
+                isClickable = true
                 layoutDirection = if (isFa) View.LAYOUT_DIRECTION_RTL else View.LAYOUT_DIRECTION_LTR
             }
 
@@ -108,7 +124,7 @@ object OverlayShieldController {
                     shape = GradientDrawable.RECTANGLE
                     cornerRadius = dp(28).toFloat()
                     setColor(cardColor)
-                    setStroke(dp(1), Color.argb(72, Color.red(accentColor), Color.green(accentColor), Color.blue(accentColor)))
+                    setStroke(dp(1), hairlineColor)
                 }
                 setPadding(dp(24), dp(28), dp(24), dp(24))
             }
@@ -119,16 +135,17 @@ object OverlayShieldController {
                 } else if (customBanner != null) {
                     if (isFa) "محافظ ضد دستکاری" else "Tamper Guard"
                 } else {
-                    if (isFa) "Focus" else "Focus"
+                    "Focus"
                 }
                 setTextColor(accentColor)
-                textSize = 13f
-                setTypeface(typeface, Typeface.BOLD)
+                textSize = 12.5f
+                typeface = boldTypeface
                 setPadding(dp(14), dp(6), dp(14), dp(6))
                 background = GradientDrawable().apply {
                     shape = GradientDrawable.RECTANGLE
                     cornerRadius = dp(999).toFloat()
-                    setColor(Color.argb(34, Color.red(accentColor), Color.green(accentColor), Color.blue(accentColor)))
+                    setColor(subtleColor)
+                    setStroke(dp(1), Color.argb(90, Color.red(accentColor), Color.green(accentColor), Color.blue(accentColor)))
                 }
             }
             card.addView(badge, LinearLayout.LayoutParams(
@@ -151,12 +168,30 @@ object OverlayShieldController {
                 setTextColor(primaryText)
                 textSize = 22f
                 gravity = Gravity.CENTER
-                setTypeface(typeface, Typeface.BOLD)
+                typeface = boldTypeface
             }
             card.addView(title, LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply { bottomMargin = dp(8) })
+            ).apply { bottomMargin = dp(10) })
+
+            val appPill = TextView(appCtx).apply {
+                text = appLabel
+                setTextColor(secondaryText)
+                textSize = 13f
+                typeface = boldTypeface
+                setPadding(dp(14), dp(6), dp(14), dp(6))
+                background = GradientDrawable().apply {
+                    shape = GradientDrawable.RECTANGLE
+                    cornerRadius = dp(999).toFloat()
+                    setColor(subtleColor)
+                    setStroke(dp(1), hairlineColor)
+                }
+            }
+            card.addView(appPill, LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = dp(12) })
 
             val detail = TextView(appCtx).apply {
                 text = when {
@@ -188,26 +223,27 @@ object OverlayShieldController {
                     }
                 }
                 setTextColor(secondaryText)
-                textSize = 14.5f
+                textSize = 14f
                 gravity = Gravity.CENTER
+                typeface = semiBoldTypeface
                 setLineSpacing(dp(4).toFloat(), 1f)
             }
             card.addView(detail, LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply { bottomMargin = dp(22) })
+            ).apply { bottomMargin = dp(24) })
 
             val goHomeBtn = TextView(appCtx).apply {
                 text = if (isFa) "بازگشت به خانه" else "Go home"
-                setTextColor(if (isNight) Color.parseColor("#141311") else Color.WHITE)
+                setTextColor(Color.BLACK)
                 textSize = 15.5f
                 gravity = Gravity.CENTER
-                setTypeface(typeface, Typeface.BOLD)
+                typeface = boldTypeface
                 minimumHeight = dp(52)
                 background = GradientDrawable().apply {
                     shape = GradientDrawable.RECTANGLE
                     cornerRadius = dp(999).toFloat()
-                    setColor(if (isNight) Color.parseColor("#F5F2EC") else Color.parseColor("#111827"))
+                    setColor(Color.WHITE)
                 }
                 setOnClickListener {
                     dismissInternal()
@@ -229,13 +265,13 @@ object OverlayShieldController {
                     setTextColor(primaryText)
                     textSize = 14f
                     gravity = Gravity.CENTER
-                    setTypeface(typeface, Typeface.BOLD)
+                    typeface = boldTypeface
                     minimumHeight = dp(48)
                     background = GradientDrawable().apply {
                         shape = GradientDrawable.RECTANGLE
                         cornerRadius = dp(999).toFloat()
                         setColor(Color.TRANSPARENT)
-                        setStroke(dp(1), Color.argb(65, Color.red(primaryText), Color.green(primaryText), Color.blue(primaryText)))
+                        setStroke(dp(1), Color.argb(72, 255, 255, 255))
                     }
                     setOnClickListener {
                         dismissInternal()
@@ -254,6 +290,7 @@ object OverlayShieldController {
                             putExtra(BlockShieldActivity.EXTRA_USED_MINUTES, usedMinutesToday)
                             putExtra(BlockShieldActivity.EXTRA_LIMIT_MINUTES, limitMinutesToday)
                             putExtra(BlockShieldActivity.EXTRA_STRICT_LOCKED, false)
+                            putExtra(BlockShieldActivity.EXTRA_OPEN_EXTENSIONS, true)
                         }
                         runCatching { appCtx.startActivity(intent) }
                     }
@@ -287,8 +324,8 @@ object OverlayShieldController {
                 windowType,
                 WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
                     WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS or
-                    WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH,
-                PixelFormat.TRANSLUCENT
+                    WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL,
+                PixelFormat.OPAQUE
             ).apply {
                 gravity = Gravity.CENTER
             }

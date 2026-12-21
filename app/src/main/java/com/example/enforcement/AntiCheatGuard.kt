@@ -124,8 +124,15 @@ object AntiCheatGuard {
     }
 
     /**
-     * Parent devices NEVER enforce local self-restrictions; only CHILD and PERSONAL devices enforce.
+     * CHILD and PERSONAL devices always enforce local restrictions.
+     * In bidirectional smart-sync mode, PARENT devices also enforce shared policies targeting them
+     * when [allowSelfEnforce] is enabled.
      */
-    fun shouldEnforceOnThisDevice(deviceMode: DeviceMode): Boolean =
-        deviceMode == DeviceMode.CHILD || deviceMode == DeviceMode.PERSONAL
+    fun shouldEnforceOnThisDevice(
+        deviceMode: DeviceMode,
+        allowSelfEnforce: Boolean = true
+    ): Boolean = when (deviceMode) {
+        DeviceMode.CHILD, DeviceMode.PERSONAL -> true
+        DeviceMode.PARENT -> allowSelfEnforce
+    }
 }

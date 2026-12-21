@@ -42,6 +42,8 @@ data class AppPreferences(
     val offlinePolicy: OfflinePolicy = OfflinePolicy.STRICT,
     val batteryProfile: BatteryProfile = BatteryProfile.ECO,
     val reduceMotion: Boolean = false,
+    val hapticsEnabled: Boolean = true,
+    val motionTierPreference: com.example.ui.theme.MotionTierPreference = com.example.ui.theme.MotionTierPreference.AUTO,
     val blurEnabled: Boolean = true,
     val notificationsEnabled: Boolean = true,
     val breakRemindersEnabled: Boolean = true,
@@ -81,6 +83,8 @@ class LocalPreferencesStore(private val context: Context) {
         val OFFLINE_POLICY = stringPreferencesKey("offline_policy")
         val BATTERY_PROFILE = stringPreferencesKey("battery_profile")
         val REDUCE_MOTION = booleanPreferencesKey("reduce_motion")
+        val HAPTICS_ENABLED = booleanPreferencesKey("haptics_enabled")
+        val MOTION_TIER_PREF = stringPreferencesKey("motion_tier_pref")
         val BLUR_ENABLED = booleanPreferencesKey("blur_enabled")
         val NOTIFICATIONS_ENABLED = booleanPreferencesKey("notifications_enabled")
         val BREAK_REMINDERS_ENABLED = booleanPreferencesKey("break_reminders_enabled")
@@ -123,6 +127,8 @@ class LocalPreferencesStore(private val context: Context) {
             offlinePolicy = OfflinePolicy.fromRaw(prefs[Keys.OFFLINE_POLICY]),
             batteryProfile = BatteryProfile.fromRaw(prefs[Keys.BATTERY_PROFILE]),
             reduceMotion = prefs[Keys.REDUCE_MOTION] ?: false,
+            hapticsEnabled = prefs[Keys.HAPTICS_ENABLED] ?: true,
+            motionTierPreference = com.example.ui.theme.MotionTierPreference.fromRaw(prefs[Keys.MOTION_TIER_PREF]),
             blurEnabled = prefs[Keys.BLUR_ENABLED] ?: true,
             notificationsEnabled = prefs[Keys.NOTIFICATIONS_ENABLED] ?: true,
             breakRemindersEnabled = prefs[Keys.BREAK_REMINDERS_ENABLED] ?: true,
@@ -182,6 +188,14 @@ class LocalPreferencesStore(private val context: Context) {
 
     suspend fun setReduceMotion(enabled: Boolean) {
         context.focusSyncDataStore.edit { it[Keys.REDUCE_MOTION] = enabled }
+    }
+
+    suspend fun setHapticsEnabled(enabled: Boolean) {
+        context.focusSyncDataStore.edit { it[Keys.HAPTICS_ENABLED] = enabled }
+    }
+
+    suspend fun setMotionTierPreference(pref: com.example.ui.theme.MotionTierPreference) {
+        context.focusSyncDataStore.edit { it[Keys.MOTION_TIER_PREF] = pref.name }
     }
 
     suspend fun setBlurEnabled(enabled: Boolean) {

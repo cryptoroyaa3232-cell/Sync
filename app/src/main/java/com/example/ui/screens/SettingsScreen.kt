@@ -102,6 +102,9 @@ import com.example.ui.theme.LocalAppStrings
 import com.example.ui.theme.LocalGlassTokens
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.AdminPanelSettings
+import androidx.compose.material.icons.rounded.Fingerprint
+import androidx.compose.material.icons.rounded.HourglassTop
+import androidx.compose.material.icons.rounded.Security
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -140,6 +143,7 @@ fun SettingsScreen(
     onSetOfflinePolicy: (OfflinePolicy) -> Unit,
     onSetBatteryProfile: (BatteryProfile) -> Unit = {},
     onSetReduceMotion: (Boolean) -> Unit,
+    onSetHapticsEnabled: (Boolean) -> Unit = {},
     onSetBlurEnabled: (Boolean) -> Unit,
     onSetNotificationsEnabled: (Boolean) -> Unit,
     onSetBreakRemindersEnabled: (Boolean) -> Unit,
@@ -177,8 +181,27 @@ fun SettingsScreen(
     isLoadingGeminiModels: Boolean = false,
     geminiModelsError: String? = null,
     onFetchGeminiModels: (String) -> Unit = {},
+    isSearchingOnlineModels: Boolean = false,
+    onSearchOnlineGeminiModels: (String) -> Unit = {},
+    geminiApiKeys: List<com.example.data.local.GeminiKeyEntry> = emptyList(),
+    activeGeminiKeyIndex: Int = 0,
+    onAddGeminiKey: (String, String) -> Unit = { _, _ -> },
+    onRemoveGeminiKey: (String) -> Unit = {},
+    onActivateGeminiKey: (String) -> Unit = {},
+    hardwareSpecs: com.example.ui.theme.DeviceHardwareSpecs = com.example.ui.theme.DeviceHardwareSpecs(),
+    onSetMotionTierPreference: (com.example.ui.theme.MotionTierPreference) -> Unit = {},
     onRequestRoleSwitch: () -> Unit = {},
     onRequestChangePin: () -> Unit = {},
+    hasParentPin: Boolean = false,
+    appLockEnabled: Boolean = false,
+    biometricEnabled: Boolean = true,
+    biometricAvailable: Boolean = false,
+    strictDelayEnabled: Boolean = true,
+    isDeviceAdminActive: Boolean = false,
+    onSetAppLockEnabled: (Boolean) -> Unit = {},
+    onSetBiometricEnabled: (Boolean) -> Unit = {},
+    onSetStrictDelayEnabled: (Boolean) -> Unit = {},
+    onToggleDeviceAdmin: (Boolean) -> Unit = {},
     openAiKeyInitially: Boolean = false,
     appVersionName: String = "2.0.0",
     updateRepoSlug: String = "cryptoroyaa3232-cell/Sync",
@@ -271,7 +294,14 @@ fun SettingsScreen(
                                 availableModels = availableGeminiModels,
                                 isLoadingModels = isLoadingGeminiModels,
                                 modelsError = geminiModelsError,
-                                onFetchModels = onFetchGeminiModels
+                                onFetchModels = onFetchGeminiModels,
+                                isSearchingOnline = isSearchingOnlineModels,
+                                onSearchOnlineRecommended = onSearchOnlineGeminiModels,
+                                apiKeys = geminiApiKeys,
+                                activeKeyIndex = activeGeminiKeyIndex,
+                                onAddKey = onAddGeminiKey,
+                                onRemoveKey = onRemoveGeminiKey,
+                                onActivateKey = onActivateGeminiKey
                             )
                         }
                     }
@@ -478,13 +508,22 @@ fun SettingsScreen(
                             )
                         }
                         item {
+                            val isPinMandatory = deviceMode == DeviceMode.CHILD
+                            val pinActive = hasParentPin && (isPinMandatory || appLockEnabled)
                             SettingsFloatingRowCard(
                                 icon = Icons.Rounded.Shield,
                                 gradientStart = Color(0xFF059669),
                                 gradientEnd = Color(0xFF34D399),
-                                title = if (isFa) "مجوزها و ضدتقلب" else strings.permissionsTitle,
-                                subtitle = if (isFa) "${permissionStatuses.grantedCount} از ${permissionStatuses.totalCount} فعال"
-                                else "${permissionStatuses.grantedCount} of ${permissionStatuses.totalCount} active",
+                                title = if (isFa) "امنیت، مجوزها و ضد دورزدن" else "Security & Anti-Bypass",
+                                subtitle = if (isFa) {
+                                    "${permissionStatuses.grantedCount}/${permissionStatuses.totalCount} مجوز · " +
+                                        (if (pinActive) "قفل پین فعال" else "قفل پین خاموش") +
+                                        (if (isDeviceAdminActive) " · محافظ حذف فعال" else "")
+                                } else {
+                                    "${permissionStatuses.grantedCount}/${permissionStatuses.totalCount} perms · " +
+                                        (if (pinActive) "PIN Lock ON" else "PIN Lock OFF") +
+                                        (if (isDeviceAdminActive) " · Uninstall Guard ON" else "")
+                                },
                                 onClick = { page = SettingsPage.PERMISSIONS },
                                 tag = "settings_nav_permissions"
                             )
@@ -594,12 +633,93 @@ fun SettingsScreen(
                                         onCheckedChange = onSetReduceMotion
                                     )
                                     FocusToggleRow(
+                                        title = if (isFa) "بازخورد لرزشی (Haptic)" else "Haptic feedback",
+                                        subtitle = if (isFa) "لرزش ظریف هنگام لمس دکمه‌ها، تب‌ها و تایمر"
+                                        else "Subtle vibration on taps, tabs, and timer events",
+                                        checked = prefs.hapticsEnabled,
+                                        onCheckedChange = onSetHapticsEnabled
+                                    )
+                                    FocusToggleRow(
                                         title = if (isFa) "جلوه شیشه‌ای و بلور پویا" else "Glassmorphism & dynamic blur",
                                         subtitle = if (isFa) "روی اندروید ۱۲+ و خارج از ذخیره باتری فعال است"
                                         else "Active on Android 12+ outside Power Saver",
                                         checked = prefs.blurEnabled,
                                         onCheckedChange = onSetBlurEnabled
                                     )
+
+                                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+
+                                    // Hardware-Adaptive Smart Motion Engine selector
+                                    val liveSpecs = hardwareSpecs.copy(isPowerSaveMode = isSystemPowerSaveMode)
+                                    val activeTier = com.example.ui.theme.resolveMotionTier(
+                                        specs = liveSpecs,
+                                        preference = prefs.motionTierPreference,
+                                        reduceMotion = prefs.reduceMotion
+                                    )
+                                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Text(
+                                                text = if (isFa) "موتور انیمیشن هوشمند" else "Smart Motion Engine",
+                                                style = MaterialTheme.typography.titleSmall,
+                                                fontWeight = FontWeight.Bold,
+                                                color = tokens.textPrimary
+                                            )
+                                            Surface(
+                                                shape = CircleShape,
+                                                color = tokens.primarySoft
+                                            ) {
+                                                Text(
+                                                    text = if (isFa) activeTier.labelFa else activeTier.labelEn,
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    fontWeight = FontWeight.Bold,
+                                                    color = tokens.primary,
+                                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                                                )
+                                            }
+                                        }
+                                        Text(
+                                            text = if (isFa) {
+                                                "سخت‌افزار: ${liveSpecs.ramGb} گیگ رم • ${liveSpecs.refreshRateHz} هرتز • ${liveSpecs.cpuCores} هسته" +
+                                                    if (liveSpecs.isPowerSaveMode) " • ذخیره باتری فعال" else ""
+                                            } else {
+                                                "Hardware: ${liveSpecs.ramGb}GB RAM • ${liveSpecs.refreshRateHz}Hz • ${liveSpecs.cpuCores} cores" +
+                                                    if (liveSpecs.isPowerSaveMode) " • Power Save" else ""
+                                            },
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = tokens.textSecondary
+                                        )
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                        ) {
+                                            com.example.ui.theme.MotionTierPreference.entries.forEach { prefOption ->
+                                                val selected = prefs.motionTierPreference == prefOption
+                                                Surface(
+                                                    shape = RoundedCornerShape(FocusRadius.pill),
+                                                    color = if (selected) tokens.primary else MaterialTheme.colorScheme.surfaceContainer,
+                                                    modifier = Modifier
+                                                        .weight(1f)
+                                                        .clip(RoundedCornerShape(FocusRadius.pill))
+                                                        .clickable { onSetMotionTierPreference(prefOption) }
+                                                        .testTag("motion_tier_${prefOption.name.lowercase()}")
+                                                ) {
+                                                    Text(
+                                                        text = if (isFa) prefOption.labelFa.substringBefore(" ") else prefOption.labelEn.substringBefore(" "),
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        fontWeight = FontWeight.SemiBold,
+                                                        color = if (selected) MaterialTheme.colorScheme.onPrimary else tokens.textPrimary,
+                                                        textAlign = TextAlign.Center,
+                                                        maxLines = 1,
+                                                        modifier = Modifier.padding(vertical = 10.dp, horizontal = 2.dp)
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -1009,12 +1129,183 @@ fun SettingsScreen(
                                     )
                                     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                                     FocusToggleRow(
-                                        title = if (isFa) "محافظ ضد دستکاری تنظیمات" else "Settings tamper guard",
-                                        subtitle = if (isFa) "در حالت قفل سخت‌گیرانه، بستن دستی Focus و تغییر ساعت مسدود می‌شود"
-                                        else "Blocks Force Stop, Uninstall, and clock changes during active strict locks",
+                                        title = if (isFa) "محافظ ضد دستکاری تنظیمات و ساعت" else "Settings, data & clock guard",
+                                        subtitle = if (isFa) "مسدودسازی تنظیمات، پاک‌کردن داده، توقف اجباری و تغییر ساعت گوشی"
+                                        else "Blocks Settings, Clear Data, Force Stop, and Date/Time changes",
                                         checked = prefs.tamperGuardEnabled,
                                         onCheckedChange = onSetTamperGuardEnabled
                                     )
+                                }
+                            }
+                        }
+                        item {
+                            val isChildMode = deviceMode == DeviceMode.CHILD
+                            val effectivePinLock = hasParentPin && (isChildMode || appLockEnabled)
+                            SettingsCard {
+                                Column(
+                                    modifier = Modifier.padding(16.dp),
+                                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Security,
+                                            contentDescription = null,
+                                            tint = tokens.primary,
+                                            modifier = Modifier.size(22.dp)
+                                        )
+                                        Text(
+                                            text = if (isFa) "امنیت و ضد دورزدن" else "Security & Anti-Bypass",
+                                            style = MaterialTheme.typography.titleMedium,
+                                            fontWeight = FontWeight.ExtraBold,
+                                            color = tokens.textPrimary
+                                        )
+                                    }
+
+                                    FocusToggleRow(
+                                        title = if (isFa) "قفل پین روی تمام بخش‌های برنامه" else "App-wide PIN lock",
+                                        subtitle = when {
+                                            isChildMode -> if (isFa) "در حالت کودک اجباری است و قابل خاموش کردن نیست" else "Mandatory in Child mode"
+                                            !hasParentPin -> if (isFa) "برای فعال‌سازی، ابتدا یک رمز ۴ تا ۶ رقمی تعیین کنید" else "Tap to set a 4–6 digit PIN first"
+                                            else -> if (isFa) "قفل خودکار هنگام ورود و بازگشت از پس‌زمینه + تمام عملیات حساس" else "Locks app entry, resume, and sensitive actions"
+                                        },
+                                        checked = effectivePinLock,
+                                        onCheckedChange = { enable ->
+                                            if (enable && !hasParentPin) {
+                                                onRequestChangePin()
+                                            } else {
+                                                onSetAppLockEnabled(enable)
+                                            }
+                                        }
+                                    )
+
+                                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clip(RoundedCornerShape(FocusRadius.lg))
+                                            .clickable(onClick = onRequestChangePin)
+                                            .padding(vertical = 8.dp, horizontal = 4.dp)
+                                            .testTag("security_set_pin_row"),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.weight(1f),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                        ) {
+                                            Icon(Icons.Rounded.Lock, contentDescription = null, tint = tokens.primary, modifier = Modifier.size(20.dp))
+                                            Column {
+                                                Text(
+                                                    text = if (hasParentPin) {
+                                                        if (isFa) "تغییر رمز پین" else "Change PIN"
+                                                    } else {
+                                                        if (isFa) "تعیین رمز پین" else "Set PIN"
+                                                    },
+                                                    style = MaterialTheme.typography.bodyMedium,
+                                                    fontWeight = FontWeight.Bold,
+                                                    color = tokens.textPrimary
+                                                )
+                                                Text(
+                                                    text = if (hasParentPin) {
+                                                        if (isFa) "رمز ۴ تا ۶ رقمی فعال است" else "4–6 digit PIN configured"
+                                                    } else {
+                                                        if (isFa) "هنوز رمزی تنظیم نشده است" else "No PIN set yet"
+                                                    },
+                                                    style = MaterialTheme.typography.bodySmall,
+                                                    color = tokens.textSecondary
+                                                )
+                                            }
+                                        }
+                                        FocusStatusBadge(
+                                            text = if (hasParentPin) (if (isFa) "فعال" else "Set") else (if (isFa) "تنظیم" else "Setup"),
+                                            color = if (hasParentPin) tokens.online else tokens.warning,
+                                            onClick = onRequestChangePin
+                                        )
+                                    }
+
+                                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+
+                                    FocusToggleRow(
+                                        title = if (isFa) "باز کردن با اثر انگشت / بیومتریک" else "Biometric / Fingerprint unlock",
+                                        subtitle = if (biometricAvailable) {
+                                            if (isFa) "در کنار پین برای ورود سریع‌تر" else "Use fingerprint or face alongside PIN"
+                                        } else {
+                                            if (isFa) "سنسور بیومتریک روی این دستگاه ثبت نشده است" else "No biometric enrolled on this device"
+                                        },
+                                        checked = biometricEnabled && biometricAvailable,
+                                        onCheckedChange = { enable ->
+                                            if (biometricAvailable) onSetBiometricEnabled(enable)
+                                        }
+                                    )
+
+                                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+
+                                    FocusToggleRow(
+                                        title = if (isFa) "تأخیر امنیتی ۵ دقیقه‌ای" else "5-minute strict rule cooldown",
+                                        subtitle = if (isFa) "قبل از حذف یا خاموش کردن قوانین سخت‌گیرانه باید ۵ دقیقه صبر شود"
+                                        else "Requires waiting 5 minutes before removing strict rules",
+                                        checked = strictDelayEnabled,
+                                        onCheckedChange = onSetStrictDelayEnabled
+                                    )
+
+                                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(vertical = 8.dp),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Row(
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .padding(end = 10.dp),
+                                            verticalAlignment = Alignment.Top,
+                                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.HourglassTop,
+                                                contentDescription = null,
+                                                tint = if (isDeviceAdminActive) tokens.online else tokens.warning,
+                                                modifier = Modifier
+                                                    .padding(top = 2.dp)
+                                                    .size(20.dp)
+                                            )
+                                            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                                Text(
+                                                    text = if (isFa) "محافظ حذف برنامه (Device Admin)" else "Uninstall guard (Device Admin)",
+                                                    style = MaterialTheme.typography.bodyMedium,
+                                                    fontWeight = FontWeight.Bold,
+                                                    color = tokens.textPrimary
+                                                )
+                                                Text(
+                                                    text = if (isFa) {
+                                                        "جلوگیری از حذف سریع یا ناخواسته Focus توسط سیستم"
+                                                    } else {
+                                                        "Prevents quick or unauthorized uninstallation of Focus"
+                                                    },
+                                                    style = MaterialTheme.typography.bodySmall,
+                                                    color = tokens.textSecondary
+                                                )
+                                            }
+                                        }
+                                        FocusStatusBadge(
+                                            text = if (isDeviceAdminActive) {
+                                                if (isFa) "فعال" else "Active"
+                                            } else {
+                                                if (isFa) "فعال‌سازی" else "Enable"
+                                            },
+                                            color = if (isDeviceAdminActive) tokens.online else tokens.warning,
+                                            onClick = { onToggleDeviceAdmin(!isDeviceAdminActive) },
+                                            modifier = Modifier.testTag("perm_device_admin_button")
+                                        )
+                                    }
                                 }
                             }
                         }

@@ -73,36 +73,69 @@ import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * Generates a crisp offline QR Code Bitmap using ZXing pure-Java core.
+ * Reads actual BitMatrix dimensions so non-square or resized outputs never crash or distort.
  */
 fun generateQrBitmap(content: String, sizePx: Int = 512): Bitmap? {
-    if (content.isBlank() || sizePx <= 0) return null
+    val trimmed = content.trim()
+    if (trimmed.isBlank() || sizePx <= 0) return null
     return runCatching {
         val hints = mapOf(
             EncodeHintType.ERROR_CORRECTION to ErrorCorrectionLevel.M,
             EncodeHintType.MARGIN to 2,
             EncodeHintType.CHARACTER_SET to "UTF-8"
         )
-        val matrix = QRCodeWriter().encode(content, BarcodeFormat.QR_CODE, sizePx, sizePx, hints)
-        val pixels = IntArray(sizePx * sizePx)
-        for (y in 0 until sizePx) {
-            val rowOffset = y * sizePx
-            for (x in 0 until sizePx) {
+        val matrix = QRCodeWriter().encode(trimmed, BarcodeFormat.QR_CODE, sizePx, sizePx, hints)
+        val w = matrix.width
+        val h = matrix.height
+        val pixels = IntArray(w * h)
+        for (y in 0 until h) {
+            val rowOffset = y * w
+            for (x in 0 until w) {
                 pixels[rowOffset + x] = if (matrix.get(x, y)) AndroidColor.BLACK else AndroidColor.WHITE
             }
         }
-        Bitmap.createBitmap(sizePx, sizePx, Bitmap.Config.ARGB_8888).apply {
-            setPixels(pixels, 0, sizePx, 0, 0, sizePx, sizePx)
+        Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888).apply {
+            setPixels(pixels, 0, w, 0, 0, w, h)
         }
+    }.onFailure { err ->
+        Log.e("QrPairing", "Failed to encode QR code for payload length=${trimmed.length}", err)
     }.getOrNull()
+}
+
+private sealed interface QrRenderState {
+    data object Loading : QrRenderState
+    data class Ready(val bitmap: Bitmap) : QrRenderState
+    data object Error : QrRenderState
 }
 
 @Composable
 fun QrCodeCard(
     payload: String,
     size: Dp = 200.dp,
+    isLoadingExternal: Boolean = false,
+    errorMessage: String? = null,
+    onRetry: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
-    val bitmap = remember(payload) { generateQrBitmap(payload, 512) }
+    val tokens = LocalGlassTokens.current
+    var retryTick by remember { mutableStateOf(0) }
+    val renderState by androidx.compose.runtime.produceState<QrRenderState>(
+        initialValue = QrRenderState.Loading,
+        key1 = payload,
+        key2 = isLoadingExternal,
+        key3 = retryTick
+    ) {
+        if (isLoadingExternal || payload.isBlank()) {
+            value = if (isLoadingExternal) QrRenderState.Loading else QrRenderState.Error
+            return@produceState
+        }
+        value = QrRenderState.Loading
+        val bmp = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+            generateQrBitmap(payload, 512)
+        }
+        value = if (bmp != null) QrRenderState.Ready(bmp) else QrRenderState.Error
+    }
+
     Box(
         modifier = modifier
             .size(size)
@@ -112,20 +145,61 @@ fun QrCodeCard(
             .padding(10.dp),
         contentAlignment = Alignment.Center
     ) {
-        if (bitmap != null) {
-            Image(
-                bitmap = bitmap.asImageBitmap(),
-                contentDescription = "Pairing QR Code",
-                contentScale = ContentScale.Fit,
-                modifier = Modifier.fillMaxSize()
-            )
-        } else {
-            Icon(
-                imageVector = Icons.Rounded.QrCodeScanner,
-                contentDescription = "QR unavailable",
-                tint = Color(0xFF9CA3AF),
-                modifier = Modifier.size(48.dp)
-            )
+        when (val state = renderState) {
+            is QrRenderState.Loading -> {
+                androidx.compose.material3.CircularProgressIndicator(
+                    color = tokens.primary,
+                    strokeWidth = 2.5.dp,
+                    modifier = Modifier.size(32.dp)
+                )
+            }
+            is QrRenderState.Ready -> {
+                Image(
+                    bitmap = state.bitmap.asImageBitmap(),
+                    contentDescription = "Pairing QR Code",
+                    contentScale = ContentScale.Fit,
+                    modifier = Modifier.fillMaxSize()
+                )
+            }
+            is QrRenderState.Error -> {
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier.padding(8.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.QrCodeScanner,
+                        contentDescription = "QR unavailable",
+                        tint = Color(0xFF6B7280),
+                        modifier = Modifier.size(36.dp)
+                    )
+                    if (!errorMessage.isNullOrBlank()) {
+                        Text(
+                            text = errorMessage,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = Color(0xFF4B5563),
+                            textAlign = TextAlign.Center
+                        )
+                    }
+                    if (onRetry != null) {
+                        Button(
+                            onClick = {
+                                retryTick++
+                                onRetry()
+                            },
+                            colors = ButtonDefaults.buttonColors(containerColor = tokens.primary),
+                            shape = RoundedCornerShape(FocusRadius.pill),
+                            modifier = Modifier.height(36.dp)
+                        ) {
+                            Text(
+                                text = "تلاش مجدد",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
+                    }
+                }
+            }
         }
     }
 }

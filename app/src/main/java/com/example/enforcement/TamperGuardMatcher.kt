@@ -49,6 +49,8 @@ object TamperGuardMatcher {
         "automatic date",
         "usb debugging",
         "developer options",
+        "device admin",
+        "deactivate",
         "توقف اجباری",
         "حذف نصب",
         "حذف برنامه",
@@ -58,6 +60,8 @@ object TamperGuardMatcher {
         "دسترسی مصرف",
         "تاریخ و زمان",
         "تنظیم زمان",
+        "مدیر دستگاه",
+        "غیرفعال کردن",
         "گزینه‌های برنامه‌نویس",
         "اشکال‌زدایی usb",
         "برنامه‌های دوگانه"

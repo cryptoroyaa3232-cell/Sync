@@ -141,9 +141,10 @@ class FocusAccessibilityService : AccessibilityService() {
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         if (event == null || event.eventType != AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) return
-        // Parent devices NEVER enforce self-restrictions; they only control managed child devices.
+        // In bidirectional smart-sync mode, PARENT devices also enforce shared policies targeting them
+        // unless enforceSharedLocksOnSelf is explicitly turned off.
         val famCfg = cachedFamilyConfig
-        if (!AntiCheatGuard.shouldEnforceOnThisDevice(famCfg.deviceMode)) return
+        if (!AntiCheatGuard.shouldEnforceOnThisDevice(famCfg.deviceMode, allowSelfEnforce = famCfg.enforceSharedLocksOnSelf)) return
 
         val eventPkg = event.packageName?.toString().orEmpty()
         // Inspect multi-window / split-screen / floating PiP packages as well as active event window
@@ -156,7 +157,11 @@ class FocusAccessibilityService : AccessibilityService() {
         }
         if (visiblePkgs.isEmpty()) return
         if (eventPkg == packageName) {
-            OverlayShieldController.dismiss()
+            val cls = event.className?.toString().orEmpty()
+            // Never dismiss the lock shield when BlockShieldActivity itself opens
+            if (cls.contains("MainActivity")) {
+                OverlayShieldController.dismiss()
+            }
             return
         }
 
@@ -205,8 +210,9 @@ class FocusAccessibilityService : AccessibilityService() {
         }
         if (pkg == "com.android.systemui" || pkg == "android") return
 
-        // 1. Anti-tamper guard when strict protection OR Child mode is active
+        // 1. Anti-tamper guard when strict protection, app-wide PIN lock, OR Child mode is active
         val hasStrictProtection = famCfg.deviceMode == com.example.data.model.DeviceMode.CHILD ||
+            famCfg.isAppLockEffective ||
             prefs.remoteDeviceLocked ||
             cachedActiveFocus?.strictMode == true ||
             cachedPolicies.values.any { it.enabled && it.strictLocked }
@@ -314,7 +320,8 @@ class FocusAccessibilityService : AccessibilityService() {
                 isDeviceLocked = prefs.remoteDeviceLocked,
                 isBedtimeActive = isBedtimeNow,
                 activeExtensionExpiresAtMs = activeExt?.expiresAtEpochMs ?: 0L,
-                lastClosedEpochMs = lastClosedMs
+                lastClosedEpochMs = lastClosedMs,
+                currentDeviceId = prefs.deviceId
             )
             if (eval.isBlocked) {
                 blockedPkg = candidate
@@ -327,6 +334,7 @@ class FocusAccessibilityService : AccessibilityService() {
         val policy = cachedPolicies[targetPkg]
         val todayMin = cachedTodayMinutes[targetPkg] ?: 0L
 
+        if (OverlayShieldController.isShowingFor(targetPkg)) return
         val debounced = lastBlockedPkg == targetPkg && (now - lastBlockedMs) < BLOCK_DEBOUNCE_MS
         if (debounced) return
         lastBlockedPkg = targetPkg
@@ -347,9 +355,8 @@ class FocusAccessibilityService : AccessibilityService() {
             onGoHome = { performGlobalAction(GLOBAL_ACTION_HOME) }
         )
 
-        // Immediately evict the blocked app back to Home so user cannot peek or interact
-        performGlobalAction(GLOBAL_ACTION_HOME)
-
+        // Keep the lock shield pinned steadily on screen! Do NOT call GLOBAL_ACTION_HOME here,
+        // otherwise Android immediately pushes the shield away and kicks the user to Home.
         if (!shownOverlay) {
             val intent = Intent(this, BlockShieldActivity::class.java).apply {
                 addFlags(
@@ -367,8 +374,20 @@ class FocusAccessibilityService : AccessibilityService() {
                 putExtra(BlockShieldActivity.EXTRA_LIMIT_MINUTES, policy?.dailyLimitMinutes ?: 0L)
                 putExtra(BlockShieldActivity.EXTRA_STRICT_LOCKED, evaluation.isStrictLocked)
             }
-            runCatching { startActivity(intent) }
-                .onFailure { Log.w(TAG, "Failed launching fallback BlockShieldActivity", it) }
+            val started = runCatching { startActivity(intent) }.isSuccess
+            if (!started) {
+                Log.w(TAG, "Failed launching fallback BlockShieldActivity; posting alert")
+                NotificationHelper.showShieldFallbackNotification(
+                    context = applicationContext,
+                    packageId = targetPkg,
+                    appLabel = label,
+                    reason = evaluation.reason,
+                    isStrictLocked = evaluation.isStrictLocked,
+                    isFa = isFa,
+                    usedMinutesToday = todayMin,
+                    limitMinutesToday = policy?.dailyLimitMinutes ?: 0L
+                )
+            }
         }
     }
 

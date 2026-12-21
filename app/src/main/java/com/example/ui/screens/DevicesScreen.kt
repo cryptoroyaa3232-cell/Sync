@@ -86,6 +86,7 @@ import com.example.ui.components.FocusRowDivider
 import com.example.ui.components.FocusSecondaryTopBar
 import com.example.ui.components.FocusSectionHeader
 import com.example.ui.components.FocusStatusBadge
+import com.example.ui.components.livePulse
 import com.example.ui.i18n.formatDuration
 import com.example.ui.theme.FocusRadius
 import com.example.ui.theme.FocusSpacing
@@ -117,6 +118,11 @@ fun DevicesScreen(
     onCreateGroup: (name: String) -> Unit,
     onSendCommand: (deviceId: String, type: CommandType, payload: String) -> Unit,
     onRemoveDevice: (deviceId: String) -> Unit,
+    isOnline: Boolean = true,
+    pendingQueueCount: Int = 0,
+    lastSyncEpochMs: Long = 0L,
+    onSyncNow: (() -> Unit)? = null,
+    onConfigureThisDevice: ((name: String, role: DeviceRole) -> Unit)? = null,
     onBack: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
@@ -131,6 +137,7 @@ fun DevicesScreen(
     var showGroupDialog by remember { mutableStateOf(false) }
     var renameTarget by remember { mutableStateOf<DeviceRecord?>(null) }
     var appPickerTarget by remember { mutableStateOf<DeviceRecord?>(null) }
+    var showThisDeviceConfig by remember { mutableStateOf(false) }
     var nowMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
 
     // Refresh live online/offline presence clock every 30 seconds
@@ -244,6 +251,92 @@ fun DevicesScreen(
                             Icon(Icons.Rounded.QrCodeScanner, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(modifier = Modifier.width(6.dp))
                             Text(if (isFa) "پیوستن با کد" else "Join Code", fontWeight = FontWeight.SemiBold)
+                        }
+                    }
+                }
+            }
+
+            // Pinned This Device & Live Sync Diagnostics card
+            item {
+                val thisDev = devices.firstOrNull { it.id == currentDeviceId }
+                val activeRoleEnum = DeviceRole.fromRaw(currentDeviceRole)
+                val roleTitle = when (activeRoleEnum) {
+                    DeviceRole.PRIMARY -> if (isFa) "هم‌تراز (کنترل دوطرفه)" else "Equal Peer"
+                    DeviceRole.MANAGER -> if (isFa) "مدیر (والد / اصلی)" else "Manager"
+                    DeviceRole.MEMBER -> if (isFa) "تحت کنترل (عضو)" else "Managed"
+                }
+                val lastSyncLabel = if (lastSyncEpochMs > 0L) {
+                    CrossDeviceEngine.formatRelativeLastSeen(lastSyncEpochMs, nowMs, isFa)
+                } else {
+                    if (isFa) "آماده" else "Ready"
+                }
+                FocusCard(
+                    modifier = Modifier.fillMaxWidth(),
+                    cornerRadius = FocusRadius.xl
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(10.dp)
+                                    .livePulse(enabled = isOnline)
+                                    .clip(CircleShape)
+                                    .background(if (isOnline) tokens.online else tokens.warning)
+                            )
+                            Column {
+                                Text(
+                                    text = thisDev?.deviceName ?: (if (isFa) "همین گوشی" else "This Phone"),
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = tokens.textPrimary
+                                )
+                                Text(
+                                    text = "$roleTitle • $lastSyncLabel" +
+                                        if (pendingQueueCount > 0) {
+                                            if (isFa) " • $pendingQueueCount در صف آفلاین" else " • $pendingQueueCount queued"
+                                        } else "",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = tokens.textSecondary
+                                )
+                            }
+                        }
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            if (onSyncNow != null) {
+                                TextButton(
+                                    onClick = onSyncNow,
+                                    modifier = Modifier.testTag("sync_now_diagnostics_btn")
+                                ) {
+                                    Text(
+                                        text = if (isFa) "همگام‌سازی" else "Sync",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = tokens.primary
+                                    )
+                                }
+                            }
+                            if (onConfigureThisDevice != null) {
+                                OutlinedButton(
+                                    onClick = { showThisDeviceConfig = true },
+                                    shape = RoundedCornerShape(FocusRadius.pill),
+                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                                    modifier = Modifier.height(36.dp).testTag("configure_this_device_btn")
+                                ) {
+                                    Icon(Icons.Rounded.Edit, contentDescription = null, modifier = Modifier.size(14.dp))
+                                    Spacer(Modifier.width(4.dp))
+                                    Text(
+                                        text = if (isFa) "تنظیم" else "Setup",
+                                        style = MaterialTheme.typography.labelSmall
+                                    )
+                                }
+                            }
                         }
                     }
                 }
@@ -755,6 +848,88 @@ fun DevicesScreen(
                 )
             },
             onDismiss = { appPickerTarget = null }
+        )
+    }
+
+    if (showThisDeviceConfig && onConfigureThisDevice != null) {
+        val thisDev = devices.firstOrNull { it.id == currentDeviceId }
+        var nameInput by remember { mutableStateOf(thisDev?.deviceName ?: android.os.Build.MODEL.orEmpty()) }
+        var selectedRole by remember { mutableStateOf(DeviceRole.fromRaw(currentDeviceRole)) }
+        AlertDialog(
+            onDismissRequest = { showThisDeviceConfig = false },
+            shape = RoundedCornerShape(FocusRadius.hero),
+            containerColor = MaterialTheme.colorScheme.surface,
+            title = {
+                Text(
+                    text = if (isFa) "تنظیم نام و نقش این گوشی" else "Configure This Phone",
+                    fontWeight = FontWeight.Bold
+                )
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    OutlinedTextField(
+                        value = nameInput,
+                        onValueChange = { nameInput = it },
+                        label = { Text(if (isFa) "نام این گوشی (مثلاً گوشی دوم)" else "Phone Name") },
+                        singleLine = true,
+                        shape = RoundedCornerShape(FocusRadius.pill),
+                        modifier = Modifier.fillMaxWidth().testTag("this_device_name_input")
+                    )
+                    Text(
+                        text = if (isFa) "نقش این گوشی در حساب جیمیل:" else "Role under this Google account:",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = tokens.textSecondary
+                    )
+                    listOf(
+                        DeviceRole.PRIMARY to (if (isFa) "هم‌تراز (دسترسی دوطرفه)" else "Equal Peer (Two-way)"),
+                        DeviceRole.MANAGER to (if (isFa) "مدیر (کنترل سایر گوشی‌ها)" else "Manager (Controls others)"),
+                        DeviceRole.MEMBER to (if (isFa) "تحت کنترل (اجرای قوانین)" else "Managed (Follows rules)")
+                    ).forEach { (role, label) ->
+                        val active = selectedRole == role
+                        Surface(
+                            shape = RoundedCornerShape(FocusRadius.md),
+                            color = if (active) tokens.primarySoft else MaterialTheme.colorScheme.surfaceContainerLow,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(FocusRadius.md))
+                                .testTag("device_role_${role.name.lowercase()}")
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                TextButton(
+                                    onClick = { selectedRole = role },
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Text(
+                                        text = label,
+                                        color = if (active) tokens.primary else tokens.textPrimary,
+                                        fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
+                                        modifier = Modifier.fillMaxWidth()
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        onConfigureThisDevice(nameInput.trim().ifBlank { android.os.Build.MODEL.orEmpty() }, selectedRole)
+                        showThisDeviceConfig = false
+                    },
+                    shape = RoundedCornerShape(FocusRadius.pill),
+                    modifier = Modifier.testTag("save_this_device_config_btn")
+                ) { Text(strings.save) }
+            },
+            dismissButton = {
+                TextButton(onClick = { showThisDeviceConfig = false }) { Text(strings.cancel) }
+            }
         )
     }
 }

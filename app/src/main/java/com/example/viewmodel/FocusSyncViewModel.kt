@@ -35,6 +35,8 @@ import com.example.data.model.TimerSchedule
 import com.example.data.model.WellbeingAppCategory
 import com.example.data.model.OverrideLog
 import com.example.data.model.PermissionStatuses
+import com.example.data.model.PolicyAckRecord
+import com.example.data.model.PolicyAckState
 import com.example.data.model.PolicyListType
 import com.example.data.model.RecommendationStatus
 import com.example.data.model.RemoteCommand
@@ -130,6 +132,41 @@ class FocusSyncViewModel(
 
     private val _inspectedDeviceId = MutableStateFlow("")
     val inspectedDeviceId: StateFlow<String> = _inspectedDeviceId.asStateFlow()
+
+    private val _pingLatencyMs = MutableStateFlow<Long?>(null)
+    val pingLatencyMs: StateFlow<Long?> = _pingLatencyMs.asStateFlow()
+
+    private val _isPinging = MutableStateFlow(false)
+    val isPinging: StateFlow<Boolean> = _isPinging.asStateFlow()
+
+    private val _lanAcks = MutableStateFlow<List<PolicyAckRecord>>(emptyList())
+
+    /** Optional hook registered by FamilyAndAiCoordinator for instant LAN P2P push on local policy mutations. */
+    var onLocalPoliciesChangedForLanPush: ((List<AppPolicy>) -> Unit)? = null
+    /** Optional hook returning LAN RTT latency when a peer is reachable over Wi-Fi/Hotspot. */
+    var onLanPingRequest: (suspend () -> Long?)? = null
+
+    fun recordLanAcks(acks: List<PolicyAckRecord>) {
+        if (acks.isEmpty()) return
+        val byKey = (_lanAcks.value + acks).associateBy { "${it.policyId}__${it.deviceId}" }
+        _lanAcks.value = byKey.values.sortedByDescending { it.updatedAtEpochMs }.take(80)
+    }
+
+    suspend fun ingestSyncedPolicies(policies: List<AppPolicy>, sourceLabel: String = "LAN"): Int {
+        var applied = 0
+        for (p in policies) {
+            if (repository.upsertPolicyFromSync(p, sourceLabel)) {
+                applied++
+            }
+        }
+        if (applied > 0) {
+            appContext?.let {
+                AppBlockingService.startIfPermitted(it)
+                AppBlockingService.refreshIfRunning(it)
+            }
+        }
+        return applied
+    }
 
     val preferences: StateFlow<AppPreferences> = prefsStore.preferencesFlow
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS), AppPreferences())
@@ -273,28 +310,44 @@ class FocusSyncViewModel(
     private val cachedPoliciesFlow = repository.observeCachedPolicies()
         .map { entities -> entities.map { it.toAppPolicy() } }
 
-    // Offline-first policies: Room cache guarantees instant display & local edits offline
+    // Offline-first policies: HLC conflict-free merge of Cloud + Room cache, filtering tombstones for UI
     val policiesState: StateFlow<UiState<List<AppPolicy>>> = combine(
         remotePoliciesFlow,
         cachedPoliciesFlow
     ) { remote, cached ->
-        val cachedById = cached.associateBy { it.id.ifBlank { it.packageId } }
         val merged = mutableMapOf<String, AppPolicy>()
         remote.orEmpty().forEach { p ->
             val key = p.id.ifBlank { p.packageId }
             merged[key] = p
         }
-        // Local cached rules (including pending edits) take precedence until reconciled
-        cachedById.forEach { (key, local) ->
+        cached.forEach { local ->
+            val key = local.id.ifBlank { local.packageId }
             val rem = merged[key]
-            if (rem == null || local.version >= rem.version) {
-                merged[key] = local
-            }
+            merged[key] = if (rem == null) local else CrossDeviceEngine.resolvePolicyConflict(local, rem)
         }
-        UiState.Success(merged.values.sortedBy { it.appLabel.lowercase() }) as UiState<List<AppPolicy>>
+        val active = merged.values.filterNot { it.isDeleted }.sortedBy { it.appLabel.lowercase() }
+        UiState.Success(active) as UiState<List<AppPolicy>>
     }.flowOn(Dispatchers.Default)
         .distinctUntilChanged()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS), UiState.Loading)
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    val policyAcksState: StateFlow<List<PolicyAckRecord>> =
+        combine(
+            if (isCloudAuthenticated && householdService != null) {
+                _activeHouseholdId.flatMapLatest { hid ->
+                    if (hid.isBlank()) flowOf(emptyList())
+                    else householdService.observePolicyAcks(hid).catch { emit(emptyList()) }
+                }
+            } else flowOf(emptyList()),
+            _lanAcks
+        ) { cloudAcks, lanAcks ->
+            (cloudAcks + lanAcks)
+                .groupBy { "${it.policyId}__${it.deviceId}" }
+                .values
+                .mapNotNull { group -> group.maxByOrNull { it.updatedAtEpochMs } }
+                .sortedByDescending { it.updatedAtEpochMs }
+        }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS), emptyList())
 
     @OptIn(ExperimentalCoroutinesApi::class)
     private val remoteQuotasFlow =
@@ -493,6 +546,40 @@ class FocusSyncViewModel(
 
     private val _focusSecondsLeft = MutableStateFlow(0L)
     val focusSecondsLeft: StateFlow<Long> = _focusSecondsLeft.asStateFlow()
+
+    private val _celebrationEvent = MutableStateFlow<com.example.ui.components.CelebrationEvent?>(null)
+    val celebrationEvent: StateFlow<com.example.ui.components.CelebrationEvent?> = _celebrationEvent.asStateFlow()
+
+    fun dismissCelebration() {
+        _celebrationEvent.value = null
+    }
+
+    private suspend fun recordAndCelebrateFocusCompletion(durationMinutes: Long) {
+        val prevPrefs = preferences.value
+        val goal = prevPrefs.dailyFocusGoalMinutes.coerceAtLeast(15L)
+        val prevDone = prevPrefs.focusCompletedMinutesToday
+        prefsStore.recordCompletedFocusMinutes(durationMinutes)
+        val newDone = prevDone + durationMinutes
+        val crossedGoal = prevDone < goal && newDone >= goal
+        val updatedStreak = prefsStore.preferencesFlow.first().focusStreakDays
+        _celebrationEvent.value = com.example.ui.components.CelebrationEvent(
+            id = System.currentTimeMillis(),
+            titleFa = if (crossedGoal) "آفرین! هدف امروز تکمیل شد" else "جلسه تمرکز با موفقیت تمام شد",
+            titleEn = if (crossedGoal) "Daily Goal Reached!" else "Focus Session Complete!",
+            subtitleFa = if (crossedGoal) {
+                "امروز $newDone دقیقه تمرکز داشتی و هدف روزانه را زدی."
+            } else {
+                "$durationMinutes دقیقه تمرکز عمیق به کارنامه امروزت اضافه شد."
+            },
+            subtitleEn = if (crossedGoal) {
+                "You hit $newDone minutes of focused time today."
+            } else {
+                "$durationMinutes minutes of deep focus logged today."
+            },
+            streakDays = updatedStreak,
+            isDailyGoalReached = crossedGoal
+        )
+    }
 
     private val _shieldApp = MutableStateFlow<AppPolicy?>(null)
     val shieldApp: StateFlow<AppPolicy?> = _shieldApp.asStateFlow()
@@ -873,6 +960,27 @@ class FocusSyncViewModel(
                     prefsStore.setHouseholdState("", "", DeviceRole.MANAGER.name)
                     _activeHouseholdId.value = ""
                 }
+                CommandType.SYNC_NOW -> {
+                    forceSyncNow(silent = true)
+                    appContext?.let {
+                        AppBlockingService.startIfPermitted(it)
+                        AppBlockingService.refreshIfRunning(it)
+                    }
+                }
+                CommandType.PING -> {
+                    if (hid.isNotBlank() && myDevId.isNotBlank() && householdService != null) {
+                        val battery = appContext?.let { DeviceTelemetryHelper.readBattery(it) }
+                        val maxVer = (policiesState.value as? UiState.Success)?.data?.maxOfOrNull { it.version } ?: 1L
+                        householdService.sendHeartbeat(
+                            householdId = hid,
+                            deviceId = myDevId,
+                            batteryPct = battery?.percentage ?: -1,
+                            isCharging = battery?.isCharging ?: false,
+                            todayUsageMinutes = usageSummary.value.totalMinutesToday,
+                            policyVersion = maxVer
+                        )
+                    }
+                }
             }
         }
         val finalStatus = if (result.isSuccess) CommandStatus.EXECUTED else CommandStatus.FAILED
@@ -1086,31 +1194,203 @@ class FocusSyncViewModel(
         }
     }
 
+    /**
+     * Unified policy sync pipeline across Room, Cloud Household, instant peer commands, and LAN push.
+     * Never silently swallows PERMISSION_DENIED or network failures.
+     */
+    private suspend fun syncPolicyToAllTransports(policy: AppPolicy): Pair<Boolean, String?> {
+        val online = canSyncCloud()
+        val now = System.currentTimeMillis()
+        val myDevId = _currentDeviceId.value.ifBlank { prefsStore.getOrCreateDeviceId() }
+        val docId = policy.id.ifBlank { FocusSyncRepository.sanitizeDocId(policy.packageId) }
+        val stamped = policy.copy(
+            id = docId,
+            updatedByDeviceId = myDevId,
+            mutationId = "mut_${myDevId.take(6)}_${now}_${java.util.UUID.randomUUID().toString().take(6)}",
+            clientUpdatedAtEpochMs = now,
+            isDeleted = false
+        )
+        val localRes = repository.upsertPolicy(stamped, isOnline = online)
+        var cloudOk = !online
+        var cloudError: String? = null
+        var finalPolicy = stamped
+        val hid = _activeHouseholdId.value
+        if (online && hid.isNotBlank() && householdService != null) {
+            val hhRes = householdService.upsertPolicy(hid, stamped)
+            if (hhRes.isSuccess) {
+                cloudOk = true
+                finalPolicy = hhRes.getOrThrow()
+                // Notify peer devices immediately so even backgrounded devices wake up & ACK
+                val peerTargets = if (finalPolicy.targetDeviceIds.isNotEmpty()) {
+                    finalPolicy.targetDeviceIds.filter { it != myDevId }
+                } else {
+                    (devicesState.value as? UiState.Success)?.data
+                        ?.map { it.id }
+                        ?.filter { it.isNotBlank() && it != myDevId }
+                        .orEmpty()
+                }
+                val issuerRole = preferences.value.deviceRole.ifBlank { DeviceRole.MEMBER.name }
+                peerTargets.take(8).forEach { targetId ->
+                    householdService.sendCommand(
+                        householdId = hid,
+                        targetDeviceId = targetId,
+                        issuerRole = issuerRole,
+                        commandType = CommandType.SYNC_NOW,
+                        payload = finalPolicy.packageId,
+                        policyVersion = finalPolicy.version,
+                        ttlMinutes = 120L
+                    )
+                }
+            } else {
+                cloudOk = false
+                cloudError = hhRes.exceptionOrNull()?.localizedMessage ?: "Cloud sync rejected"
+                Log.w(TAG, "Household upsertPolicy failed for ${stamped.packageId}: $cloudError")
+            }
+        } else if (online) {
+            cloudOk = localRes.isSuccess
+            cloudError = localRes.exceptionOrNull()?.localizedMessage
+        }
+        // Always trigger instant LAN P2P push regardless of Cloud state
+        runCatching { onLocalPoliciesChangedForLanPush?.invoke(listOf(finalPolicy)) }
+        return cloudOk to cloudError
+    }
+
+    private suspend fun deletePolicyAcrossAllTransports(policyId: String, packageId: String = "") {
+        val online = canSyncCloud()
+        val myDevId = _currentDeviceId.value.ifBlank { prefsStore.getOrCreateDeviceId() }
+        val tombstone = repository.markPolicyDeletedTombstone(policyId, myDevId, packageId)
+        val hid = _activeHouseholdId.value
+        if (online && hid.isNotBlank() && householdService != null) {
+            if (tombstone != null) {
+                // Propagate tombstone first so offline peers also drop the lock cleanly
+                val tRes = householdService.upsertPolicy(hid, tombstone)
+                if (tRes.isFailure) {
+                    householdService.deletePolicy(hid, policyId)
+                }
+                val peers = (devicesState.value as? UiState.Success)?.data
+                    ?.map { it.id }?.filter { it.isNotBlank() && it != myDevId }.orEmpty()
+                val issuerRole = preferences.value.deviceRole.ifBlank { DeviceRole.MEMBER.name }
+                peers.take(8).forEach { targetId ->
+                    householdService.sendCommand(
+                        householdId = hid,
+                        targetDeviceId = targetId,
+                        issuerRole = issuerRole,
+                        commandType = CommandType.SYNC_NOW,
+                        payload = tombstone.packageId,
+                        policyVersion = tombstone.version
+                    )
+                }
+            } else {
+                householdService.deletePolicy(hid, policyId)
+            }
+        }
+        if (tombstone != null) {
+            runCatching { onLocalPoliciesChangedForLanPush?.invoke(listOf(tombstone)) }
+        }
+        if (online) {
+            repository.deletePolicy(policyId, isOnline = true)
+        }
+    }
+
+    fun forcePushAllPolicies() {
+        viewModelScope.launch {
+            val isFa = preferences.value.language == AppLanguage.FA
+            val active = (policiesState.value as? UiState.Success)?.data.orEmpty()
+            if (active.isEmpty()) {
+                _bannerMessage.value = if (isFa) "قانون فعالی برای ارسال وجود ندارد." else "No active rules to push."
+                return@launch
+            }
+            var okCount = 0
+            var failMsg: String? = null
+            for (p in active) {
+                val (ok, err) = syncPolicyToAllTransports(p)
+                if (ok) okCount++ else if (failMsg == null) failMsg = err
+            }
+            runCatching { onLocalPoliciesChangedForLanPush?.invoke(active) }
+            appContext?.let {
+                AppBlockingService.startIfPermitted(it)
+                AppBlockingService.refreshIfRunning(it)
+            }
+            _bannerMessage.value = if (failMsg != null) {
+                if (isFa) "ارسال ابری با خطا مواجه شد ($okCount/${active.size}): $failMsg"
+                else "Cloud push partial ($okCount/${active.size}): $failMsg"
+            } else {
+                if (isFa) "همه $okCount قانون با موفقیت به گوشی‌های دیگر ارسال شد."
+                else "Force-pushed $okCount rules to connected devices."
+            }
+        }
+    }
+
+    fun sendDiagnosticPing() {
+        viewModelScope.launch {
+            if (_isPinging.value) return@launch
+            _isPinging.value = true
+            val isFa = preferences.value.language == AppLanguage.FA
+            val start = SystemClock.elapsedRealtime()
+            var measuredMs: Long? = runCatching { onLanPingRequest?.invoke() }.getOrNull()
+            val hid = _activeHouseholdId.value
+            val myDevId = _currentDeviceId.value
+            if (canSyncCloud() && hid.isNotBlank() && householdService != null) {
+                val peers = (devicesState.value as? UiState.Success)?.data
+                    ?.map { it.id }?.filter { it.isNotBlank() && it != myDevId }.orEmpty()
+                val issuerRole = preferences.value.deviceRole.ifBlank { DeviceRole.MEMBER.name }
+                peers.take(6).forEach { targetId ->
+                    householdService.sendCommand(
+                        householdId = hid,
+                        targetDeviceId = targetId,
+                        issuerRole = issuerRole,
+                        commandType = CommandType.PING,
+                        payload = "diag",
+                        ttlMinutes = 5L
+                    )
+                }
+                if (measuredMs == null) {
+                    val hbRes = householdService.sendHeartbeat(
+                        householdId = hid,
+                        deviceId = myDevId,
+                        batteryPct = appContext?.let { DeviceTelemetryHelper.readBattery(it).percentage } ?: -1,
+                        isCharging = appContext?.let { DeviceTelemetryHelper.readBattery(it).isCharging } ?: false,
+                        todayUsageMinutes = usageSummary.value.totalMinutesToday,
+                        policyVersion = (policiesState.value as? UiState.Success)?.data?.maxOfOrNull { it.version } ?: 1L
+                    )
+                    if (hbRes.isSuccess) {
+                        measuredMs = (SystemClock.elapsedRealtime() - start).coerceAtLeast(1L)
+                    }
+                }
+            }
+            _pingLatencyMs.value = measuredMs
+            _isPinging.value = false
+            _bannerMessage.value = if (measuredMs != null) {
+                if (isFa) "پاسخ اتصال دریافت شد (${measuredMs}ms)." else "Ping succeeded (${measuredMs}ms)."
+            } else {
+                if (isFa) "گوشی مقابل در دسترس نبود؛ اتصال وای‌فای/اینترنت را بررسی کنید."
+                else "No peer reply. Check Wi-Fi or Internet connection."
+            }
+        }
+    }
+
     fun savePolicy(policy: AppPolicy) {
         viewModelScope.launch {
             val online = canSyncCloud()
-            val res = repository.upsertPolicy(policy, isOnline = online)
-            val hid = _activeHouseholdId.value
-            if (online && hid.isNotBlank() && householdService != null) {
-                householdService.upsertPolicy(hid, policy)
-            }
+            val (cloudOk, cloudErr) = syncPolicyToAllTransports(policy)
             if (online) refreshOfflineReservations()
             appContext?.let {
                 AppBlockingService.startIfPermitted(it)
                 AppBlockingService.refreshIfRunning(it)
             }
+            val isFa = preferences.value.language == AppLanguage.FA
             _bannerMessage.value = when {
-                !online && res.isSuccess -> {
-                    if (preferences.value.language == AppLanguage.FA) "محدودیت به‌صورت محلی ذخیره شد و پس از اتصال همگام می‌شود."
+                !online -> {
+                    if (isFa) "محدودیت محلی ذخیره شد و پس از اتصال خودکار همگام می‌شود."
                     else "Limit saved locally. Will sync when online."
                 }
-                res.isSuccess -> {
-                    if (preferences.value.language == AppLanguage.FA) "محدودیت ذخیره و همگام شد."
-                    else "Limit saved and synced."
+                cloudOk -> {
+                    if (isFa) "محدودیت ذخیره و برای تمام گوشی‌های هدف ارسال شد."
+                    else "Limit saved and pushed to target devices."
                 }
                 else -> {
-                    if (preferences.value.language == AppLanguage.FA) "محدودیت محلی ذخیره شد؛ در صف همگام‌سازی قرار گرفت."
-                    else "Saved locally and queued for sync."
+                    if (isFa) "ذخیره محلی انجام شد اما همگام‌سازی ابری ناموفق بود: ${cloudErr.orEmpty()}"
+                    else "Saved locally, but cloud sync failed: ${cloudErr.orEmpty()}"
                 }
             }
         }
@@ -1118,12 +1398,7 @@ class FocusSyncViewModel(
 
     fun deletePolicy(policyId: String) {
         viewModelScope.launch {
-            val online = canSyncCloud()
-            repository.deletePolicy(policyId, isOnline = online)
-            val hid = _activeHouseholdId.value
-            if (online && hid.isNotBlank() && householdService != null) {
-                householdService.deletePolicy(hid, policyId)
-            }
+            deletePolicyAcrossAllTransports(policyId)
         }
     }
 
@@ -1138,25 +1413,119 @@ class FocusSyncViewModel(
     fun generatePairingInvite(role: DeviceRole) {
         viewModelScope.launch {
             val service = householdService ?: return@launch
-            val hid = _activeHouseholdId.value
             val isFa = preferences.value.language == AppLanguage.FA
-            if (hid.isBlank()) {
-                _pairingError.value = if (isFa) "ابتدا وارد حساب گوگل شوید و اتصال اینترنت را بررسی کنید."
-                else "Sign in and check your connection first."
-                return@launch
-            }
+            var hid = _activeHouseholdId.value
             _isPairingBusy.value = true
             _pairingError.value = null
-            val hhName = activeHousehold.value?.name ?: preferences.value.activeHouseholdName.ifBlank { "Focus Group" }
-            val res = service.createPairingToken(hid, hhName, role)
+            if (hid.isBlank()) {
+                val user = com.google.firebase.auth.FirebaseAuth.getInstance().currentUser
+                if (!isCloudAuthenticated || user == null) {
+                    _isPairingBusy.value = false
+                    _pairingError.value = if (isFa) "ابتدا وارد حساب گوگل شوید و اتصال اینترنت را بررسی کنید."
+                    else "Sign in and check your connection first."
+                    return@launch
+                }
+                val deviceId = _currentDeviceId.value.ifBlank { prefsStore.getOrCreateDeviceId() }
+                val pref = prefsStore.preferencesFlow.first()
+                val battery = appContext?.let { DeviceTelemetryHelper.readBattery(it) }
+                val hhRes = service.bootstrapHouseholdAndDevice(
+                    deviceId = deviceId,
+                    preferredHouseholdId = pref.activeHouseholdId,
+                    displayName = user.displayName ?: "Focus User",
+                    email = user.email.orEmpty(),
+                    batteryPct = battery?.percentage ?: -1,
+                    isCharging = battery?.isCharging ?: false,
+                    shouldMigrateLegacy = !pref.migratedToHousehold
+                )
+                hhRes.onSuccess { info ->
+                    hid = info.householdId
+                    _activeHouseholdId.value = info.householdId
+                    prefsStore.setHouseholdState(info.householdId, info.householdName, info.deviceRole)
+                }.onFailure { err ->
+                    _isPairingBusy.value = false
+                    _pairingError.value = err.localizedMessage
+                        ?: if (isFa) "راه‌اندازی فضای ابری ناموفق بود. اتصال اینترنت را بررسی کنید."
+                        else "Could not initialize cloud space. Check your connection."
+                    return@launch
+                }
+            }
+            var hhName = activeHousehold.value?.name ?: preferences.value.activeHouseholdName.ifBlank { "Focus Group" }
+            var res = service.createPairingToken(hid, hhName, role)
+            if (res.isFailure) {
+                val errMsg = res.exceptionOrNull()?.message.orEmpty()
+                if (errMsg.contains("PERMISSION_DENIED", ignoreCase = true)) {
+                    val user = com.google.firebase.auth.FirebaseAuth.getInstance().currentUser
+                    if (user != null) {
+                        val deviceId = _currentDeviceId.value.ifBlank { prefsStore.getOrCreateDeviceId() }
+                        val battery = appContext?.let { DeviceTelemetryHelper.readBattery(it) }
+                        val freshHid = CrossDeviceEngine.defaultHouseholdIdFor(user.uid)
+                        val reBoot = service.bootstrapHouseholdAndDevice(
+                            deviceId = deviceId,
+                            preferredHouseholdId = freshHid,
+                            displayName = user.displayName ?: "Focus User",
+                            email = user.email.orEmpty(),
+                            batteryPct = battery?.percentage ?: -1,
+                            isCharging = battery?.isCharging ?: false,
+                            shouldMigrateLegacy = false
+                        )
+                        reBoot.onSuccess { info ->
+                            hid = info.householdId
+                            hhName = info.householdName
+                            _activeHouseholdId.value = info.householdId
+                            prefsStore.setHouseholdState(info.householdId, info.householdName, info.deviceRole)
+                            res = service.createPairingToken(hid, hhName, role)
+                        }
+                    }
+                }
+            }
             _isPairingBusy.value = false
             res.fold(
                 onSuccess = { token -> _activePairingToken.value = token },
                 onFailure = { err ->
-                    _pairingError.value = err.localizedMessage
-                        ?: if (isFa) "خطا در ساخت کد اتصال" else "Failed to create pairing code"
+                    val raw = err.localizedMessage.orEmpty()
+                    _pairingError.value = when {
+                        raw.contains("PERMISSION_DENIED", ignoreCase = true) -> if (isFa) {
+                            "برای ساخت QR کد باید با نقش «مدیر» وارد گروه شوید. لطفاً دوباره وارد حساب گوگل شوید."
+                        } else {
+                            "Only a household Manager can create pairing QR codes. Please sign in again or switch to your own space."
+                        }
+                        raw.isNotBlank() -> raw
+                        else -> if (isFa) "خطا در ساخت کد اتصال" else "Failed to create pairing code"
+                    }
                 }
             )
+        }
+    }
+
+    fun updateCurrentDeviceRoleAndName(newName: String, role: DeviceRole) {
+        val cleanName = newName.trim().ifBlank { return }
+        viewModelScope.launch {
+            val hid = _activeHouseholdId.value
+            val devId = _currentDeviceId.value.ifBlank { prefsStore.getOrCreateDeviceId() }
+            val hhName = activeHousehold.value?.name ?: preferences.value.activeHouseholdName.ifBlank { "Focus Group" }
+            prefsStore.setHouseholdState(hid, hhName, role.name)
+            if (hid.isNotBlank() && householdService != null && canSyncCloud()) {
+                householdService.updateDeviceMetadata(
+                    householdId = hid,
+                    deviceId = devId,
+                    deviceName = cleanName,
+                    role = role
+                )
+            } else if (canSyncCloud()) {
+                repository.updateDevice(deviceId = devId, deviceName = cleanName)
+            }
+            val isFa = preferences.value.language == AppLanguage.FA
+            _bannerMessage.value = if (isFa) {
+                "نام و نقش این گوشی ذخیره و همگام شد."
+            } else {
+                "This phone's name and role were updated."
+            }
+        }
+    }
+
+    fun setMotionTierPreference(pref: com.example.ui.theme.MotionTierPreference) {
+        viewModelScope.launch {
+            prefsStore.setMotionTierPreference(pref)
         }
     }
 
@@ -1376,7 +1745,7 @@ class FocusSyncViewModel(
                 AppBlockingService.refreshIfRunning(ctx)
             }
             if (newStatus == FocusSessionStatus.COMPLETED) {
-                prefsStore.recordCompletedFocusMinutes(session.durationMinutes)
+                recordAndCelebrateFocusCompletion(session.durationMinutes)
             }
         }
     }
@@ -1403,7 +1772,7 @@ class FocusSyncViewModel(
                     remainingSeconds = 0L,
                     isOnline = canSyncCloud()
                 )
-                prefsStore.recordCompletedFocusMinutes(active.durationMinutes)
+                recordAndCelebrateFocusCompletion(active.durationMinutes)
             }
             return
         }
@@ -1422,7 +1791,7 @@ class FocusSyncViewModel(
                         remainingSeconds = 0L,
                         isOnline = canSyncCloud()
                     )
-                    prefsStore.recordCompletedFocusMinutes(active.durationMinutes)
+                    recordAndCelebrateFocusCompletion(active.durationMinutes)
                     break
                 }
                 delay(1000L)
@@ -1505,7 +1874,11 @@ class FocusSyncViewModel(
         grantExtension(packageId, ExtensionTier.fromMinutes(durationMinutes), reason)
     }
 
-    fun generateSmartRecommendations(overrideApiKey: String? = null, overrideModel: String? = null) {
+    fun generateSmartRecommendations(
+        overrideApiKey: String? = null,
+        overrideModel: String? = null,
+        fallbackApiKeys: List<String> = emptyList()
+    ) {
         if (_isAnalyzingRecs.value) return
         viewModelScope.launch {
             _isAnalyzingRecs.value = true
@@ -1525,7 +1898,8 @@ class FocusSyncViewModel(
                 policies = policies,
                 quotas = todayQuotas,
                 overrideApiKey = overrideApiKey,
-                overrideModel = overrideModel
+                overrideModel = overrideModel,
+                fallbackApiKeys = fallbackApiKeys
             )
             if (isCloudAuthenticated) {
                 repository.saveRecommendations(result.recommendations)
@@ -1618,6 +1992,12 @@ class FocusSyncViewModel(
         viewModelScope.launch {
             prefsStore.setReduceMotion(enabled)
             if (canSyncCloud()) repository.updateUserPreferencesRemote(reduceMotion = enabled)
+        }
+    }
+
+    fun setHapticsEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            prefsStore.setHapticsEnabled(enabled)
         }
     }
 
@@ -1741,7 +2121,7 @@ class FocusSyncViewModel(
             prevPackages.filter { it !in targetPackages && it !in otherCovered }.forEach { droppedPkg ->
                 val dropPolicy = existingPolicies.firstOrNull { it.packageId == droppedPkg }
                 if (dropPolicy != null) {
-                    repository.deletePolicy(dropPolicy.id.ifBlank { droppedPkg }, isOnline = online)
+                    deletePolicyAcrossAllTransports(dropPolicy.id.ifBlank { droppedPkg }, droppedPkg)
                 }
             }
 
@@ -1750,6 +2130,15 @@ class FocusSyncViewModel(
             val endMin = (schedule?.endMin ?: 1439).toLong().coerceIn(0L, 1439L)
             val daysMask = (schedule?.daysMask ?: 127).toLong().coerceIn(0L, 127L)
 
+            val resolvedTargets = when {
+                normalizedRule.targetDeviceIds.isNotEmpty() -> normalizedRule.targetDeviceIds
+                normalizedRule.syncScope == com.example.data.model.PolicySyncScope.LOCAL_ONLY ->
+                    listOf(_currentDeviceId.value).filter { it.isNotBlank() }
+                else -> emptyList()
+            }
+
+            var syncedOk = 0
+            var firstSyncErr: String? = null
             targetPackages.forEach { pkg ->
                 val app = apps.firstOrNull { it.packageId == pkg }
                 val current = existingPolicies.firstOrNull { it.packageId == pkg }
@@ -1765,7 +2154,8 @@ class FocusSyncViewModel(
                     listType = normalizedRule.listType.name,
                     dailyLimitMinutes = normalizedRule.dailyLimitMinutes.coerceIn(0L, 1440L),
                     weeklyLimitMinutes = normalizedRule.weeklyLimitMinutes.coerceIn(0L, 10080L),
-                    sharedQuota = normalizedRule.sharedQuota,
+                    sharedQuota = normalizedRule.syncScope == com.example.data.model.PolicySyncScope.SHARED_ALL,
+                    targetDeviceIds = resolvedTargets,
                     maxLaunchesPerDay = normalizedRule.maxLaunchesPerDay.coerceIn(0L, 500L),
                     minCooldownMinutes = normalizedRule.minCooldownMinutes.coerceIn(0L, 180L),
                     scheduleStartMin = startMin,
@@ -1775,17 +2165,19 @@ class FocusSyncViewModel(
                     strictLocked = normalizedRule.strictLocked,
                     enabled = normalizedRule.enabled
                 )
-                repository.upsertPolicy(updatedPolicy, isOnline = online)
+                val (ok, err) = syncPolicyToAllTransports(updatedPolicy)
+                if (ok) syncedOk++ else if (firstSyncErr == null) firstSyncErr = err
             }
             if (online) refreshOfflineReservations()
             appContext?.let {
                 AppBlockingService.startIfPermitted(it)
                 AppBlockingService.refreshIfRunning(it)
             }
-            _bannerMessage.value = if (preferences.value.language == AppLanguage.FA) {
-                if (online) "محدودیت ذخیره و همگام شد." else "محدودیت به‌صورت محلی ذخیره شد."
-            } else {
-                if (online) "Timer saved and synced." else "Timer saved locally."
+            val isFa = preferences.value.language == AppLanguage.FA
+            _bannerMessage.value = when {
+                !online -> if (isFa) "محدودیت محلی ذخیره شد و پس از اتصال همگام می‌شود." else "Timer saved locally. Will sync on reconnect."
+                firstSyncErr != null -> if (isFa) "ذخیره محلی انجام شد؛ خطای ارسال ابری: $firstSyncErr" else "Saved locally; cloud sync error: $firstSyncErr"
+                else -> if (isFa) "محدودیت ذخیره و به گوشی‌های متصل ارسال شد ($syncedOk برنامه)." else "Timer saved and pushed to connected devices ($syncedOk)."
             }
         }
     }
@@ -1836,13 +2228,13 @@ class FocusSyncViewModel(
                 .forEach { pkg ->
                     val pol = existingPolicies.firstOrNull { it.packageId == pkg }
                     if (pol != null) {
-                        repository.deletePolicy(pol.id.ifBlank { pkg }, isOnline = online)
+                        deletePolicyAcrossAllTransports(pol.id.ifBlank { pkg }, pkg)
                     }
                 }
             _bannerMessage.value = if (preferences.value.language == AppLanguage.FA) {
-                "محدودیت حذف شد."
+                "محدودیت حذف و از گوشی‌های متصل برداشته شد."
             } else {
-                "Timer deleted."
+                "Timer deleted across connected devices."
             }
         }
     }
@@ -1866,13 +2258,13 @@ class FocusSyncViewModel(
                     weeklyLimitMinutes = (dailyLimitMinutes * 7L).coerceAtMost(10080L),
                     enabled = true
                 )
-                repository.upsertPolicy(updated, isOnline = online)
+                syncPolicyToAllTransports(updated)
             }
             if (online) refreshOfflineReservations()
             _bannerMessage.value = if (preferences.value.language == AppLanguage.FA) {
-                "محدودیت گروهی برای ${category.labelFa} اعمال شد."
+                "محدودیت گروهی برای ${category.labelFa} اعمال و همگام شد."
             } else {
-                "Group limit applied to ${category.labelEn}."
+                "Group limit applied and synced for ${category.labelEn}."
             }
         }
     }

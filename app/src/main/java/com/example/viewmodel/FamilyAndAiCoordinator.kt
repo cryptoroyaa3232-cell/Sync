@@ -75,6 +75,27 @@ class FamilyAndAiCoordinator(
     private val _lanServerAddress = MutableStateFlow<String?>(null)
     val lanServerAddress: StateFlow<String?> = _lanServerAddress.asStateFlow()
 
+    val lanQrPayload: StateFlow<String?> = kotlinx.coroutines.flow.combine(
+        familyConfig,
+        _lanServerAddress,
+        _lanServerRunning
+    ) { cfg, serverAddr, _ ->
+        if (cfg.activePairCode.isBlank() || cfg.activePairCodeExpiresMs <= System.currentTimeMillis()) {
+            null
+        } else {
+            val ip = serverAddr?.substringBefore(":")?.takeIf { it.isNotBlank() }
+                ?: LanSyncEngine.getLocalIpv4Address()
+            if (ip.isBlank()) null
+            else LanSyncEngine.buildLanQrUri(
+                host = ip,
+                port = lanSyncEngine.activePort,
+                code = cfg.activePairCode,
+                secretHex = cfg.lanSharedSecret,
+                familyName = cfg.familyName
+            )
+        }
+    }.stateIn(scope, SharingStarted.Eagerly, null)
+
     private val _isLanBusy = MutableStateFlow(false)
     val isLanBusy: StateFlow<Boolean> = _isLanBusy.asStateFlow()
 
@@ -105,6 +126,18 @@ class FamilyAndAiCoordinator(
     private val _geminiModelsError = MutableStateFlow<String?>(null)
     val geminiModelsError: StateFlow<String?> = _geminiModelsError.asStateFlow()
 
+    private val _onlineRecommendations = MutableStateFlow<List<com.example.ai.GeminiModelRecommendation>>(emptyList())
+    val onlineRecommendations: StateFlow<List<com.example.ai.GeminiModelRecommendation>> = _onlineRecommendations.asStateFlow()
+
+    private val _isSearchingOnlineModels = MutableStateFlow(false)
+    val isSearchingOnlineModels: StateFlow<Boolean> = _isSearchingOnlineModels.asStateFlow()
+
+    private val _chatSessions = MutableStateFlow<List<com.example.ai.AiChatSession>>(emptyList())
+    val chatSessions: StateFlow<List<com.example.ai.AiChatSession>> = _chatSessions.asStateFlow()
+
+    private val _activeSessionId = MutableStateFlow("")
+    val activeSessionId: StateFlow<String> = _activeSessionId.asStateFlow()
+
     private val _canUndoAi = MutableStateFlow(false)
     val canUndoAi: StateFlow<Boolean> = _canUndoAi.asStateFlow()
 
@@ -115,7 +148,15 @@ class FamilyAndAiCoordinator(
     private var childSyncJob: Job? = null
     private var lastReportedTamperCount = 0
 
+    val discoveredLanPeers = lanSyncEngine.discoveredPeers
+
     init {
+        viewModel.onLocalPoliciesChangedForLanPush = { updated ->
+            pushPoliciesToLanPeers(updated)
+        }
+        viewModel.onLanPingRequest = {
+            pingFirstReachableLanPeer()
+        }
         scope.launch {
             familyConfig.collect { cfg ->
                 if (!cfg.setupCompleted) return@collect
@@ -129,6 +170,7 @@ class FamilyAndAiCoordinator(
                     DeviceMode.CHILD -> {
                         lanSyncEngine.stopParentServer()
                         _lanServerRunning.value = false
+                        lanSyncEngine.startDiscovery(scope, viewModel.currentDeviceId.value)
                         if (cfg.isPairedChild && childSyncJob?.isActive != true) {
                             startChildSyncLoop()
                         }
@@ -137,10 +179,62 @@ class FamilyAndAiCoordinator(
                         lanSyncEngine.stopParentServer()
                         _lanServerRunning.value = false
                         stopChildSyncLoop()
+                        lanSyncEngine.startDiscovery(scope, viewModel.currentDeviceId.value)
                     }
                 }
             }
         }
+    }
+
+    fun setEnforceSharedLocksOnSelf(enabled: Boolean) {
+        scope.launch {
+            lanStore.setEnforceSharedLocksOnSelf(enabled)
+            AppBlockingService.refreshIfRunning(context)
+            val isFa = viewModel.preferences.value.language == AppLanguage.FA
+            _statusBanner.value = if (enabled) {
+                if (isFa) "اعمال قفل‌های مشترک روی این گوشی فعال شد." else "Shared locks will also enforce on this phone."
+            } else {
+                if (isFa) "این گوشی فقط نقش کنترل‌کننده دارد (خودش قفل نمی‌شود)." else "This phone is now controller-only."
+            }
+        }
+    }
+
+    private fun pushPoliciesToLanPeers(policies: List<AppPolicy>) {
+        if (policies.isEmpty()) return
+        scope.launch {
+            val cfg = familyConfig.value
+            val targets = buildSet {
+                if (cfg.lanParentHost.isNotBlank()) add(cfg.lanParentHost to cfg.lanParentPort)
+                cfg.managedDevices.forEach { d ->
+                    if (d.lanAddress.isNotBlank()) add(d.lanAddress to LanSyncEngine.DEFAULT_PORT)
+                }
+                lanSyncEngine.discoveredPeers.value.forEach { peer ->
+                    add(peer.host to peer.port)
+                }
+            }
+            targets.forEach { (host, port) ->
+                val res = lanSyncEngine.sendInstantPush(host, port, cfg.lanSharedSecret, policies)
+                res.onSuccess { acks -> viewModel.recordLanAcks(acks) }
+            }
+        }
+    }
+
+    private suspend fun pingFirstReachableLanPeer(): Long? {
+        val cfg = familyConfig.value
+        val targets = buildList {
+            if (cfg.lanParentHost.isNotBlank()) add(cfg.lanParentHost to cfg.lanParentPort)
+            cfg.managedDevices.forEach { d ->
+                if (d.lanAddress.isNotBlank()) add(d.lanAddress to LanSyncEngine.DEFAULT_PORT)
+            }
+            lanSyncEngine.discoveredPeers.value.forEach { peer ->
+                add(peer.host to peer.port)
+            }
+        }.distinct()
+        for ((host, port) in targets) {
+            val res = lanSyncEngine.sendPing(host, port)
+            if (res.isSuccess) return res.getOrNull()
+        }
+        return null
     }
 
     fun consumeStatusBanner() {
@@ -229,6 +323,74 @@ class FamilyAndAiCoordinator(
         }
     }
 
+    fun setAppLockEnabled(enabled: Boolean) {
+        scope.launch {
+            val cfg = familyConfig.value
+            val isFa = viewModel.preferences.value.language == AppLanguage.FA
+            if (!enabled && cfg.deviceMode == DeviceMode.CHILD) {
+                _statusBanner.value = if (isFa) {
+                    "در حالت کودک، قفل پین اجباری است و قابل غیرفعال‌سازی نیست."
+                } else {
+                    "App-wide PIN lock is mandatory in Child mode."
+                }
+                return@launch
+            }
+            lanStore.setAppLockEnabled(enabled)
+            _statusBanner.value = if (enabled) {
+                if (isFa) "قفل پین روی تمام بخش‌های برنامه فعال شد." else "App-wide PIN lock enabled."
+            } else {
+                if (isFa) "قفل پین هنگام ورود غیرفعال شد." else "App-wide PIN lock disabled."
+            }
+        }
+    }
+
+    fun setBiometricEnabled(enabled: Boolean) {
+        scope.launch {
+            lanStore.setBiometricEnabled(enabled)
+            val isFa = viewModel.preferences.value.language == AppLanguage.FA
+            _statusBanner.value = if (enabled) {
+                if (isFa) "ورود با اثر انگشت / بیومتریک فعال شد." else "Biometric unlock enabled."
+            } else {
+                if (isFa) "ورود با اثر انگشت غیرفعال شد." else "Biometric unlock disabled."
+            }
+        }
+    }
+
+    fun setStrictDelayEnabled(enabled: Boolean) {
+        scope.launch {
+            lanStore.setStrictDelayEnabled(enabled)
+            val isFa = viewModel.preferences.value.language == AppLanguage.FA
+            _statusBanner.value = if (enabled) {
+                if (isFa) "تأخیر امنیتی ۵ دقیقه‌ای برای قوانین سخت‌گیرانه فعال شد." else "5-minute strict rule cooldown enabled."
+            } else {
+                if (isFa) "تأخیر امنیتی ۵ دقیقه‌ای غیرفعال شد." else "5-minute strict rule cooldown disabled."
+            }
+        }
+    }
+
+    fun startStrictUnlockCooldown(key: String, durationMs: Long = STRICT_UNLOCK_DELAY_MS) {
+        scope.launch {
+            val unlockAt = SystemClock.elapsedRealtime() + durationMs.coerceAtLeast(1_000L)
+            lanStore.setPendingStrictUnlock(key, unlockAt)
+        }
+    }
+
+    fun cancelStrictUnlock(key: String) {
+        scope.launch {
+            lanStore.clearPendingStrictUnlock(key)
+        }
+    }
+
+    fun remainingStrictUnlockSeconds(key: String, nowElapsedMs: Long = SystemClock.elapsedRealtime()): Long {
+        val target = familyConfig.value.pendingStrictUnlocks[key] ?: return -1L
+        val diff = target - nowElapsedMs
+        return if (diff <= 0L) 0L else (diff + 999L) / 1000L
+    }
+
+    companion object {
+        const val STRICT_UNLOCK_DELAY_MS = 5L * 60L * 1000L
+    }
+
     fun switchDeviceMode(newMode: DeviceMode) {
         scope.launch {
             lanStore.setDeviceMode(newMode)
@@ -303,34 +465,47 @@ class FamilyAndAiCoordinator(
             onServerState = { running, address ->
                 _lanServerRunning.value = running
                 _lanServerAddress.value = address
+            },
+            onIncomingPolicies = { incoming, remoteIp ->
+                scope.launch {
+                    viewModel.ingestSyncedPolicies(incoming, "LAN:$remoteIp")
+                }
+            },
+            onIncomingAck = { ack ->
+                viewModel.recordLanAcks(listOf(ack))
             }
         )
     }
 
     fun generateLanPairingOffer() {
         scope.launch {
-            val code = ParentPinManager.generatePairingCode()
-            val secret = familyConfig.value.lanSharedSecret.ifBlank { ParentPinManager.generateSharedSecretHex() }
-            val expires = System.currentTimeMillis() + 10L * 60_000L
-            lanStore.savePairingOffer(code, secret, expires)
-            if (!_lanServerRunning.value) {
-                startParentLanServer()
+            _isLanBusy.value = true
+            _lanError.value = null
+            try {
+                val code = ParentPinManager.generatePairingCode()
+                val secret = familyConfig.value.lanSharedSecret.ifBlank { ParentPinManager.generateSharedSecretHex() }
+                val expires = System.currentTimeMillis() + 10L * 60_000L
+                lanStore.savePairingOffer(code, secret, expires)
+                if (!_lanServerRunning.value) {
+                    startParentLanServer()
+                }
+                val ip = _lanServerAddress.value?.substringBefore(":")?.takeIf { it.isNotBlank() }
+                    ?: LanSyncEngine.getLocalIpv4Address()
+                if (ip.isBlank()) {
+                    val isFa = viewModel.preferences.value.language == AppLanguage.FA
+                    _lanError.value = if (isFa) {
+                        "اتصال وای‌فای یا هات‌اسپات یافت نشد. گوشی را به وای‌فای یا هات‌اسپات متصل کرده و دوباره تلاش کنید."
+                    } else {
+                        "No Wi-Fi or hotspot IP detected. Connect to Wi-Fi or turn on hotspot, then retry."
+                    }
+                }
+            } finally {
+                _isLanBusy.value = false
             }
         }
     }
 
-    fun buildCurrentLanQrPayload(): String? {
-        val cfg = familyConfig.value
-        if (cfg.activePairCode.isBlank() || cfg.activePairCodeExpiresMs <= System.currentTimeMillis()) return null
-        val ip = _lanServerAddress.value?.substringBefore(":") ?: LanSyncEngine.getLocalIpv4Address()
-        return LanSyncEngine.buildLanQrUri(
-            host = ip,
-            port = lanSyncEngine.activePort,
-            code = cfg.activePairCode,
-            secretHex = cfg.lanSharedSecret,
-            familyName = cfg.familyName
-        )
-    }
+    fun buildCurrentLanQrPayload(): String? = lanQrPayload.value
 
     fun pairChildViaLan(rawQrOrHost: String, manualCode: String, deviceName: String, onSuccess: () -> Unit) {
         scope.launch {
@@ -481,7 +656,8 @@ class FamilyAndAiCoordinator(
             batteryPct = battery.percentage,
             isCharging = battery.isCharging,
             lastSeq = cfg.lastExecutedSeq,
-            tampers = newTampers
+            tampers = newTampers,
+            localPolicies = currentPolicies()
         )
         if (!resp.ok) return
         lastReportedTamperCount = cfg.localTamperEvents.size
@@ -503,9 +679,9 @@ class FamilyAndAiCoordinator(
             }
         }
 
-        // Sync parent-configured policies to child device
-        resp.policies.forEach { policy ->
-            viewModel.savePolicy(policy)
+        // Conflict-free HLC merge of peer/parent policies (never causes ping-pong re-saves!)
+        if (resp.policies.isNotEmpty()) {
+            viewModel.ingestSyncedPolicies(resp.policies, "LAN_PARENT")
         }
 
         // Execute replay-protected commands
@@ -578,6 +754,60 @@ class FamilyAndAiCoordinator(
         }
     }
 
+    fun addGeminiApiKey(apiKey: String, label: String = "") {
+        scope.launch {
+            lanStore.addGeminiKey(apiKey, label)
+            val isFa = viewModel.preferences.value.language == AppLanguage.FA
+            _statusBanner.value = if (isFa) "کلید جدید به لیست کلیدها اضافه شد." else "API key added to rotation pool."
+        }
+    }
+
+    fun removeGeminiApiKey(keyId: String) {
+        scope.launch {
+            lanStore.removeGeminiKey(keyId)
+        }
+    }
+
+    fun activateGeminiKey(keyId: String) {
+        scope.launch {
+            lanStore.setActiveGeminiKey(keyId)
+            val isFa = viewModel.preferences.value.language == AppLanguage.FA
+            _statusBanner.value = if (isFa) "کلید فعال تغییر کرد." else "Active API key switched."
+        }
+    }
+
+    private suspend fun markKeyFailureAndAdvance(
+        failedKey: String,
+        httpCode: Int,
+        apiReason: String,
+        nextKey: com.example.data.local.GeminiKeyEntry?
+    ) {
+        val isInvalid = httpCode == 401 || apiReason.lowercase().contains("api key not valid") || apiReason.lowercase().contains("invalid api key")
+        val cooldownMs = when {
+            isInvalid -> 0L
+            httpCode == 429 && apiReason.lowercase().contains("day") -> 60 * 60_000L
+            httpCode == 429 -> 5 * 60_000L
+            else -> 15 * 60_000L
+        }
+        lanStore.markGeminiKeyStatus(
+            apiKey = failedKey,
+            status = if (isInvalid) "INVALID" else "EXHAUSTED",
+            cooldownUntilMs = if (cooldownMs > 0L) System.currentTimeMillis() + cooldownMs else 0L,
+            lastError = apiReason.ifBlank { "HTTP $httpCode" }
+        )
+        if (nextKey != null) {
+            lanStore.setActiveGeminiKey(nextKey.id)
+            val isFa = viewModel.preferences.value.language == AppLanguage.FA
+            val failedLabel = familyConfig.value.geminiApiKeys.firstOrNull { it.apiKey == failedKey }?.label ?: "Key"
+            val nextLabel = nextKey.label.ifBlank { "Key" }
+            _statusBanner.value = if (isFa) {
+                "سهمیه $failedLabel تمام شد — خودکار رفت روی $nextLabel"
+            } else {
+                "$failedLabel exhausted — auto-switched to $nextLabel"
+            }
+        }
+    }
+
     fun testGeminiApiKey(apiKey: String, model: String) {
         scope.launch {
             _isTestingGeminiKey.value = true
@@ -587,6 +817,7 @@ class FamilyAndAiCoordinator(
             _isTestingGeminiKey.value = false
             if (res.isSuccess) {
                 val activeModel = res.getOrNull().orEmpty().ifBlank { model }
+                lanStore.markGeminiKeyStatus(apiKey, "READY", 0L, "")
                 _geminiKeyTestOk.value = true
                 _geminiKeyTestMsg.value = if (isFa) {
                     "اتصال به جمینای برقرار شد (مدل: $activeModel)."
@@ -596,6 +827,15 @@ class FamilyAndAiCoordinator(
             } else {
                 _geminiKeyTestOk.value = false
                 val err = res.exceptionOrNull()
+                if (err is com.example.ai.GeminiApiException && com.example.ai.shouldRotateApiKey(err.httpCode, err.apiReason)) {
+                    val isInvalid = err.httpCode == 401 || err.apiReason.lowercase().contains("api key not valid")
+                    lanStore.markGeminiKeyStatus(
+                        apiKey,
+                        if (isInvalid) "INVALID" else "EXHAUSTED",
+                        if (isInvalid) 0L else System.currentTimeMillis() + 5 * 60_000L,
+                        err.apiReason
+                    )
+                }
                 _geminiKeyTestMsg.value = when (err) {
                     is com.example.ai.GeminiApiException -> if (isFa) err.friendlyFa else err.friendlyEn
                     else -> if (isFa) {
@@ -613,56 +853,303 @@ class FamilyAndAiCoordinator(
             _isLoadingGeminiModels.value = true
             _geminiModelsError.value = null
             val isFa = viewModel.preferences.value.language == AppLanguage.FA
-            val res = geminiAgent.fetchAvailableModels(apiKey)
+            val cfg = familyConfig.value
+            val keysToTry = buildList {
+                val cleanPref = GeminiAgentController.sanitizeApiKey(apiKey)
+                if (cleanPref.isNotBlank()) add(cleanPref)
+                cfg.orderedFailoverEntries().forEach { entry ->
+                    if (entry.apiKey !in this) add(entry.apiKey)
+                }
+            }
+            var lastErr: Throwable? = null
+            var loaded: List<com.example.ai.GeminiModelInfo>? = null
+            for ((idx, key) in keysToTry.withIndex()) {
+                val res = geminiAgent.fetchAvailableModels(key)
+                if (res.isSuccess) {
+                    loaded = res.getOrNull()
+                    break
+                }
+                val err = res.exceptionOrNull()
+                lastErr = err
+                if (err is com.example.ai.GeminiApiException && com.example.ai.shouldRotateApiKey(err.httpCode, err.apiReason)) {
+                    val nextEntry = cfg.geminiApiKeys.firstOrNull { it.apiKey == keysToTry.getOrNull(idx + 1) }
+                    markKeyFailureAndAdvance(key, err.httpCode, err.apiReason, nextEntry)
+                } else break
+            }
             _isLoadingGeminiModels.value = false
-            res.onSuccess { list ->
-                _availableGeminiModels.value = list
+            if (loaded != null) {
+                _availableGeminiModels.value = mergeRecommendationsIntoModels(loaded, _onlineRecommendations.value)
                 _geminiModelsError.value = null
-            }.onFailure { err ->
-                _geminiModelsError.value = when (err) {
-                    is com.example.ai.GeminiApiException -> if (isFa) err.friendlyFa else err.friendlyEn
-                    else -> if (isFa) "خطا در دریافت لیست مدل‌ها." else (err.message ?: "Failed to load models.")
+            } else {
+                _geminiModelsError.value = when (lastErr) {
+                    is com.example.ai.GeminiApiException -> if (isFa) lastErr.friendlyFa else lastErr.friendlyEn
+                    else -> if (isFa) "خطا در دریافت لیست مدل‌ها." else (lastErr?.message ?: "Failed to load models.")
                 }
             }
         }
     }
 
-    fun sendAiPrompt(userText: String) {
-        val clean = userText.trim()
+    fun searchRecommendedModelsOnline(apiKey: String = familyConfig.value.geminiApiKey) {
+        scope.launch {
+            _isSearchingOnlineModels.value = true
+            val lang = viewModel.preferences.value.language
+            val cfg = familyConfig.value
+            val keyQueue = buildList {
+                val cleanPref = GeminiAgentController.sanitizeApiKey(apiKey)
+                if (cleanPref.isNotBlank()) add(cleanPref)
+                cfg.orderedFailoverEntries().forEach { entry ->
+                    if (entry.apiKey !in this) add(entry.apiKey)
+                }
+            }
+            val keyToUse = keyQueue.firstOrNull().orEmpty()
+            if (keyToUse.isNotBlank() && _availableGeminiModels.value.size <= GeminiAgentController.FALLBACK_MODELS.size) {
+                for (candidateKey in keyQueue) {
+                    val fetchRes = geminiAgent.fetchAvailableModels(candidateKey)
+                    if (fetchRes.isSuccess) {
+                        _availableGeminiModels.value = fetchRes.getOrThrow()
+                        break
+                    }
+                    val err = fetchRes.exceptionOrNull()
+                    if (err is com.example.ai.GeminiApiException && com.example.ai.shouldRotateApiKey(err.httpCode, err.apiReason)) {
+                        continue
+                    } else break
+                }
+            }
+            var recRes: Result<List<com.example.ai.GeminiModelRecommendation>> = Result.failure(IllegalStateException("No API key"))
+            for ((idx, candidateKey) in keyQueue.withIndex()) {
+                recRes = geminiAgent.fetchOnlineRecommendedModels(
+                    apiKey = candidateKey,
+                    availableModels = _availableGeminiModels.value,
+                    language = lang
+                )
+                if (recRes.isSuccess && recRes.getOrNull().orEmpty().isNotEmpty()) break
+                val err = recRes.exceptionOrNull()
+                if (err is com.example.ai.GeminiApiException && com.example.ai.shouldRotateApiKey(err.httpCode, err.apiReason)) {
+                    val nextEntry = cfg.geminiApiKeys.firstOrNull { it.apiKey == keyQueue.getOrNull(idx + 1) }
+                    markKeyFailureAndAdvance(candidateKey, err.httpCode, err.apiReason, nextEntry)
+                } else break
+            }
+            _isSearchingOnlineModels.value = false
+            recRes.onSuccess { recs ->
+                _onlineRecommendations.value = recs
+                _availableGeminiModels.value = mergeRecommendationsIntoModels(_availableGeminiModels.value, recs)
+            }
+        }
+    }
+
+    private fun mergeRecommendationsIntoModels(
+        models: List<com.example.ai.GeminiModelInfo>,
+        recs: List<com.example.ai.GeminiModelRecommendation>
+    ): List<com.example.ai.GeminiModelInfo> {
+        if (recs.isEmpty()) return models
+        val recMap = recs.associateBy { it.modelId.lowercase() }
+        return models.map { m ->
+            val r = recMap[m.id.lowercase()]
+            if (r != null) {
+                m.copy(
+                    isRecommended = true,
+                    badge = r.badge,
+                    onlineReason = r.reason,
+                    sourceUrl = r.sourceUrl
+                )
+            } else m
+        }.sortedWith(
+            compareBy<com.example.ai.GeminiModelInfo> { recMap[it.id.lowercase()]?.rank ?: 99 }
+                .thenByDescending { it.isRecommended }
+                .thenBy { it.id }
+        )
+    }
+
+    private fun syncActiveSessionSnapshot() {
+        val currentMsgs = _aiMessages.value
+        if (currentMsgs.isEmpty()) return
+        val existingId = _activeSessionId.value.ifBlank {
+            val newId = java.util.UUID.randomUUID().toString().take(12)
+            _activeSessionId.value = newId
+            newId
+        }
+        val title = currentMsgs.firstOrNull { it.isUser }?.text?.take(36)?.ifBlank { "گفتگوی جدید" } ?: "گفتگوی جدید"
+        val updated = com.example.ai.AiChatSession(
+            id = existingId,
+            title = title,
+            updatedAtMs = System.currentTimeMillis(),
+            messages = currentMsgs.takeLast(40)
+        )
+        _chatSessions.value = (listOf(updated) + _chatSessions.value.filterNot { it.id == existingId }).take(20)
+    }
+
+    fun startNewChat() {
+        syncActiveSessionSnapshot()
+        _activeSessionId.value = java.util.UUID.randomUUID().toString().take(12)
+        _aiMessages.value = emptyList()
+    }
+
+    fun selectChatSession(sessionId: String) {
+        syncActiveSessionSnapshot()
+        val target = _chatSessions.value.firstOrNull { it.id == sessionId } ?: return
+        _activeSessionId.value = target.id
+        _aiMessages.value = target.messages
+    }
+
+    fun deleteChatSession(sessionId: String) {
+        _chatSessions.value = _chatSessions.value.filterNot { it.id == sessionId }
+        if (_activeSessionId.value == sessionId) {
+            _activeSessionId.value = ""
+            _aiMessages.value = emptyList()
+        }
+    }
+
+    fun sendAiPrompt(
+        userText: String,
+        attachmentUri: String? = null,
+        imageBase64: String? = null,
+        imageMimeType: String = "image/jpeg"
+    ) {
+        val clean = userText.trim().ifBlank {
+            if (!imageBase64.isNullOrBlank()) {
+                if (viewModel.preferences.value.language == AppLanguage.FA) "این تصویر را تحلیل کن و پیشنهاد کاربردی بساز"
+                else "Analyze this image and suggest helpful actions"
+            } else ""
+        }
         if (clean.isBlank() || _aiBusy.value) return
-        _aiMessages.value = _aiMessages.value + AiChatMessage(isUser = true, text = clean)
+        _aiMessages.value = _aiMessages.value + AiChatMessage(
+            isUser = true,
+            text = clean,
+            attachmentUri = attachmentUri
+        )
+        syncActiveSessionSnapshot()
         _aiBusy.value = true
 
         scope.launch {
             val cfg = familyConfig.value
             val prefs = viewModel.preferences.value
-            val result = geminiAgent.planUserRequest(
-                apiKey = cfg.geminiApiKey,
-                model = cfg.geminiModel,
-                userMessage = clean,
-                language = prefs.language,
-                deviceMode = cfg.deviceMode,
-                prefs = prefs,
-                policies = currentPolicies(),
-                installedApps = viewModel.installedApps.value,
-                childDevices = cfg.managedDevices,
-                totalUsageMinutes = viewModel.usageSummary.value.totalMinutesToday,
-                tamperCount = cfg.localTamperEvents.size
+            val keyQueue = cfg.orderedFailoverEntries()
+            var finalResult = com.example.ai.AiPlanResult(
+                replyText = if (prefs.language == AppLanguage.FA) "کلید API جمینای تنظیم نشده است." else "No Gemini API key configured.",
+                actions = emptyList(),
+                isError = true
             )
+            for ((idx, entry) in keyQueue.withIndex()) {
+                val attempt = geminiAgent.planUserRequest(
+                    apiKey = entry.apiKey,
+                    model = cfg.geminiModel,
+                    userMessage = clean,
+                    language = prefs.language,
+                    deviceMode = cfg.deviceMode,
+                    prefs = prefs,
+                    policies = currentPolicies(),
+                    installedApps = viewModel.installedApps.value,
+                    childDevices = cfg.managedDevices,
+                    totalUsageMinutes = viewModel.usageSummary.value.totalMinutesToday,
+                    tamperCount = cfg.localTamperEvents.size,
+                    imageBase64 = imageBase64,
+                    imageMimeType = imageMimeType
+                )
+                finalResult = attempt
+                if (!attempt.isError) {
+                    lanStore.markGeminiKeyStatus(entry.apiKey, "READY", 0L, "")
+                    break
+                }
+                if (com.example.ai.shouldRotateApiKey(attempt.failedHttpCode, attempt.failedApiReason)) {
+                    val nextEntry = keyQueue.getOrNull(idx + 1)
+                    markKeyFailureAndAdvance(entry.apiKey, attempt.failedHttpCode, attempt.failedApiReason, nextEntry)
+                    if (nextEntry != null) continue
+                }
+                break
+            }
             _aiBusy.value = false
             _aiMessages.value = _aiMessages.value + AiChatMessage(
                 isUser = false,
-                text = result.replyText,
-                actions = result.actions,
-                isError = result.isError
+                text = finalResult.replyText,
+                thinkingText = finalResult.thinkingText,
+                uiBlocks = finalResult.uiBlocks,
+                actions = finalResult.actions,
+                isError = finalResult.isError,
+                sourcePrompt = clean,
+                modelUsed = finalResult.modelUsed
             )
+            syncActiveSessionSnapshot()
         }
     }
 
-    fun confirmAndExecuteAiActions(messageId: String, selectedActionIds: Set<String>) {
+    fun regenerateAiResponse(messageId: String) {
+        if (_aiBusy.value) return
+        val idx = _aiMessages.value.indexOfFirst { it.id == messageId }
+        if (idx < 0) return
+        val target = _aiMessages.value[idx]
+        val prompt = target.sourcePrompt.ifBlank {
+            _aiMessages.value.take(idx).lastOrNull { it.isUser }?.text.orEmpty()
+        }
+        if (prompt.isBlank()) return
+        _aiBusy.value = true
+        scope.launch {
+            val cfg = familyConfig.value
+            val prefs = viewModel.preferences.value
+            val keyQueue = cfg.orderedFailoverEntries()
+            var finalResult = com.example.ai.AiPlanResult(
+                replyText = if (prefs.language == AppLanguage.FA) "کلید API جمینای تنظیم نشده است." else "No Gemini API key configured.",
+                actions = emptyList(),
+                isError = true
+            )
+            for ((qIdx, entry) in keyQueue.withIndex()) {
+                val attempt = geminiAgent.planUserRequest(
+                    apiKey = entry.apiKey,
+                    model = cfg.geminiModel,
+                    userMessage = prompt,
+                    language = prefs.language,
+                    deviceMode = cfg.deviceMode,
+                    prefs = prefs,
+                    policies = currentPolicies(),
+                    installedApps = viewModel.installedApps.value,
+                    childDevices = cfg.managedDevices,
+                    totalUsageMinutes = viewModel.usageSummary.value.totalMinutesToday,
+                    tamperCount = cfg.localTamperEvents.size
+                )
+                finalResult = attempt
+                if (!attempt.isError) {
+                    lanStore.markGeminiKeyStatus(entry.apiKey, "READY", 0L, "")
+                    break
+                }
+                if (com.example.ai.shouldRotateApiKey(attempt.failedHttpCode, attempt.failedApiReason)) {
+                    val nextEntry = keyQueue.getOrNull(qIdx + 1)
+                    markKeyFailureAndAdvance(entry.apiKey, attempt.failedHttpCode, attempt.failedApiReason, nextEntry)
+                    if (nextEntry != null) continue
+                }
+                break
+            }
+            _aiBusy.value = false
+            _aiMessages.value = _aiMessages.value.map { m ->
+                if (m.id == messageId) {
+                    m.copy(
+                        text = finalResult.replyText,
+                        thinkingText = finalResult.thinkingText,
+                        uiBlocks = finalResult.uiBlocks,
+                        actions = finalResult.actions,
+                        applied = false,
+                        isError = finalResult.isError,
+                        modelUsed = finalResult.modelUsed
+                    )
+                } else m
+            }
+            syncActiveSessionSnapshot()
+        }
+    }
+
+    fun confirmAndExecuteAiActions(
+        messageId: String,
+        selectedActionIds: Set<String>,
+        paramOverrides: Map<Int, Map<String, String>> = emptyMap()
+    ) {
         val msg = _aiMessages.value.firstOrNull { it.id == messageId } ?: return
         if (msg.applied) return
-        val chosen = msg.actions.filter { it.id in selectedActionIds }
+        val chosen = msg.actions.mapIndexedNotNull { idx, action ->
+            if (action.id !in selectedActionIds) null
+            else {
+                val overrides = paramOverrides[idx]
+                if (overrides.isNullOrEmpty()) action
+                else action.copy(params = action.params + overrides)
+            }
+        }
         if (chosen.isEmpty()) return
 
         scope.launch {

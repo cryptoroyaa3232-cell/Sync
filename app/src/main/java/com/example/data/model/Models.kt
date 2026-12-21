@@ -156,7 +156,7 @@ enum class PolicyListType(val labelFa: String, val labelEn: String) {
 }
 
 enum class CommandType {
-    BLOCK_APP, UNBLOCK_APP, BLOCK_GROUP, START_FOCUS, END_FOCUS, LOCK_DEVICE, UNLOCK_DEVICE, REVOKE_DEVICE;
+    BLOCK_APP, UNBLOCK_APP, BLOCK_GROUP, START_FOCUS, END_FOCUS, LOCK_DEVICE, UNLOCK_DEVICE, REVOKE_DEVICE, SYNC_NOW, PING;
 
     companion object {
         fun fromRaw(raw: String?): CommandType =
@@ -329,6 +329,10 @@ data class AppPolicy(
     val strictLocked: Boolean = false,
     val enabled: Boolean = true,
     val version: Long = 1L,
+    val updatedByDeviceId: String = "",
+    val mutationId: String = "",
+    val isDeleted: Boolean = false,
+    val clientUpdatedAtEpochMs: Long = 0L,
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
 )

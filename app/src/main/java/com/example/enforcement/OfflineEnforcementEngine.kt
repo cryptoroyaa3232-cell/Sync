@@ -43,7 +43,8 @@ object OfflineEnforcementEngine {
         isDeviceLocked: Boolean = false,
         isBedtimeActive: Boolean = false,
         activeExtensionExpiresAtMs: Long = 0L,
-        lastClosedEpochMs: Long = 0L
+        lastClosedEpochMs: Long = 0L,
+        currentDeviceId: String = ""
     ): PolicyEvaluationResult {
         val safeConsumedToday = maxOf(
             todayConsumedMinutes.coerceAtLeast(0L),
@@ -129,8 +130,13 @@ object OfflineEnforcementEngine {
             )
         }
 
-        // No active policy -> allowed
-        if (policy == null || !policy.enabled) {
+        // No active policy or policy does not target this device -> allowed
+        val targetsThisDevice = policy != null && (
+            currentDeviceId.isBlank() ||
+                policy.targetDeviceIds.isEmpty() ||
+                currentDeviceId in policy.targetDeviceIds
+            )
+        if (policy == null || !policy.enabled || policy.isDeleted || !targetsThisDevice) {
             return PolicyEvaluationResult(
                 packageId = packageId,
                 isBlocked = false,

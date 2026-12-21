@@ -158,6 +158,10 @@ service cloud.firestore {
         data.strictLocked is bool &&
         data.enabled is bool &&
         data.version is int && data.version >= 1 && data.version <= 1000000 &&
+        isOptionalString(data, 'updatedByDeviceId', 128) &&
+        isOptionalString(data, 'mutationId', 128) &&
+        (!('isDeleted' in data) || data.isDeleted is bool) &&
+        (!('clientUpdatedAtEpochMs' in data) || (data.clientUpdatedAtEpochMs is int && data.clientUpdatedAtEpochMs >= 0)) &&
         isValidTimestamp(data.createdAt) &&
         isValidTimestamp(data.updatedAt);
     }
@@ -190,7 +194,7 @@ service cloud.firestore {
         (!('issuerRole' in data) || data.issuerRole in ['PRIMARY', 'MANAGER', 'MEMBER']) &&
         isValidString(data.targetDeviceId, 1, 128) &&
         isOptionalString(data, 'targetGroupId', 64) &&
-        data.commandType in ['BLOCK_APP', 'UNBLOCK_APP', 'BLOCK_GROUP', 'START_FOCUS', 'END_FOCUS', 'LOCK_DEVICE', 'UNLOCK_DEVICE', 'REVOKE_DEVICE'] &&
+        data.commandType in ['BLOCK_APP', 'UNBLOCK_APP', 'BLOCK_GROUP', 'START_FOCUS', 'END_FOCUS', 'LOCK_DEVICE', 'UNLOCK_DEVICE', 'REVOKE_DEVICE', 'SYNC_NOW', 'PING'] &&
         isValidString(data.payload, 0, 500) &&
         data.policyVersion is int && data.policyVersion >= 0 && data.policyVersion <= 1000000 &&
         data.status in ['PENDING', 'DELIVERED', 'EXECUTED', 'FAILED', 'EXPIRED'] &&
@@ -199,6 +203,20 @@ service cloud.firestore {
         isValidString(data.signatureHash, 1, 128) &&
         data.expiresAtEpochMs is int && data.expiresAtEpochMs >= 0 &&
         isValidTimestamp(data.createdAt) &&
+        isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidPolicyAck(data) {
+      return isValidString(data.policyId, 1, 150) &&
+        isValidString(data.packageId, 1, 150) &&
+        isValidString(data.deviceId, 1, 128) &&
+        isOptionalString(data, 'deviceName', 80) &&
+        data.version is int && data.version >= 0 && data.version <= 1000000 &&
+        data.state in ['SENT', 'DELIVERED', 'ENFORCED', 'SKIPPED_TARGET', 'FAILED'] &&
+        isOptionalString(data, 'transport', 24) &&
+        isOptionalString(data, 'reason', 240) &&
+        (!('accessibilityEnabled' in data) || data.accessibilityEnabled is bool) &&
+        data.ackAtEpochMs is int && data.ackAtEpochMs >= 0 &&
         isValidTimestamp(data.updatedAt);
     }
 
@@ -290,7 +308,8 @@ service cloud.firestore {
     // ------------------------------------------------------------------
     match /households/{householdId} {
       allow list: if isSignedIn() && request.auth.uid in resource.data.memberUids;
-      allow get: if isSignedIn() && isValidId(householdId) && request.auth.uid in resource.data.memberUids;
+      allow get: if isSignedIn() && isValidId(householdId) &&
+        (resource == null || request.auth.uid in resource.data.memberUids);
       allow create: if isSignedIn() && isValidId(householdId) &&
         isValidHousehold(incoming()) &&
         incoming().ownerUid == request.auth.uid &&
@@ -380,10 +399,24 @@ service cloud.firestore {
 
       match /policies/{policyId} {
         allow list, get: if isHouseholdMember(householdId);
-        allow create: if isHouseholdManager(householdId) && isValidId(policyId) && isValidAppPolicy(incoming());
-        allow update: if isHouseholdManager(householdId) && isValidId(policyId) &&
-          isValidAppPolicy(incoming()) && incoming().createdAt == existing().createdAt;
-        allow delete: if isHouseholdManager(householdId) && isValidId(policyId);
+        // Bidirectional smart sync: any household member can create or update non-strict policies.
+        // Managers retain exclusive ability to alter/disable/delete strictLocked policies.
+        allow create: if isHouseholdMember(householdId) && isValidId(policyId) &&
+          isValidAppPolicy(incoming()) &&
+          (isHouseholdManager(householdId) || incoming().strictLocked == false);
+        allow update: if isHouseholdMember(householdId) && isValidId(policyId) &&
+          isValidAppPolicy(incoming()) &&
+          incoming().createdAt == existing().createdAt &&
+          (isHouseholdManager(householdId) ||
+            (existing().strictLocked == false && incoming().strictLocked == false));
+        allow delete: if isHouseholdMember(householdId) && isValidId(policyId) &&
+          (isHouseholdManager(householdId) || existing().strictLocked == false);
+      }
+
+      match /policyAcks/{ackId} {
+        allow list, get: if isHouseholdMember(householdId);
+        allow create, update: if isHouseholdMember(householdId) && isValidId(ackId) && isValidPolicyAck(incoming());
+        allow delete: if isHouseholdManager(householdId) && isValidId(ackId);
       }
 
       match /sharedQuotas/{quotaId} {
@@ -411,6 +444,7 @@ service cloud.firestore {
           incoming().issuerUid == request.auth.uid &&
           incoming().status == 'PENDING' &&
           (isHouseholdManager(householdId) ||
+            incoming().commandType in ['SYNC_NOW', 'PING', 'BLOCK_APP', 'UNBLOCK_APP'] ||
             (incoming().issuerRole == 'MEMBER' &&
               get(/databases/$(database)/documents/households/$(householdId)/devices/$(incoming().targetDeviceId)).data.ownerUid == request.auth.uid));
         allow update: if isHouseholdMember(householdId) && isValidId(commandId) &&

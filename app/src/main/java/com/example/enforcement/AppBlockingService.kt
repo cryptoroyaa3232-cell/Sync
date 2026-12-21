@@ -219,7 +219,7 @@ class AppBlockingService : Service() {
         val prefs = prefsStore.preferencesFlow.first()
         val isFa = prefs.language == AppLanguage.FA
         val familyCfg = lanStore.getSnapshot()
-        if (!AntiCheatGuard.shouldEnforceOnThisDevice(familyCfg.deviceMode)) {
+        if (!AntiCheatGuard.shouldEnforceOnThisDevice(familyCfg.deviceMode, allowSelfEnforce = familyCfg.enforceSharedLocksOnSelf)) {
             updateProtectionNotification(
                 isFa = isFa,
                 isDeviceLocked = false,
@@ -348,13 +348,15 @@ class AppBlockingService : Service() {
             isDeviceLocked = prefs.remoteDeviceLocked,
             isBedtimeActive = isBedtimeNow,
             activeExtensionExpiresAtMs = activeExt?.expiresAtEpochMs ?: 0L,
-            lastClosedEpochMs = lastClosedMs
+            lastClosedEpochMs = lastClosedMs,
+            currentDeviceId = prefs.deviceId
         )
 
-        // 7. Send approaching-limit & break notifications (deduplicated per day)
+        // 7. Send approaching-limit (interactive early-extension) & break notifications
         if (!evaluation.isBlocked && policy != null && prefs.notificationsEnabled) {
             maybeSendLimitAlerts(
                 policy = policy,
+                usedMinutesToday = liveTodayMinutes,
                 remainingMinutes = evaluation.remainingMinutes,
                 shouldRemindBreak = evaluation.shouldRemindBreak,
                 prefsBreakEnabled = prefs.breakRemindersEnabled,
@@ -363,9 +365,11 @@ class AppBlockingService : Service() {
             )
         }
 
-        // 8. If blocked -> launch full-screen BlockShieldActivity over the blocked app!
+        // 8. If blocked -> show persistent AMOLED lock shield over the blocked app!
         if (evaluation.isBlocked) {
-            val debounced = lastLaunchedShieldPkg == foregroundPkg && (now - lastLaunchedShieldMs) < SHIELD_DEBOUNCE_MS
+            if (OverlayShieldController.isShowingFor(foregroundPkg)) return
+            val debounced = lastLaunchedShieldPkg == foregroundPkg &&
+                (now - lastLaunchedShieldMs) < SHIELD_DEBOUNCE_MS
             if (!debounced) {
                 lastLaunchedShieldPkg = foregroundPkg
                 lastLaunchedShieldMs = now
@@ -387,6 +391,7 @@ class AppBlockingService : Service() {
 
     private suspend fun maybeSendLimitAlerts(
         policy: AppPolicy,
+        usedMinutesToday: Long,
         remainingMinutes: Long,
         shouldRemindBreak: Boolean,
         prefsBreakEnabled: Boolean,
@@ -405,12 +410,17 @@ class AppBlockingService : Service() {
                 val alertKey = "${dateKey}_limit_${policy.packageId}_$matched"
                 if (!quotaStore.hasSentAlert(alertKey)) {
                     quotaStore.markAlertSent(alertKey, dateKey)
-                    NotificationHelper.showAlert(
+                    val appLabel = resolveAppLabel(policy.packageId, policy)
+                    NotificationHelper.showPreLimitNotification(
                         context = applicationContext,
-                        channelId = NotificationHelper.CHANNEL_QUOTA,
                         notificationId = 5000 + (policy.packageId.hashCode() and 0x3FF),
-                        title = if (isFa) "هشدار نزدیک شدن به سقف ${policy.appLabel}" else "${policy.appLabel} limit almost reached",
-                        body = if (isFa) "تنها $remainingMinutes دقیقه از سهمیه امروز باقی مانده." else "$remainingMinutes min remaining today."
+                        packageId = policy.packageId,
+                        appLabel = appLabel,
+                        remainingMinutes = remainingMinutes,
+                        usedMinutesToday = usedMinutesToday,
+                        limitMinutesToday = policy.dailyLimitMinutes,
+                        isStrictLocked = policy.strictLocked,
+                        isFa = isFa
                     )
                 }
             }
@@ -479,8 +489,20 @@ class AppBlockingService : Service() {
             putExtra(BlockShieldActivity.EXTRA_LIMIT_MINUTES, limitMinutesToday)
             putExtra(BlockShieldActivity.EXTRA_STRICT_LOCKED, isStrictLocked)
         }
-        runCatching { startActivity(intent) }
-            .onFailure { Log.w(TAG, "Unable to launch BlockShieldActivity", it) }
+        val started = runCatching { startActivity(intent) }.isSuccess
+        if (!started) {
+            Log.w(TAG, "Unable to launch BlockShieldActivity from background; showing high-priority shield alert")
+            NotificationHelper.showShieldFallbackNotification(
+                context = applicationContext,
+                packageId = packageId,
+                appLabel = appLabel,
+                reason = reason,
+                isStrictLocked = isStrictLocked,
+                isFa = isFa,
+                usedMinutesToday = usedMinutesToday,
+                limitMinutesToday = limitMinutesToday
+            )
+        }
     }
 
     private fun resolveAppLabel(packageId: String, policy: AppPolicy?): String {

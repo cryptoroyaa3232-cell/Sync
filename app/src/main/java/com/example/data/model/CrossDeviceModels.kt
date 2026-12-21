@@ -205,7 +205,65 @@ object CrossDeviceEngine {
     fun aggregateSharedQuota(deviceUsageMap: Map<String, Long>): Long {
         return deviceUsageMap.values.filter { it > 0L }.sum()
     }
+
+    /**
+     * Deterministic Hybrid-Logical-Clock conflict resolver for bidirectional cross-device sync:
+     * 1) Higher logical version wins
+     * 2) On equal version, newer client timestamp wins
+     * 3) On equal timestamp, tombstone (isDeleted=true) wins to prevent zombie lock resurrection
+     * 4) Final tie-breaker: lexicographical updatedByDeviceId
+     */
+    fun resolvePolicyConflict(local: AppPolicy, incoming: AppPolicy): AppPolicy {
+        return when {
+            incoming.version > local.version -> incoming
+            incoming.version < local.version -> local
+            incoming.clientUpdatedAtEpochMs > local.clientUpdatedAtEpochMs -> incoming
+            incoming.clientUpdatedAtEpochMs < local.clientUpdatedAtEpochMs -> local
+            incoming.isDeleted && !local.isDeleted -> incoming
+            local.isDeleted && !incoming.isDeleted -> local
+            incoming.updatedByDeviceId > local.updatedByDeviceId -> incoming
+            else -> local
+        }
+    }
+
+    /**
+     * Empty targetDeviceIds means apply to ALL paired devices.
+     * Non-empty targetDeviceIds restricts enforcement strictly to listed device IDs.
+     */
+    fun doesPolicyApplyToDevice(policy: AppPolicy, deviceId: String): Boolean {
+        if (policy.isDeleted) return false
+        val targets = policy.targetDeviceIds.filter { it.isNotBlank() }
+        if (targets.isEmpty()) return true
+        return deviceId.isNotBlank() && deviceId in targets
+    }
 }
+
+object PolicyAckState {
+    const val PENDING = "PENDING"
+    const val SENT = "SENT"
+    const val DELIVERED = "DELIVERED"
+    const val ENFORCED = "ENFORCED"
+    const val SKIPPED_TARGET = "SKIPPED_TARGET"
+    const val FAILED = "FAILED"
+}
+
+@Keep
+@IgnoreExtraProperties
+data class PolicyAckRecord(
+    @DocumentId val id: String = "",
+    val policyId: String = "",
+    val packageId: String = "",
+    val deviceId: String = "",
+    val deviceName: String = "",
+    val mutationId: String = "",
+    val version: Long = 1L,
+    val state: String = PolicyAckState.DELIVERED,
+    val reason: String = "",
+    val transport: String = "CLOUD", // CLOUD | LAN | BOTH
+    val accessibilityEnabled: Boolean = false,
+    val updatedAtEpochMs: Long = 0L,
+    @ServerTimestamp val updatedAt: Timestamp? = null
+)
 
 enum class TokenValidationResult {
     VALID,

@@ -130,7 +130,9 @@ import com.example.ui.theme.FocusMotion
 import com.example.ui.theme.FocusSyncTheme
 import com.example.ui.theme.LocalAppStrings
 import com.example.ui.theme.LocalBackdropState
+import com.example.ui.components.GoalCelebrationOverlay
 import com.example.ui.theme.LocalBlurEnabled
+import com.example.ui.theme.LocalHapticsEnabled
 import com.example.ui.theme.LocalReduceMotion
 import com.example.viewmodel.FocusSyncViewModel
 import com.google.firebase.Firebase
@@ -140,9 +142,16 @@ import com.google.firebase.auth.auth
 import com.google.firebase.firestore.FirebaseFirestore
 import kotlinx.coroutines.launch
 
+import android.os.SystemClock
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.rememberUpdatedState
 import com.example.data.local.LocalLanStore
 import com.example.data.model.DeviceMode
+import com.example.enforcement.FocusDeviceAdminReceiver
+import com.example.security.BiometricLockHelper
 import com.example.security.ParentPinManager
+import com.example.ui.components.StrictDelayGuardDialog
+import com.example.ui.screens.AppLockScreen
 import com.example.ui.screens.FamilyOnboardingScreen
 import com.example.ui.screens.FamilySpaceScreen
 import com.example.ui.screens.GeminiAssistantScreen
@@ -266,12 +275,27 @@ private fun FocusSyncAppRoot() {
         }
     }
 
+    val rootHardwareSpecs = remember(context) {
+        com.example.ui.theme.detectDeviceHardwareSpecs(context)
+    }
+    val resolvedMotionTier = remember(rootHardwareSpecs, prefs.motionTierPreference, prefs.reduceMotion) {
+        com.example.ui.theme.resolveMotionTier(
+            specs = rootHardwareSpecs,
+            preference = prefs.motionTierPreference,
+            reduceMotion = prefs.reduceMotion
+        )
+    }
+
     FocusSyncTheme(
         themeMode = prefs.themeMode,
         language = prefs.language,
         reduceMotion = prefs.reduceMotion,
+        hapticsEnabled = prefs.hapticsEnabled,
         blurEnabled = prefs.blurEnabled
     ) {
+        androidx.compose.runtime.CompositionLocalProvider(
+            com.example.ui.theme.LocalMotionTier provides resolvedMotionTier
+        ) {
         val loadedPrefs = prefsOrNull
         val loadedFamily = familyCfgOrNull
         Box(modifier = Modifier.fillMaxSize()) {
@@ -379,6 +403,7 @@ private fun FocusSyncAppRoot() {
                 )
             }
         }
+        }
     }
 }
 
@@ -394,6 +419,9 @@ private fun FocusSyncMainShell(
 ) {
     val strings = LocalAppStrings.current
     val context = LocalContext.current
+    val hardwareSpecs = remember(context) {
+        com.example.ui.theme.detectDeviceHardwareSpecs(context)
+    }
     val layoutDirection = LocalLayoutDirection.current
     val scope = rememberCoroutineScope()
     val credentialManager = remember(context) { CredentialManager.create(context) }
@@ -431,18 +459,87 @@ private fun FocusSyncMainShell(
     var showSetPinDialog by remember { mutableStateOf(false) }
     var pinGateError by remember { mutableStateOf<String?>(null) }
 
+    // App-wide Lock & Anti-Bypass state
+    var isAppUnlocked by rememberSaveable { mutableStateOf(false) }
+    var lastBackgroundElapsedMs by remember { mutableLongStateOf(0L) }
+    var isDeviceAdminActive by remember { mutableStateOf(FocusDeviceAdminReceiver.isActive(context)) }
+    val biometricAvailable = remember(context) { BiometricLockHelper.canAuthenticate(context) }
+
+    var pendingPinAction by remember { mutableStateOf<(() -> Unit)?>(null) }
+    var pendingPinTitle by remember { mutableStateOf("") }
+
+    var pendingStrictKey by remember { mutableStateOf<String?>(null) }
+    var pendingStrictLabel by remember { mutableStateOf("") }
+    var pendingStrictTargetElapsedMs by remember { mutableLongStateOf(0L) }
+    var pendingStrictAction by remember { mutableStateOf<(() -> Unit)?>(null) }
+
+    val latestFamilyConfig by rememberUpdatedState(familyConfig)
+    val isFaNow = prefs.language == AppLanguage.FA
+
+    val requirePinThen: (String, () -> Unit) -> Unit = { title, action ->
+        if (latestFamilyConfig.isAppLockEffective) {
+            pendingPinTitle = title
+            pendingPinAction = action
+        } else {
+            action()
+        }
+    }
+
+    val requireStrictDelayThen: (String, String, () -> Unit) -> Unit = { key, label, action ->
+        val cfg = latestFamilyConfig
+        if (cfg.strictDelayEnabled) {
+            val now = SystemClock.elapsedRealtime()
+            val maxValidTarget = now + FamilyAndAiCoordinator.STRICT_UNLOCK_DELAY_MS + 10_000L
+            val existing = cfg.pendingStrictUnlocks[key]
+            val target = if (existing == null || existing > maxValidTarget || (now - existing) > 10L * 60_000L) {
+                coordinator.startStrictUnlockCooldown(key)
+                now + FamilyAndAiCoordinator.STRICT_UNLOCK_DELAY_MS
+            } else {
+                existing
+            }
+            pendingStrictKey = key
+            pendingStrictLabel = label
+            pendingStrictTargetElapsedMs = target
+            pendingStrictAction = action
+        } else {
+            action()
+        }
+    }
+
+    val deviceAdminLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult(),
+        onResult = {
+            isDeviceAdminActive = FocusDeviceAdminReceiver.isActive(context)
+        }
+    )
+
     val effectiveBlurEnabled = false
     val effectiveReduceMotion = prefs.reduceMotion ||
         prefs.batteryProfile == BatteryProfile.ULTRA ||
         isSystemPowerSave
+    val celebrationEvent by viewModel.celebrationEvent.collectAsStateWithLifecycle()
 
     val lifecycleOwner = LocalLifecycleOwner.current
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
             when (event) {
-                Lifecycle.Event.ON_START -> viewModel.onAppForegroundChanged(true)
-                Lifecycle.Event.ON_RESUME -> viewModel.refreshLocalUsageAndPermissions()
-                Lifecycle.Event.ON_STOP -> viewModel.onAppForegroundChanged(false)
+                Lifecycle.Event.ON_START -> {
+                    viewModel.onAppForegroundChanged(true)
+                    if (latestFamilyConfig.isAppLockEffective && lastBackgroundElapsedMs > 0L) {
+                        val awayMs = SystemClock.elapsedRealtime() - lastBackgroundElapsedMs
+                        if (awayMs > 3_000L) {
+                            isAppUnlocked = false
+                        }
+                    }
+                }
+                Lifecycle.Event.ON_RESUME -> {
+                    isDeviceAdminActive = FocusDeviceAdminReceiver.isActive(context)
+                    viewModel.refreshLocalUsageAndPermissions()
+                }
+                Lifecycle.Event.ON_STOP -> {
+                    lastBackgroundElapsedMs = SystemClock.elapsedRealtime()
+                    viewModel.onAppForegroundChanged(false)
+                }
                 else -> Unit
             }
         }
@@ -518,6 +615,7 @@ private fun FocusSyncMainShell(
         CompositionLocalProvider(
             LocalBlurEnabled provides false,
             LocalReduceMotion provides effectiveReduceMotion,
+            LocalHapticsEnabled provides prefs.hapticsEnabled,
             LocalBackdropState provides null
         ) {
             FocusSurfaceBackground {
@@ -566,7 +664,11 @@ private fun FocusSyncMainShell(
                             selectedPage = pagerState.currentPage,
                             onSelectPage = navigateToPage,
                             onOpenDevices = { secondaryRoute = SecondaryRoute.DEVICES },
-                            onOpenSettings = { secondaryRoute = SecondaryRoute.SETTINGS },
+                            onOpenSettings = {
+                                requirePinThen(if (isFaNow) "ورود به تنظیمات" else "Open Settings") {
+                                    secondaryRoute = SecondaryRoute.SETTINGS
+                                }
+                            },
                             isDevicesSelected = secondaryRoute == SecondaryRoute.DEVICES,
                             isSettingsSelected = secondaryRoute == SecondaryRoute.SETTINGS,
                             onToggleTheme = {
@@ -682,8 +784,10 @@ private fun FocusSyncMainShell(
                                                     onOpenLimits = { navigateToPage(1) },
                                                     onOpenDevices = { secondaryRoute = SecondaryRoute.DEVICES },
                                                     onOpenSettings = {
-                                                        openSettingsToAiKey = false
-                                                        secondaryRoute = SecondaryRoute.SETTINGS
+                                                        requirePinThen(if (isFaNow) "ورود به تنظیمات" else "Open Settings") {
+                                                            openSettingsToAiKey = false
+                                                            secondaryRoute = SecondaryRoute.SETTINGS
+                                                        }
                                                     },
                                                     onOpenAnalytics = { navigateToPage(3) },
                                                     onOpenGeminiAssistant = { secondaryRoute = SecondaryRoute.AI_ASSISTANT },
@@ -700,15 +804,18 @@ private fun FocusSyncMainShell(
                                                     onAnalyzeHabits = {
                                                         viewModel.generateSmartRecommendations(
                                                             overrideApiKey = familyConfig.geminiApiKey,
-                                                            overrideModel = familyConfig.geminiModel
+                                                            overrideModel = familyConfig.geminiModel,
+                                                            fallbackApiKeys = familyConfig.allGeminiKeys()
                                                         )
                                                     },
                                                     onApplyRecommendation = viewModel::applyRecommendation,
                                                     onDismissRecommendation = viewModel::dismissRecommendation,
                                                     availableUpdate = availableUpdate,
                                                     onOpenUpdate = {
-                                                        openSettingsToAiKey = false
-                                                        secondaryRoute = SecondaryRoute.SETTINGS
+                                                        requirePinThen(if (isFaNow) "ورود به تنظیمات" else "Open Settings") {
+                                                            openSettingsToAiKey = false
+                                                            secondaryRoute = SecondaryRoute.SETTINGS
+                                                        }
                                                     },
                                                     onDismissUpdate = {
                                                         availableUpdate?.let { updateManager.dismissBannerForTag(it.tagName) }
@@ -725,6 +832,12 @@ private fun FocusSyncMainShell(
                                                 val quotasState by viewModel.quotasState.collectAsStateWithLifecycle()
                                                 val limitTimers by viewModel.limitTimers.collectAsStateWithLifecycle()
                                                 val usageSummary by viewModel.usageSummary.collectAsStateWithLifecycle()
+                                                val devicesStateForLimits by viewModel.devicesState.collectAsStateWithLifecycle()
+                                                val currentDeviceIdForLimits by viewModel.currentDeviceId.collectAsStateWithLifecycle()
+                                                val combinedTargetDevices = remember(devicesStateForLimits, familyConfig.managedDevices) {
+                                                    val cloud = (devicesStateForLimits as? UiState.Success)?.data.orEmpty()
+                                                    (cloud + familyConfig.managedDevices).distinctBy { it.id }
+                                                }
 
                                                 LimitsScreen(
                                                     installedApps = installedApps,
@@ -734,17 +847,84 @@ private fun FocusSyncMainShell(
                                                     usageSummary = usageSummary,
                                                     dailyScreenTimeGoalMinutes = prefs.dailyScreenTimeGoalMinutes,
                                                     reduceMotion = effectiveReduceMotion,
+                                                    availableDevices = combinedTargetDevices,
+                                                    currentDeviceId = currentDeviceIdForLimits,
                                                     onSetDailyScreenTimeGoal = viewModel::setDailyScreenTimeGoalMinutes,
-                                                    onSaveRule = viewModel::saveLimitTimerRule,
-                                                    onToggleRule = viewModel::toggleLimitTimerRule,
+                                                    onSaveRule = { rule, previousRule ->
+                                                        val existing = previousRule ?: limitTimers.firstOrNull { it.id == rule.id }
+                                                        val weakeningStrict = existing != null && existing.strictLocked &&
+                                                            (!rule.strictLocked || !rule.enabled || rule.dailyLimitMinutes > existing.dailyLimitMinutes)
+                                                        if (weakeningStrict) {
+                                                            requirePinThen(if (isFaNow) "تغییر قانون سخت‌گیرانه" else "Edit strict rule") {
+                                                                requireStrictDelayThen("rule_${rule.id}", rule.name) {
+                                                                    viewModel.saveLimitTimerRule(rule, previousRule)
+                                                                }
+                                                            }
+                                                        } else {
+                                                            requirePinThen(if (isFaNow) "ذخیره محدودیت" else "Save limit rule") {
+                                                                viewModel.saveLimitTimerRule(rule, previousRule)
+                                                            }
+                                                        }
+                                                    },
+                                                    onToggleRule = { rule, enabled ->
+                                                        if (rule.strictLocked && !enabled) {
+                                                            requirePinThen(if (isFaNow) "غیرفعال کردن قانون سخت‌گیرانه" else "Disable strict rule") {
+                                                                requireStrictDelayThen("rule_${rule.id}", rule.name) {
+                                                                    viewModel.toggleLimitTimerRule(rule, false)
+                                                                }
+                                                            }
+                                                        } else {
+                                                            viewModel.toggleLimitTimerRule(rule, enabled)
+                                                        }
+                                                    },
                                                     onDuplicateRule = viewModel::duplicateLimitTimerRule,
-                                                    onDeleteRule = viewModel::deleteLimitTimerRule,
+                                                    onDeleteRule = { rule ->
+                                                        requirePinThen(if (isFaNow) "حذف قانون محدودیت" else "Delete limit rule") {
+                                                            if (rule.strictLocked) {
+                                                                requireStrictDelayThen("rule_${rule.id}", rule.name) {
+                                                                    viewModel.deleteLimitTimerRule(rule)
+                                                                }
+                                                            } else {
+                                                                viewModel.deleteLimitTimerRule(rule)
+                                                            }
+                                                        }
+                                                    },
                                                     onRequestOverride = viewModel::logEmergencyOverride,
-                                                    onSavePolicy = viewModel::savePolicy,
-                                                    onDeletePolicy = viewModel::deletePolicy,
+                                                    onSavePolicy = { policy ->
+                                                        val existing = ((policiesState as? UiState.Success)?.data.orEmpty()).firstOrNull { it.id == policy.id }
+                                                        val weakeningStrict = existing != null && existing.strictLocked &&
+                                                            (!policy.strictLocked || !policy.enabled || policy.dailyLimitMinutes > existing.dailyLimitMinutes)
+                                                        if (weakeningStrict) {
+                                                            requirePinThen(if (isFaNow) "تغییر محدودیت سخت‌گیرانه" else "Edit strict policy") {
+                                                                requireStrictDelayThen("policy_${policy.id}", policy.appLabel) {
+                                                                    viewModel.savePolicy(policy)
+                                                                }
+                                                            }
+                                                        } else {
+                                                            requirePinThen(if (isFaNow) "ویرایش محدودیت برنامه" else "Edit app policy") {
+                                                                viewModel.savePolicy(policy)
+                                                            }
+                                                        }
+                                                    },
+                                                    onDeletePolicy = { policyId ->
+                                                        val existing = ((policiesState as? UiState.Success)?.data.orEmpty()).firstOrNull { it.id == policyId }
+                                                        requirePinThen(if (isFaNow) "حذف محدودیت برنامه" else "Delete app policy") {
+                                                            if (existing != null && existing.strictLocked) {
+                                                                requireStrictDelayThen("policy_$policyId", existing.appLabel) {
+                                                                    viewModel.deletePolicy(policyId)
+                                                                }
+                                                            } else {
+                                                                viewModel.deletePolicy(policyId)
+                                                            }
+                                                        }
+                                                    },
                                                     onApplyGroupLimit = viewModel::applyGroupLimit,
                                                     extensionQuotaState = extensionQuotaState,
-                                                    onSaveExtensionQuotas = viewModel::updateExtensionWeeklyQuotas,
+                                                    onSaveExtensionQuotas = { quotas ->
+                                                        requirePinThen(if (isFaNow) "تغییر سهمیه تمدید" else "Update extension quotas") {
+                                                            viewModel.updateExtensionWeeklyQuotas(quotas)
+                                                        }
+                                                    },
                                                     onSubScreenChanged = { inSub -> inLimitsSubScreen = inSub }
                                                 )
                                             }
@@ -785,7 +965,11 @@ private fun FocusSyncMainShell(
                                                     overrideLogs = (overrideState as? UiState.Success)?.data.orEmpty(),
                                                     usageSummary = usageSummary,
                                                     prefs = prefs,
-                                                    onOpenSettings = { secondaryRoute = SecondaryRoute.SETTINGS }
+                                                    onOpenSettings = {
+                                                        requirePinThen(if (isFaNow) "ورود به تنظیمات" else "Open Settings") {
+                                                            secondaryRoute = SecondaryRoute.SETTINGS
+                                                        }
+                                                    }
                                                 )
                                             }
                                         }
@@ -797,9 +981,10 @@ private fun FocusSyncMainShell(
                                     val lanServerAddress by coordinator.lanServerAddress.collectAsStateWithLifecycle()
                                     val isLanBusy by coordinator.isLanBusy.collectAsStateWithLifecycle()
                                     val lanError by coordinator.lanError.collectAsStateWithLifecycle()
-                                    val qrPayload = remember(familyConfig, lanServerAddress) {
-                                        coordinator.buildCurrentLanQrPayload()
-                                    }
+                                    val qrPayload by coordinator.lanQrPayload.collectAsStateWithLifecycle()
+                                    val syncState by viewModel.syncState.collectAsStateWithLifecycle()
+                                    val pendingQueueCount by viewModel.pendingQueueCount.collectAsStateWithLifecycle()
+                                    val lastSyncEpochMs by viewModel.lastSyncEpochMs.collectAsStateWithLifecycle()
 
                                     val devicesState by viewModel.devicesState.collectAsStateWithLifecycle()
                                     val groupsState by viewModel.groupsState.collectAsStateWithLifecycle()
@@ -812,6 +997,11 @@ private fun FocusSyncMainShell(
                                     val isPairingBusy by viewModel.isPairingBusy.collectAsStateWithLifecycle()
                                     val pairingError by viewModel.pairingError.collectAsStateWithLifecycle()
                                     val selectedDeviceApps by viewModel.selectedDeviceApps.collectAsStateWithLifecycle()
+                                    val policyAcks by viewModel.policyAcksState.collectAsStateWithLifecycle()
+                                    val pingLatencyMs by viewModel.pingLatencyMs.collectAsStateWithLifecycle()
+                                    val isPinging by viewModel.isPinging.collectAsStateWithLifecycle()
+                                    val discoveredPeers by coordinator.discoveredLanPeers.collectAsStateWithLifecycle()
+                                    val permissionStatuses by viewModel.permissionStatuses.collectAsStateWithLifecycle()
 
                                     DevicesHubScreen(
                                         deviceMode = familyConfig.deviceMode,
@@ -819,6 +1009,27 @@ private fun FocusSyncMainShell(
                                         userEmail = userEmail,
                                         onRequestSignIn = onRequestSignIn,
                                         onBack = { secondaryRoute = SecondaryRoute.NONE },
+                                        diagnosticsSlot = {
+                                            com.example.ui.components.SyncDiagnosticsCard(
+                                                cloudOnline = isSignedIn && (syncState == com.example.data.model.SyncState.ONLINE || syncState == com.example.data.model.SyncState.SYNCING),
+                                                lanServerRunning = lanServerRunning,
+                                                discoveredLanPeerCount = discoveredPeers.size + familyConfig.managedDevices.count { it.lanAddress.isNotBlank() },
+                                                pendingQueueCount = pendingQueueCount,
+                                                pingLatencyMs = pingLatencyMs,
+                                                isPinging = isPinging,
+                                                policyAcks = policyAcks,
+                                                deviceMode = familyConfig.deviceMode,
+                                                enforceSharedLocksOnSelf = familyConfig.enforceSharedLocksOnSelf,
+                                                accessibilityEnabled = permissionStatuses.accessibilityService,
+                                                overlayEnabled = permissionStatuses.overlay,
+                                                usageAccessEnabled = permissionStatuses.usageAccess,
+                                                onToggleEnforceSelf = coordinator::setEnforceSharedLocksOnSelf,
+                                                onPingTest = viewModel::sendDiagnosticPing,
+                                                onForcePushAll = viewModel::forcePushAllPolicies,
+                                                onFixAccessibility = viewModel::openAccessibilitySettings,
+                                                onFixOverlay = viewModel::openOverlayPermissionSettings
+                                            )
+                                        },
                                         cloudContent = {
                                             DevicesScreen(
                                                 devices = (devicesState as? UiState.Success)?.data.orEmpty(),
@@ -827,6 +1038,7 @@ private fun FocusSyncMainShell(
                                                 tamperEvents = (tamperEventsState as? UiState.Success)?.data.orEmpty(),
                                                 currentDeviceId = currentDeviceId,
                                                 household = activeHousehold,
+                                                currentDeviceRole = prefs.deviceRole,
                                                 sharedQuotas = (quotasState as? UiState.Success)?.data.orEmpty(),
                                                 activePairingToken = activePairingToken,
                                                 isPairingBusy = isPairingBusy,
@@ -840,7 +1052,16 @@ private fun FocusSyncMainShell(
                                                 onRenameDevice = viewModel::renameDevice,
                                                 onCreateGroup = viewModel::createGroup,
                                                 onSendCommand = viewModel::sendRemoteCommand,
-                                                onRemoveDevice = viewModel::removeDevice,
+                                                onRemoveDevice = { devId ->
+                                                    requirePinThen(if (isFaNow) "حذف دستگاه" else "Remove device") {
+                                                        viewModel.removeDevice(devId)
+                                                    }
+                                                },
+                                                isOnline = syncState == com.example.data.model.SyncState.ONLINE || syncState == com.example.data.model.SyncState.SYNCING,
+                                                pendingQueueCount = pendingQueueCount,
+                                                lastSyncEpochMs = lastSyncEpochMs,
+                                                onSyncNow = { viewModel.forceSyncNow(silent = false) },
+                                                onConfigureThisDevice = viewModel::updateCurrentDeviceRoleAndName,
                                                 onBack = null
                                             )
                                         },
@@ -856,14 +1077,20 @@ private fun FocusSyncMainShell(
                                                 onPairChild = coordinator::pairChildViaLan,
                                                 onClearError = coordinator::clearLanError,
                                                 onSendCommand = coordinator::sendParentLanCommand,
-                                                onRemoveChild = coordinator::removeManagedChild,
+                                                onRemoveChild = { childId ->
+                                                    requirePinThen(if (isFaNow) "حذف گوشی کودک" else "Remove child device") {
+                                                        coordinator.removeManagedChild(childId)
+                                                    }
+                                                },
                                                 onSyncChildNow = coordinator::syncChildNow,
                                                 onRequestRoleSwitch = {
                                                     if (familyConfig.deviceMode == DeviceMode.CHILD && familyConfig.hasParentPin) {
                                                         pinGateError = null
                                                         showPinGateForRole = true
                                                     } else {
-                                                        showRoleChooser = true
+                                                        requirePinThen(if (isFaNow) "تغییر نقش دستگاه" else "Switch device role") {
+                                                            showRoleChooser = true
+                                                        }
                                                     }
                                                 },
                                                 onClearTamperLog = {
@@ -879,20 +1106,50 @@ private fun FocusSyncMainShell(
                                     val aiMessages by coordinator.aiMessages.collectAsStateWithLifecycle()
                                     val aiBusy by coordinator.aiBusy.collectAsStateWithLifecycle()
                                     val canUndoAi by coordinator.canUndoAi.collectAsStateWithLifecycle()
+                                    val availableGeminiModels by coordinator.availableGeminiModels.collectAsStateWithLifecycle()
+                                    val isLoadingGeminiModels by coordinator.isLoadingGeminiModels.collectAsStateWithLifecycle()
+                                    val geminiModelsError by coordinator.geminiModelsError.collectAsStateWithLifecycle()
+                                    val isSearchingOnline by coordinator.isSearchingOnlineModels.collectAsStateWithLifecycle()
+                                    val chatSessions by coordinator.chatSessions.collectAsStateWithLifecycle()
+                                    val activeSessionId by coordinator.activeSessionId.collectAsStateWithLifecycle()
 
                                     GeminiAssistantScreen(
                                         messages = aiMessages,
                                         isBusy = aiBusy,
                                         hasApiKey = familyConfig.hasGeminiKey,
                                         canUndoLastBatch = canUndoAi,
-                                        onSendMessage = coordinator::sendAiPrompt,
-                                        onConfirmActions = coordinator::confirmAndExecuteAiActions,
+                                        onSendMessage = { coordinator.sendAiPrompt(it) },
+                                        onConfirmActions = { id, ids -> coordinator.confirmAndExecuteAiActions(id, ids) },
                                         onUndoLastBatch = coordinator::undoLastAiBatch,
                                         onOpenApiKeySettings = {
-                                            openSettingsToAiKey = true
-                                            secondaryRoute = SecondaryRoute.SETTINGS
+                                            requirePinThen(if (isFaNow) "تنظیمات کلید API جمینای" else "Gemini API key settings") {
+                                                openSettingsToAiKey = true
+                                                secondaryRoute = SecondaryRoute.SETTINGS
+                                            }
                                         },
-                                        onBack = { secondaryRoute = SecondaryRoute.NONE }
+                                        onBack = { secondaryRoute = SecondaryRoute.NONE },
+                                        activeModel = familyConfig.geminiModel,
+                                        availableModels = availableGeminiModels,
+                                        isLoadingModels = isLoadingGeminiModels,
+                                        modelsError = geminiModelsError,
+                                        isSearchingOnline = isSearchingOnline,
+                                        chatSessions = chatSessions,
+                                        activeSessionId = activeSessionId,
+                                        onSelectModel = { picked ->
+                                            coordinator.saveGeminiApiKey(familyConfig.geminiApiKey, picked)
+                                        },
+                                        onRefreshModels = { coordinator.fetchGeminiModels(familyConfig.geminiApiKey) },
+                                        onSearchOnlineModels = { coordinator.searchRecommendedModelsOnline(familyConfig.geminiApiKey) },
+                                        onSendMultimodal = { text, uri, b64 ->
+                                            coordinator.sendAiPrompt(text, attachmentUri = uri, imageBase64 = b64)
+                                        },
+                                        onConfirmActionsWithOverrides = { id, ids, overrides ->
+                                            coordinator.confirmAndExecuteAiActions(id, ids, overrides)
+                                        },
+                                        onRegenerateMessage = coordinator::regenerateAiResponse,
+                                        onNewChat = coordinator::startNewChat,
+                                        onSelectSession = coordinator::selectChatSession,
+                                        onDeleteSession = coordinator::deleteChatSession
                                     )
                                 }
 
@@ -911,6 +1168,7 @@ private fun FocusSyncMainShell(
                                     val availableGeminiModels by coordinator.availableGeminiModels.collectAsStateWithLifecycle()
                                     val isLoadingGeminiModels by coordinator.isLoadingGeminiModels.collectAsStateWithLifecycle()
                                     val geminiModelsError by coordinator.geminiModelsError.collectAsStateWithLifecycle()
+                                    val isSearchingOnlineModels by coordinator.isSearchingOnlineModels.collectAsStateWithLifecycle()
                                     val updateState by updateManager.state.collectAsStateWithLifecycle()
                                     val updateRepoSlug by updateManager.repoSlug.collectAsStateWithLifecycle()
                                     val updateLastCheckMs by updateManager.lastCheckMs.collectAsStateWithLifecycle()
@@ -934,6 +1192,7 @@ private fun FocusSyncMainShell(
                                         onSetOfflinePolicy = viewModel::setOfflinePolicy,
                                         onSetBatteryProfile = viewModel::setBatteryProfile,
                                         onSetReduceMotion = viewModel::setReduceMotion,
+                                        onSetHapticsEnabled = viewModel::setHapticsEnabled,
                                         onSetBlurEnabled = viewModel::setBlurEnabled,
                                         onSetNotificationsEnabled = viewModel::setNotificationsEnabled,
                                         onSetBreakRemindersEnabled = viewModel::setBreakRemindersEnabled,
@@ -951,15 +1210,31 @@ private fun FocusSyncMainShell(
                                         onGrantExactAlarms = viewModel::openExactAlarmSettings,
                                         onGrantDndAccess = viewModel::openDndAccessSettings,
                                         onGrantAccessibility = viewModel::openAccessibilitySettings,
-                                        onSetTamperGuardEnabled = viewModel::setTamperGuardEnabled,
+                                        onSetTamperGuardEnabled = { enabled ->
+                                            if (!enabled) {
+                                                requirePinThen(if (isFaNow) "خاموش کردن محافظ تنظیمات" else "Disable Tamper Guard") {
+                                                    requireStrictDelayThen("tamper_guard", if (isFaNow) "محافظ تنظیمات و ساعت" else "Tamper Guard") {
+                                                        viewModel.setTamperGuardEnabled(false)
+                                                    }
+                                                }
+                                            } else {
+                                                viewModel.setTamperGuardEnabled(true)
+                                            }
+                                        },
                                         onOpenAppSettings = viewModel::openAppDetailsSettings,
                                         onForceSync = { viewModel.forceSyncNow(silent = false) },
                                         onRefreshReservations = viewModel::refreshOfflineReservations,
-                                        onDeleteReports = viewModel::deleteReports,
+                                        onDeleteReports = {
+                                            requirePinThen(if (isFaNow) "حذف گزارش‌ها" else "Delete reports") {
+                                                viewModel.deleteReports()
+                                            }
+                                        },
                                         onDeleteAccountData = {
-                                            viewModel.deleteAllAccountData {
-                                                if (isSignedIn) signOutUser(credentialManager, scope)
-                                                else onRequestSignIn()
+                                            requirePinThen(if (isFaNow) "حذف اطلاعات حساب" else "Delete account data") {
+                                                viewModel.deleteAllAccountData {
+                                                    if (isSignedIn) signOutUser(credentialManager, scope)
+                                                    else onRequestSignIn()
+                                                }
                                             }
                                         },
                                         onSignOut = {
@@ -975,24 +1250,108 @@ private fun FocusSyncMainShell(
                                         isTestingGeminiKey = isTestingGeminiKey,
                                         geminiTestOk = geminiTestOk,
                                         geminiTestMessage = geminiTestMsg,
-                                        onSaveGeminiKey = coordinator::saveGeminiApiKey,
+                                        onSaveGeminiKey = { key, model ->
+                                            requirePinThen(if (isFaNow) "ویرایش کلید جمینای" else "Edit Gemini API key") {
+                                                coordinator.saveGeminiApiKey(key, model)
+                                            }
+                                        },
                                         onTestGeminiKey = coordinator::testGeminiApiKey,
-                                        onClearGeminiKey = coordinator::clearGeminiApiKey,
+                                        onClearGeminiKey = {
+                                            requirePinThen(if (isFaNow) "پاک کردن کلیدهای جمینای" else "Clear Gemini API keys") {
+                                                coordinator.clearGeminiApiKey()
+                                            }
+                                        },
                                         onOpenGeminiAssistant = { secondaryRoute = SecondaryRoute.AI_ASSISTANT },
                                         availableGeminiModels = availableGeminiModels,
                                         isLoadingGeminiModels = isLoadingGeminiModels,
                                         geminiModelsError = geminiModelsError,
                                         onFetchGeminiModels = coordinator::fetchGeminiModels,
+                                        isSearchingOnlineModels = isSearchingOnlineModels,
+                                        onSearchOnlineGeminiModels = coordinator::searchRecommendedModelsOnline,
+                                        geminiApiKeys = familyConfig.geminiApiKeys,
+                                        activeGeminiKeyIndex = familyConfig.activeGeminiKeyIndex,
+                                        onAddGeminiKey = { key, label ->
+                                            requirePinThen(if (isFaNow) "افزودن کلید جمینای" else "Add Gemini API key") {
+                                                coordinator.addGeminiApiKey(key, label)
+                                            }
+                                        },
+                                        onRemoveGeminiKey = { keyId ->
+                                            requirePinThen(if (isFaNow) "حذف کلید جمینای" else "Remove Gemini API key") {
+                                                coordinator.removeGeminiApiKey(keyId)
+                                            }
+                                        },
+                                        onActivateGeminiKey = coordinator::activateGeminiKey,
+                                        hardwareSpecs = hardwareSpecs,
+                                        onSetMotionTierPreference = viewModel::setMotionTierPreference,
                                         onRequestRoleSwitch = {
                                             if (familyConfig.deviceMode == DeviceMode.CHILD && familyConfig.hasParentPin) {
                                                 pinGateError = null
                                                 showPinGateForRole = true
                                             } else {
-                                                showRoleChooser = true
+                                                requirePinThen(if (isFaNow) "تغییر نقش دستگاه" else "Switch device role") {
+                                                    showRoleChooser = true
+                                                }
                                             }
                                         },
                                         onRequestChangePin = {
-                                            showSetPinDialog = true
+                                            if (familyConfig.hasParentPin) {
+                                                requirePinThen(if (isFaNow) "تغییر رمز پین" else "Change PIN") {
+                                                    showSetPinDialog = true
+                                                }
+                                            } else {
+                                                showSetPinDialog = true
+                                            }
+                                        },
+                                        hasParentPin = familyConfig.hasParentPin,
+                                        appLockEnabled = familyConfig.appLockEnabled,
+                                        biometricEnabled = familyConfig.biometricEnabled,
+                                        biometricAvailable = biometricAvailable,
+                                        strictDelayEnabled = familyConfig.strictDelayEnabled,
+                                        isDeviceAdminActive = isDeviceAdminActive,
+                                        onSetAppLockEnabled = { enable ->
+                                            if (!enable) {
+                                                requirePinThen(if (isFaNow) "خاموش کردن قفل پین" else "Disable PIN lock") {
+                                                    coordinator.setAppLockEnabled(false)
+                                                }
+                                            } else {
+                                                coordinator.setAppLockEnabled(true)
+                                            }
+                                        },
+                                        onSetBiometricEnabled = { enable ->
+                                            if (!enable) {
+                                                requirePinThen(if (isFaNow) "خاموش کردن اثر انگشت" else "Disable biometrics") {
+                                                    coordinator.setBiometricEnabled(false)
+                                                }
+                                            } else {
+                                                coordinator.setBiometricEnabled(true)
+                                            }
+                                        },
+                                        onSetStrictDelayEnabled = { enable ->
+                                            if (!enable) {
+                                                requirePinThen(if (isFaNow) "خاموش کردن تأخیر امنیتی" else "Disable cooldown") {
+                                                    requireStrictDelayThen("strict_delay_toggle", if (isFaNow) "تأخیر امنیتی ۵ دقیقه‌ای" else "5-minute cooldown") {
+                                                        coordinator.setStrictDelayEnabled(false)
+                                                    }
+                                                }
+                                            } else {
+                                                coordinator.setStrictDelayEnabled(true)
+                                            }
+                                        },
+                                        onToggleDeviceAdmin = { enable ->
+                                            if (enable) {
+                                                runCatching {
+                                                    deviceAdminLauncher.launch(
+                                                        FocusDeviceAdminReceiver.createActivationIntent(context, isFaNow)
+                                                    )
+                                                }
+                                            } else {
+                                                requirePinThen(if (isFaNow) "غیرفعال کردن محافظ حذف" else "Disable uninstall guard") {
+                                                    requireStrictDelayThen("device_admin", if (isFaNow) "محافظ حذف برنامه" else "Device Admin") {
+                                                        FocusDeviceAdminReceiver.deactivate(context)
+                                                        isDeviceAdminActive = FocusDeviceAdminReceiver.isActive(context)
+                                                    }
+                                                }
+                                            }
                                         },
                                         openAiKeyInitially = openSettingsToAiKey,
                                         appVersionName = updateManager.currentVersionName,
@@ -1064,6 +1423,12 @@ private fun FocusSyncMainShell(
         )
     }
 
+    GoalCelebrationOverlay(
+        event = celebrationEvent,
+        isFa = prefs.language == AppLanguage.FA,
+        onDismiss = viewModel::dismissCelebration
+    )
+
     val isFa = prefs.language == AppLanguage.FA
     if (showPinGateForRole) {
         val lockSec = ParentPinManager.remainingLockoutSeconds(familyConfig.pinLockoutUntilElapsedMs)
@@ -1124,9 +1489,75 @@ private fun FocusSyncMainShell(
             isSetMode = true,
             onSubmit = { newPin ->
                 coordinator.setParentPin(newPin)
+                isAppUnlocked = true
                 showSetPinDialog = false
             },
             onDismiss = { showSetPinDialog = false }
+        )
+    }
+
+    // 5-Minute Strict Rule Cooldown Dialog
+    val activeStrictAction = pendingStrictAction
+    val activeStrictKey = pendingStrictKey
+    if (activeStrictAction != null && activeStrictKey != null) {
+        StrictDelayGuardDialog(
+            isFa = isFa,
+            actionLabel = pendingStrictLabel,
+            unlockAtElapsedMs = pendingStrictTargetElapsedMs,
+            totalDurationMs = FamilyAndAiCoordinator.STRICT_UNLOCK_DELAY_MS,
+            onCancel = {
+                coordinator.cancelStrictUnlock(activeStrictKey)
+                pendingStrictAction = null
+                pendingStrictKey = null
+            },
+            onConfirm = {
+                coordinator.cancelStrictUnlock(activeStrictKey)
+                val run = activeStrictAction
+                pendingStrictAction = null
+                pendingStrictKey = null
+                run()
+            }
+        )
+    }
+
+    // Full-screen App-wide PIN & Biometric Lock (cold start, resume after exit, or sensitive action gate)
+    val shouldLockWholeApp = familyConfig.isAppLockEffective && !isAppUnlocked
+    val activePendingPin = pendingPinAction
+    if (shouldLockWholeApp) {
+        AppLockScreen(
+            isFa = isFa,
+            title = if (isFa) "Focus قفل است" else "Focus is Locked",
+            subtitle = if (isFa) "برای ورود پین ۴ تا ۶ رقمی یا اثر انگشت را وارد کنید" else "Enter your 4–6 digit PIN or use biometrics",
+            lockoutUntilElapsedMs = familyConfig.pinLockoutUntilElapsedMs,
+            biometricEnabled = familyConfig.biometricEnabled,
+            autoPromptBiometric = true,
+            allowCancel = false,
+            onVerifyPin = { entered -> coordinator.verifyParentPinAndTrackAttempt(entered) },
+            onUnlocked = {
+                isAppUnlocked = true
+                lastBackgroundElapsedMs = 0L
+            }
+        )
+    } else if (activePendingPin != null) {
+        AppLockScreen(
+            isFa = isFa,
+            title = pendingPinTitle.ifBlank { if (isFa) "تأیید امنیتی" else "Security Verification" },
+            subtitle = if (isFa) "برای انجام این عملیات حساس پین را وارد کنید" else "Verify your PIN to continue",
+            lockoutUntilElapsedMs = familyConfig.pinLockoutUntilElapsedMs,
+            biometricEnabled = familyConfig.biometricEnabled,
+            autoPromptBiometric = true,
+            allowCancel = true,
+            onVerifyPin = { entered -> coordinator.verifyParentPinAndTrackAttempt(entered) },
+            onUnlocked = {
+                val run = activePendingPin
+                pendingPinAction = null
+                pendingPinTitle = ""
+                run()
+            },
+            onCancel = {
+                pendingPinAction = null
+                pendingPinTitle = ""
+            }
         )
     }
 }

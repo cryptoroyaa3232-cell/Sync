@@ -1,5 +1,15 @@
 package com.example.ui.screens
 
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -77,6 +87,12 @@ import com.example.ui.components.FocusScreenHeader
 import com.example.ui.components.FocusSectionHeader
 import com.example.ui.components.FocusStatusBadge
 import com.example.ui.components.FocusToggleRow
+import com.example.ui.components.ambientBreathingGlow
+import com.example.ui.components.livePulse
+import com.example.ui.components.rememberAnimatedCount
+import com.example.ui.components.rememberAnimatedProgress
+import com.example.ui.components.rememberFocusHaptics
+import com.example.ui.components.staggeredEntrance
 import com.example.ui.i18n.formatDuration
 import com.example.ui.theme.FocusRadius
 import com.example.ui.theme.FocusSpacing
@@ -103,6 +119,7 @@ fun FocusScreen(
     val strings = LocalAppStrings.current
     val lang = LocalAppLanguage.current
     val isFa = lang == AppLanguage.FA
+    val haptics = rememberFocusHaptics()
 
     val activeSession = focusSessions.firstOrNull {
         it.status == FocusSessionStatus.ACTIVE.name || it.status == FocusSessionStatus.PAUSED.name
@@ -145,8 +162,12 @@ fun FocusScreen(
             val goal = prefs.dailyFocusGoalMinutes.coerceAtLeast(15L)
             val done = prefs.focusCompletedMinutesToday
             val ratio = (done.toFloat() / goal.toFloat()).coerceIn(0f, 1f)
+            val animatedRatio = rememberAnimatedProgress(ratio)
+            val animatedStreak = rememberAnimatedCount(prefs.focusStreakDays.toInt())
             FocusCard(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .staggeredEntrance(0),
                 cornerRadius = FocusRadius.hero,
                 contentPadding = 16.dp
             ) {
@@ -160,7 +181,14 @@ fun FocusScreen(
                         tint = tokens.warning,
                         size = 48.dp,
                         iconSize = 24.dp,
-                        cornerRadius = 16.dp
+                        cornerRadius = 16.dp,
+                        modifier = Modifier.ambientBreathingGlow(
+                            color = tokens.warning,
+                            enabled = prefs.focusStreakDays > 0L,
+                            radiusFactor = 0.8f,
+                            minAlpha = 0.08f,
+                            maxAlpha = 0.22f
+                        )
                     )
                     Column(
                         modifier = Modifier.weight(1f),
@@ -182,7 +210,7 @@ fun FocusScreen(
                                 color = tokens.warning.copy(alpha = 0.14f)
                             ) {
                                 Text(
-                                    text = "${prefs.focusStreakDays} ${strings.streakLabel}",
+                                    text = "$animatedStreak ${strings.streakLabel}",
                                     style = MaterialTheme.typography.labelSmall,
                                     fontWeight = FontWeight.SemiBold,
                                     color = tokens.warning,
@@ -196,7 +224,7 @@ fun FocusScreen(
                             color = tokens.textSecondary
                         )
                         LinearProgressIndicator(
-                            progress = { ratio },
+                            progress = { animatedRatio },
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .height(6.dp)
@@ -221,13 +249,17 @@ fun FocusScreen(
             } else 0f
 
             FocusCard(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .staggeredEntrance(1),
                 cornerRadius = FocusRadius.hero,
                 contentPadding = 16.dp,
                 glassTier = GlassTier.MEDIUM
             ) {
                 Column(
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .animateContentSize(animationSpec = spring(dampingRatio = 0.82f, stiffness = 360f)),
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
@@ -253,6 +285,7 @@ fun FocusScreen(
                                             .weight(1f)
                                             .clip(RoundedCornerShape(FocusRadius.pill))
                                             .clickable {
+                                                haptics.tick()
                                                 focusMode = mode
                                                 if (mode == FocusModeType.CUSTOM) {
                                                     showCustomDurationDialog = true
@@ -275,28 +308,51 @@ fun FocusScreen(
                             }
                         }
                     } else {
+                        val isPausedBadge = activeSession.status == FocusSessionStatus.PAUSED.name
                         FocusStatusBadge(
-                            text = if (activeSession.status == FocusSessionStatus.PAUSED.name) {
+                            text = if (isPausedBadge) {
                                 if (isFa) "متوقف شده" else "Paused"
                             } else {
                                 strings.activeFocusBanner
                             },
-                            color = if (activeSession.status == FocusSessionStatus.PAUSED.name) tokens.warning else tokens.online,
-                            dotColor = if (activeSession.status == FocusSessionStatus.PAUSED.name) tokens.warning else tokens.online
+                            color = if (isPausedBadge) tokens.warning else tokens.online,
+                            dotColor = if (isPausedBadge) tokens.warning else tokens.online,
+                            modifier = Modifier.livePulse(enabled = !isPausedBadge, minScale = 0.97f, maxScale = 1.03f, minAlpha = 0.85f)
                         )
                     }
 
-                    // Large clickable timer ring
-                    FocusProgressRing(
-                        progress = progress,
-                        centerValue = "%02d:%02d".format(mins, secs),
-                        centerLabel = activeSession?.title
-                            ?: if (isFa) "برای تنظیم زمان لمس کنید" else "Tap to adjust time",
-                        ringSize = 198.dp,
-                        strokeWidth = 10.dp,
-                        activeColor = if (activeSession?.status == FocusSessionStatus.PAUSED.name) tokens.warning else tokens.primary,
-                        onClick = if (activeSession == null) ({ showCustomDurationDialog = true }) else null
+                    // Large clickable timer ring with soft ambient breathing glow while active
+                    val isTimerActivelyRunning = activeSession != null && activeSession.status == FocusSessionStatus.ACTIVE.name
+                    val ringAccent by animateColorAsState(
+                        targetValue = if (activeSession?.status == FocusSessionStatus.PAUSED.name) tokens.warning else tokens.primary,
+                        animationSpec = tween(320),
+                        label = "focus_ring_color"
                     )
+                    Box(
+                        modifier = Modifier.ambientBreathingGlow(
+                            color = ringAccent,
+                            enabled = isTimerActivelyRunning,
+                            radiusFactor = 0.65f,
+                            minAlpha = 0.08f,
+                            maxAlpha = 0.26f,
+                            durationMs = 2800
+                        ),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        FocusProgressRing(
+                            progress = progress,
+                            centerValue = "%02d:%02d".format(mins, secs),
+                            centerLabel = activeSession?.title
+                                ?: if (isFa) "برای تنظیم زمان لمس کنید" else "Tap to adjust time",
+                            ringSize = 198.dp,
+                            strokeWidth = 10.dp,
+                            activeColor = ringAccent,
+                            onClick = if (activeSession == null) ({
+                                haptics.tap()
+                                showCustomDurationDialog = true
+                            }) else null
+                        )
+                    }
 
                     if (activeSession == null) {
                         OutlinedTextField(
@@ -328,7 +384,10 @@ fun FocusScreen(
                                     color = if (selected) tokens.primary else MaterialTheme.colorScheme.surfaceContainer,
                                     modifier = Modifier
                                         .clip(RoundedCornerShape(FocusRadius.pill))
-                                        .clickable { selectedDuration = m }
+                                        .clickable {
+                                            haptics.tick()
+                                            selectedDuration = m
+                                        }
                                 ) {
                                     Text(
                                         text = "$m ${strings.minutesShort}",
@@ -346,7 +405,10 @@ fun FocusScreen(
                                 border = BorderStroke(1.dp, tokens.primary.copy(alpha = 0.30f)),
                                 modifier = Modifier
                                     .clip(RoundedCornerShape(FocusRadius.pill))
-                                    .clickable { showCustomDurationDialog = true }
+                                    .clickable {
+                                        haptics.tap()
+                                        showCustomDurationDialog = true
+                                    }
                             ) {
                                 Row(
                                     modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
@@ -372,6 +434,7 @@ fun FocusScreen(
 
                         Button(
                             onClick = {
+                                haptics.success()
                                 val blocked = policies.filter { it.enabled }.map { it.packageId }
                                 val devIds = if (crossDevice) devices.map { it.id } else emptyList()
                                 val defaultLabel = if (isFa) focusMode.labelFa else focusMode.labelEn
@@ -408,6 +471,7 @@ fun FocusScreen(
                         ) {
                             Button(
                                 onClick = {
+                                    haptics.tap()
                                     onUpdateSessionStatus(
                                         activeSession,
                                         if (isPaused) FocusSessionStatus.ACTIVE else FocusSessionStatus.PAUSED
@@ -419,12 +483,27 @@ fun FocusScreen(
                                     .height(50.dp)
                                     .testTag("toggle_focus_pause_button")
                             ) {
-                                Icon(if (isPaused) Icons.Rounded.PlayArrow else Icons.Rounded.Pause, contentDescription = null)
-                                Spacer(modifier = Modifier.width(6.dp))
-                                Text(if (isPaused) strings.resumeSession else strings.pauseSession)
+                                AnimatedContent(
+                                    targetState = isPaused,
+                                    transitionSpec = {
+                                        (fadeIn(tween(180)) + scaleIn(tween(180), initialScale = 0.85f)) togetherWith
+                                            (fadeOut(tween(140)) + scaleOut(tween(140), targetScale = 0.85f))
+                                    },
+                                    label = "focus_pause_morph"
+                                ) { paused ->
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.Center
+                                    ) {
+                                        Icon(if (paused) Icons.Rounded.PlayArrow else Icons.Rounded.Pause, contentDescription = null)
+                                        Spacer(modifier = Modifier.width(6.dp))
+                                        Text(if (paused) strings.resumeSession else strings.pauseSession)
+                                    }
+                                }
                             }
                             OutlinedButton(
                                 onClick = {
+                                    haptics.tap()
                                     if (activeSession.strictMode) showStrictEndDialog = true
                                     else onUpdateSessionStatus(activeSession, FocusSessionStatus.CANCELLED)
                                 },

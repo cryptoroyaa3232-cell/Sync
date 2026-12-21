@@ -218,7 +218,12 @@ fun InviteDeviceDialog(
                         val qrUri = remember(token.code, token.tokenSecret) {
                             CrossDeviceEngine.buildPairingQrUri(token.code, token.tokenSecret)
                         }
-                        QrCodeCard(payload = qrUri, size = 188.dp)
+                        QrCodeCard(
+                            payload = qrUri,
+                            size = 192.dp,
+                            errorMessage = if (isFa) "ساخت تصویر QR ناموفق بود" else "QR render failed",
+                            onRetry = { onGenerateInvite(selectedRole) }
+                        )
 
                         val formattedCode = token.code.chunked(3).joinToString(" ")
                         Surface(

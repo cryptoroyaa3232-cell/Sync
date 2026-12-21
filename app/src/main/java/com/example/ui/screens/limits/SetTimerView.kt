@@ -99,6 +99,8 @@ fun SetTimerView(
     onCancel: () -> Unit,
     onSave: (LimitTimerRule) -> Unit,
     onRequestOverride: ((packageId: String, minutes: Long, reason: String) -> Unit)? = null,
+    availableDevices: List<com.example.data.model.DeviceRecord> = emptyList(),
+    currentDeviceId: String = "",
     modifier: Modifier = Modifier
 ) {
     val lang = LocalAppLanguage.current
@@ -547,13 +549,166 @@ fun SetTimerView(
                                     )
                                 }
 
-                                // Shared multi-device quota toggle
-                                AdvancedToggleLine(
-                                    title = if (isFa) "سهمیه مشترک چنددستگاهی" else "Shared multi-device quota",
-                                    subtitle = if (isFa) "مصرف در همه گوشی‌ها با هم محاسبه شود" else "Combine usage across all connected phones",
-                                    checked = draftRule.sharedQuota,
-                                    onCheckedChange = { onDraftChange(draftRule.copy(sharedQuota = it)) }
-                                )
+                                // 3-way per-rule multi-device sync scope selector
+                                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Text(
+                                        text = if (isFa) "نحوه اعمال روی چند گوشی (همگام‌سازی)" else "Multi-device sync scope",
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = WellbeingPalette.primaryText()
+                                    )
+                                    val activeScope = draftRule.syncScope
+                                    Text(
+                                        text = when (activeScope) {
+                                            com.example.data.model.PolicySyncScope.SHARED_ALL ->
+                                                if (isFa) "مصرف همه گوشی‌ها روی همین اکانت با هم جمع می‌شود (مثلاً یوتیوب روزی ۲ ساعت در مجموع)."
+                                                else "Usage combines across all phones on this account (e.g., 2h YouTube total)."
+                                            com.example.data.model.PolicySyncScope.SEPARATE_PER_DEVICE ->
+                                                if (isFa) "هر گوشی سهمیه کامل خودش را به‌صورت جداگانه دارد."
+                                                else "Each phone gets the full quota independently."
+                                            com.example.data.model.PolicySyncScope.LOCAL_ONLY ->
+                                                if (isFa) "این قانون فقط روی همین گوشی اعمال می‌شود."
+                                                else "This rule applies only to this phone."
+                                        },
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = WellbeingPalette.secondaryText()
+                                    )
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        com.example.data.model.PolicySyncScope.entries.forEach { scope ->
+                                            val selected = activeScope == scope
+                                            Surface(
+                                                shape = RoundedCornerShape(com.example.ui.theme.FocusRadius.pill),
+                                                color = if (selected) WellbeingPalette.accent() else WellbeingPalette.subtleSurface(),
+                                                modifier = Modifier
+                                                    .weight(1f)
+                                                    .height(40.dp)
+                                                    .clip(RoundedCornerShape(com.example.ui.theme.FocusRadius.pill))
+                                                    .clickable {
+                                                        onDraftChange(
+                                                            draftRule.copy(
+                                                                syncScope = scope,
+                                                                sharedQuota = scope == com.example.data.model.PolicySyncScope.SHARED_ALL
+                                                            )
+                                                        )
+                                                    }
+                                            ) {
+                                                Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 4.dp)) {
+                                                    Text(
+                                                        text = if (isFa) scope.labelFa else scope.labelEn,
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                                        color = if (selected) MaterialTheme.colorScheme.onPrimary else WellbeingPalette.primaryText(),
+                                                        maxLines = 1
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+
+                                    // Specific target device selector chips (All / Specific Phone(s) / This Phone Only)
+                                    if (availableDevices.isNotEmpty() || currentDeviceId.isNotBlank()) {
+                                        Text(
+                                            text = if (isFa) "گوشی‌های هدف قفل" else "Target phones for lock",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            fontWeight = FontWeight.Bold,
+                                            color = WellbeingPalette.primaryText(),
+                                            modifier = Modifier.padding(top = 6.dp)
+                                        )
+                                        val isAll = draftRule.targetDeviceIds.isEmpty() &&
+                                            draftRule.syncScope != com.example.data.model.PolicySyncScope.LOCAL_ONLY
+                                        val isOnlyThis = currentDeviceId.isNotBlank() &&
+                                            draftRule.targetDeviceIds == listOf(currentDeviceId)
+                                        androidx.compose.foundation.lazy.LazyRow(
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                        ) {
+                                            item {
+                                                androidx.compose.material3.FilterChip(
+                                                    selected = isAll,
+                                                    onClick = {
+                                                        onDraftChange(
+                                                            draftRule.copy(
+                                                                targetDeviceIds = emptyList(),
+                                                                syncScope = com.example.data.model.PolicySyncScope.SHARED_ALL,
+                                                                sharedQuota = true
+                                                            )
+                                                        )
+                                                    },
+                                                    label = {
+                                                        Text(
+                                                            text = if (isFa) "همه گوشی‌ها" else "All phones",
+                                                            fontWeight = if (isAll) FontWeight.Bold else FontWeight.Medium
+                                                        )
+                                                    },
+                                                    modifier = Modifier
+                                                        .height(48.dp)
+                                                        .testTag("target_device_all")
+                                                )
+                                            }
+                                            if (currentDeviceId.isNotBlank()) {
+                                                item {
+                                                    androidx.compose.material3.FilterChip(
+                                                        selected = isOnlyThis,
+                                                        onClick = {
+                                                            onDraftChange(
+                                                                draftRule.copy(
+                                                                    targetDeviceIds = listOf(currentDeviceId),
+                                                                    syncScope = com.example.data.model.PolicySyncScope.LOCAL_ONLY,
+                                                                    sharedQuota = false
+                                                                )
+                                                            )
+                                                        },
+                                                        label = {
+                                                            Text(
+                                                                text = if (isFa) "فقط همین گوشی" else "This phone only",
+                                                                fontWeight = if (isOnlyThis) FontWeight.Bold else FontWeight.Medium
+                                                            )
+                                                        },
+                                                        modifier = Modifier
+                                                            .height(48.dp)
+                                                            .testTag("target_device_self")
+                                                    )
+                                                }
+                                            }
+                                            availableDevices
+                                                .filter { it.id.isNotBlank() && !it.revoked }
+                                                .forEach { dev ->
+                                                    val checked = dev.id in draftRule.targetDeviceIds
+                                                    item(key = dev.id) {
+                                                        androidx.compose.material3.FilterChip(
+                                                            selected = checked,
+                                                            onClick = {
+                                                                val nextSet = draftRule.targetDeviceIds.toMutableSet()
+                                                                if (checked) nextSet.remove(dev.id) else nextSet.add(dev.id)
+                                                                onDraftChange(
+                                                                    draftRule.copy(
+                                                                        targetDeviceIds = nextSet.toList(),
+                                                                        syncScope = when {
+                                                                            nextSet.isEmpty() -> com.example.data.model.PolicySyncScope.SHARED_ALL
+                                                                            nextSet.size == 1 && nextSet.first() == currentDeviceId -> com.example.data.model.PolicySyncScope.LOCAL_ONLY
+                                                                            else -> com.example.data.model.PolicySyncScope.SEPARATE_PER_DEVICE
+                                                                        },
+                                                                        sharedQuota = nextSet.isEmpty()
+                                                                    )
+                                                                )
+                                                            },
+                                                            label = {
+                                                                Text(
+                                                                    text = dev.deviceName.ifBlank { dev.model.ifBlank { dev.id.take(6) } },
+                                                                    fontWeight = if (checked) FontWeight.Bold else FontWeight.Medium
+                                                                )
+                                                            },
+                                                            modifier = Modifier
+                                                                .height(48.dp)
+                                                                .testTag("target_device_${dev.id}")
+                                                        )
+                                                    }
+                                                }
+                                        }
+                                    }
+                                }
 
                                 // Strict Mode toggle
                                 AdvancedToggleLine(

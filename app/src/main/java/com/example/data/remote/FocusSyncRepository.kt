@@ -18,6 +18,7 @@ import com.example.data.model.AppLanguage
 import com.example.data.model.AppPolicy
 import com.example.data.model.CommandStatus
 import com.example.data.model.CommandType
+import com.example.data.model.CrossDeviceEngine
 import com.example.data.model.DeviceGroup
 import com.example.data.model.DevicePlatform
 import com.example.data.model.DeviceRecord
@@ -373,6 +374,10 @@ class FocusSyncRepository(
         }
     }
 
+    /**
+     * Conflict-free hybrid policy merge (HLC + tombstones).
+     * Never blindly wipes locally active LAN-synced policies when a cloud snapshot lags or is empty.
+     */
     suspend fun cachePoliciesLocally(policies: List<AppPolicy>) {
         val now = System.currentTimeMillis()
         val existingById = localDb.policyDao().getAllIncludingDeleted().associateBy { it.policyId }
@@ -383,6 +388,21 @@ class FocusSyncRepository(
             if (local != null && local.syncStatus != PolicySyncStatus.SYNCED) {
                 return@mapNotNull null
             }
+            if (local != null) {
+                val localModel = local.toAppPolicy()
+                val remoteMs = remote.clientUpdatedAtEpochMs.takeIf { it > 0L }
+                    ?: remote.updatedAt?.toDate()?.time
+                    ?: 0L
+                val winner = CrossDeviceEngine.resolvePolicyConflict(
+                    local = localModel,
+                    incoming = remote.copy(id = docId, clientUpdatedAtEpochMs = maxOf(remoteMs, remote.clientUpdatedAtEpochMs))
+                )
+                // Keep local if local (e.g., newer LAN push) wins the HLC comparison
+                if (winner === localModel) return@mapNotNull null
+            }
+            val remoteTs = remote.clientUpdatedAtEpochMs.takeIf { it > 0L }
+                ?: remote.updatedAt?.toDate()?.time
+                ?: now
             CachedPolicyEntity(
                 policyId = docId,
                 packageId = remote.packageId,
@@ -407,17 +427,15 @@ class FocusSyncRepository(
                 syncStatus = PolicySyncStatus.SYNCED,
                 localModifiedAtMs = local?.localModifiedAtMs ?: 0L,
                 targetDeviceIdsCsv = remote.targetDeviceIds.joinToString(","),
-                targetGroupId = remote.targetGroupId
+                targetGroupId = remote.targetGroupId,
+                updatedByDeviceId = remote.updatedByDeviceId,
+                mutationId = remote.mutationId,
+                isDeleted = remote.isDeleted,
+                clientUpdatedAtEpochMs = remoteTs
             )
         }
         if (toUpsert.isNotEmpty()) {
             localDb.policyDao().upsertAll(toUpsert)
-        }
-        val activeRemoteIds = policies.map { it.id.ifBlank { sanitizeDocId(it.packageId) } }.distinct()
-        if (activeRemoteIds.isEmpty()) {
-            localDb.policyDao().deleteAllSynced()
-        } else {
-            localDb.policyDao().deleteSyncedNotIn(activeRemoteIds)
         }
         val maxVer = policies.maxOfOrNull { it.version } ?: 0L
         if (maxVer > 0L) {
@@ -430,6 +448,100 @@ class FocusSyncRepository(
                 )
             )
         }
+    }
+
+    /**
+     * Merges a single policy received over LAN P2P push, bidirectional LAN sync, or remote command.
+     * Returns true if the incoming policy won HLC conflict resolution and was applied locally.
+     */
+    suspend fun upsertPolicyFromSync(incoming: AppPolicy, sourceLabel: String = "SYNC"): Boolean {
+        val cleanPkg = incoming.packageId.trim()
+        if (cleanPkg.isBlank()) return false
+        val docId = incoming.id.ifBlank { sanitizeDocId(cleanPkg) }
+        val normalized = incoming.copy(
+            id = docId,
+            packageId = cleanPkg,
+            appLabel = incoming.appLabel.ifBlank { cleanPkg },
+            clientUpdatedAtEpochMs = incoming.clientUpdatedAtEpochMs.takeIf { it > 0L }
+                ?: incoming.updatedAt?.toDate()?.time
+                ?: System.currentTimeMillis()
+        )
+        val local = localDb.policyDao().getById(docId)
+        if (local != null) {
+            if (normalized.mutationId.isNotBlank() && normalized.mutationId == local.mutationId) {
+                return false
+            }
+            val winner = CrossDeviceEngine.resolvePolicyConflict(local.toAppPolicy(), normalized)
+            if (winner.mutationId == local.mutationId &&
+                winner.version == local.version &&
+                winner.clientUpdatedAtEpochMs == local.clientUpdatedAtEpochMs &&
+                winner.isDeleted == local.isDeleted &&
+                local.updatedByDeviceId == winner.updatedByDeviceId
+            ) {
+                return false
+            }
+        }
+        val now = System.currentTimeMillis()
+        localDb.policyDao().upsert(
+            CachedPolicyEntity(
+                policyId = docId,
+                packageId = normalized.packageId,
+                appLabel = normalized.appLabel,
+                category = AppCategory.fromRaw(normalized.category).name,
+                listType = PolicyListType.fromRaw(normalized.listType).name,
+                dailyLimitMinutes = normalized.dailyLimitMinutes.coerceIn(0L, 1440L),
+                weeklyLimitMinutes = normalized.weeklyLimitMinutes.coerceIn(0L, 10080L),
+                sharedQuota = normalized.sharedQuota,
+                maxLaunchesPerDay = normalized.maxLaunchesPerDay.coerceIn(0L, 500L),
+                minCooldownMinutes = normalized.minCooldownMinutes.coerceIn(0L, 180L),
+                breakIntervalMinutes = normalized.breakIntervalMinutes.coerceIn(0L, 240L),
+                breakDurationMinutes = normalized.breakDurationMinutes.coerceIn(0L, 60L),
+                scheduleStartMin = normalized.scheduleStartMin.coerceIn(0L, 1439L),
+                scheduleEndMin = normalized.scheduleEndMin.coerceIn(0L, 1439L),
+                scheduleDaysMask = normalized.scheduleDaysMask.coerceIn(0L, 127L),
+                holidayExempt = normalized.holidayExempt,
+                strictLocked = normalized.strictLocked,
+                enabled = normalized.enabled && !normalized.isDeleted,
+                version = normalized.version.coerceAtLeast(1L),
+                updatedAtEpochMs = now,
+                syncStatus = PolicySyncStatus.SYNCED,
+                localModifiedAtMs = local?.localModifiedAtMs ?: 0L,
+                targetDeviceIdsCsv = normalized.targetDeviceIds.take(50).joinToString(","),
+                targetGroupId = normalized.targetGroupId.take(64),
+                updatedByDeviceId = normalized.updatedByDeviceId.ifBlank { sourceLabel },
+                mutationId = normalized.mutationId.ifBlank { "mut_${UUID.randomUUID().toString().take(10)}" },
+                isDeleted = normalized.isDeleted,
+                clientUpdatedAtEpochMs = normalized.clientUpdatedAtEpochMs
+            )
+        )
+        return true
+    }
+
+    /**
+     * Soft-deletes a policy with a tombstone so deletion propagates cleanly to offline & LAN peers.
+     */
+    suspend fun markPolicyDeletedTombstone(
+        policyId: String,
+        deviceId: String,
+        packageId: String = ""
+    ): AppPolicy? {
+        val now = System.currentTimeMillis()
+        val existing = localDb.policyDao().getById(policyId) ?: return null
+        val nextVer = (existing.version + 1L).coerceAtMost(1_000_000L)
+        val mutId = "del_${deviceId.take(8)}_${now}_${UUID.randomUUID().toString().take(6)}"
+        val tombstone = existing.copy(
+            enabled = false,
+            isDeleted = true,
+            version = nextVer,
+            syncStatus = PolicySyncStatus.PENDING_DELETE,
+            localModifiedAtMs = now,
+            updatedAtEpochMs = now,
+            updatedByDeviceId = deviceId,
+            mutationId = mutId,
+            clientUpdatedAtEpochMs = now
+        )
+        localDb.policyDao().upsert(tombstone)
+        return tombstone.toAppPolicy().copy(packageId = existing.packageId.ifBlank { packageId })
     }
 
     suspend fun cacheQuotasLocally(quotas: List<SharedQuota>) {
@@ -606,6 +718,7 @@ class FocusSyncRepository(
         val existingLocal = localDb.policyDao().getById(docId)
         val nextLocalVersion = maxOf(policy.version, existingLocal?.version ?: 0L) + 1L
 
+        val mutId = policy.mutationId.ifBlank { "mut_${now}_${UUID.randomUUID().toString().take(6)}" }
         val localEntity = CachedPolicyEntity(
             policyId = docId,
             packageId = cleanPackage,
@@ -624,13 +737,17 @@ class FocusSyncRepository(
             scheduleDaysMask = policy.scheduleDaysMask.coerceIn(0L, 127L),
             holidayExempt = policy.holidayExempt,
             strictLocked = policy.strictLocked,
-            enabled = policy.enabled,
+            enabled = policy.enabled && !policy.isDeleted,
             version = nextLocalVersion,
             updatedAtEpochMs = now,
             syncStatus = PolicySyncStatus.PENDING_UPSERT,
             localModifiedAtMs = now,
             targetDeviceIdsCsv = policy.targetDeviceIds.take(50).joinToString(","),
-            targetGroupId = policy.targetGroupId.take(64)
+            targetGroupId = policy.targetGroupId.take(64),
+            updatedByDeviceId = policy.updatedByDeviceId,
+            mutationId = mutId,
+            isDeleted = policy.isDeleted,
+            clientUpdatedAtEpochMs = policy.clientUpdatedAtEpochMs.takeIf { it > 0L } ?: now
         )
         localDb.policyDao().upsert(localEntity)
 

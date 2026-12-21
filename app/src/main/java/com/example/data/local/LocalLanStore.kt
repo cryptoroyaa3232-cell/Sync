@@ -26,6 +26,24 @@ private val Context.lanAndAiDataStore: DataStore<Preferences> by preferencesData
     name = "focus_lan_ai_prefs"
 )
 
+data class GeminiKeyEntry(
+    val id: String = java.util.UUID.randomUUID().toString().take(8),
+    val label: String = "",
+    val apiKey: String = "",
+    val status: String = "READY", // READY | EXHAUSTED | INVALID
+    val cooldownUntilMs: Long = 0L,
+    val lastError: String = ""
+) {
+    val maskedKey: String
+        get() = when {
+            apiKey.length <= 10 -> "••••"
+            else -> "${apiKey.take(6)}••••${apiKey.takeLast(4)}"
+        }
+
+    fun isCoolingDown(nowMs: Long = System.currentTimeMillis()): Boolean =
+        status == "EXHAUSTED" && cooldownUntilMs > nowMs
+}
+
 data class LocalFamilyConfig(
     val deviceMode: DeviceMode = DeviceMode.PERSONAL,
     val setupCompleted: Boolean = false,
@@ -44,16 +62,61 @@ data class LocalFamilyConfig(
     val lastExecutedSeq: Long = 0L,
     val geminiApiKey: String = "",
     val geminiModel: String = "gemini-2.5-flash",
+    val geminiApiKeys: List<GeminiKeyEntry> = emptyList(),
+    val activeGeminiKeyIndex: Int = 0,
     val managedDevices: List<DeviceRecord> = emptyList(),
     val localTamperEvents: List<TamperEvent> = emptyList(),
     val childPendingRemoteLock: Boolean = false,
-    val lastLanSyncEpochMs: Long = 0L
+    val lastLanSyncEpochMs: Long = 0L,
+    val appLockEnabled: Boolean = false,
+    val biometricEnabled: Boolean = true,
+    val strictDelayEnabled: Boolean = true,
+    val pendingStrictUnlocks: Map<String, Long> = emptyMap(),
+    val enforceSharedLocksOnSelf: Boolean = true
 ) {
     val hasParentPin: Boolean
         get() = parentPinHash.isNotBlank() && parentPinSalt.isNotBlank()
 
+    /**
+     * Effective app-wide PIN gate:
+     * - Mandatory in CHILD mode once a PIN is set (cannot be turned off locally).
+     * - Optional toggle in PERSONAL and PARENT modes.
+     */
+    val isAppLockEffective: Boolean
+        get() = hasParentPin && (deviceMode == DeviceMode.CHILD || appLockEnabled)
+
     val hasGeminiKey: Boolean
-        get() = geminiApiKey.isNotBlank() && !geminiApiKey.startsWith("MY_GEMINI_API_KEY")
+        get() = allGeminiKeys().isNotEmpty()
+
+    fun allGeminiKeys(): List<String> {
+        val fromPool = geminiApiKeys
+            .map { it.apiKey.trim() }
+            .filter { it.isNotBlank() && !it.startsWith("MY_GEMINI_API_KEY") }
+            .distinct()
+        if (fromPool.isNotEmpty()) return fromPool
+        val single = geminiApiKey.trim()
+        return if (single.isNotBlank() && !single.startsWith("MY_GEMINI_API_KEY")) listOf(single) else emptyList()
+    }
+
+    /**
+     * Returns keys ordered for seamless automatic failover:
+     * active healthy key first, then remaining healthy keys in round-robin order,
+     * and finally cooling-down keys as a last resort.
+     */
+    fun orderedFailoverEntries(nowMs: Long = System.currentTimeMillis()): List<GeminiKeyEntry> {
+        val entries = geminiApiKeys.filter { it.apiKey.isNotBlank() && !it.apiKey.startsWith("MY_GEMINI_API_KEY") }
+        if (entries.isEmpty()) {
+            val single = geminiApiKey.trim()
+            return if (single.isNotBlank() && !single.startsWith("MY_GEMINI_API_KEY")) {
+                listOf(GeminiKeyEntry(id = "primary", label = "Key 1", apiKey = single))
+            } else emptyList()
+        }
+        val start = activeGeminiKeyIndex.coerceIn(0, entries.lastIndex)
+        val rotated = entries.drop(start) + entries.take(start)
+        val healthy = rotated.filter { !it.isCoolingDown(nowMs) && it.status != "INVALID" }
+        val cooling = rotated.filter { it.isCoolingDown(nowMs) }
+        return (healthy + cooling).ifEmpty { rotated }
+    }
 
     val isPairedChild: Boolean
         get() = deviceMode == DeviceMode.CHILD && lanSharedSecret.isNotBlank() && lanParentHost.isNotBlank()
@@ -83,13 +146,32 @@ class LocalLanStore(private val context: Context) {
         val LAST_EXECUTED_SEQ = longPreferencesKey("last_executed_seq")
         val GEMINI_API_KEY = stringPreferencesKey("gemini_api_key")
         val GEMINI_MODEL = stringPreferencesKey("gemini_model")
+        val GEMINI_KEYS_JSON = stringPreferencesKey("gemini_keys_json")
+        val GEMINI_ACTIVE_KEY_INDEX = intPreferencesKey("gemini_active_key_index")
         val MANAGED_DEVICES_JSON = stringPreferencesKey("managed_devices_json")
         val TAMPER_EVENTS_JSON = stringPreferencesKey("tamper_events_json")
         val CHILD_PENDING_LOCK = booleanPreferencesKey("child_pending_lock")
         val LAST_LAN_SYNC_MS = longPreferencesKey("last_lan_sync_ms")
+        val APP_LOCK_ENABLED = booleanPreferencesKey("app_lock_enabled")
+        val BIOMETRIC_ENABLED = booleanPreferencesKey("biometric_enabled")
+        val STRICT_DELAY_ENABLED = booleanPreferencesKey("strict_delay_enabled")
+        val PENDING_STRICT_UNLOCKS_JSON = stringPreferencesKey("pending_strict_unlocks_json")
+        val ENFORCE_SHARED_LOCKS_ON_SELF = booleanPreferencesKey("enforce_shared_locks_on_self")
     }
 
     val configFlow: Flow<LocalFamilyConfig> = context.lanAndAiDataStore.data.map { p ->
+        val legacySingleKey = p[Keys.GEMINI_API_KEY].orEmpty()
+        val decodedPool = decodeGeminiKeys(p[Keys.GEMINI_KEYS_JSON].orEmpty())
+        val effectivePool = when {
+            decodedPool.isNotEmpty() -> decodedPool
+            legacySingleKey.isNotBlank() -> listOf(
+                GeminiKeyEntry(id = "k_primary", label = "Key 1", apiKey = legacySingleKey)
+            )
+            else -> emptyList()
+        }
+        val activeIdx = (p[Keys.GEMINI_ACTIVE_KEY_INDEX] ?: 0)
+            .coerceIn(0, (effectivePool.size - 1).coerceAtLeast(0))
+        val activeKeyStr = effectivePool.getOrNull(activeIdx)?.apiKey ?: legacySingleKey
         LocalFamilyConfig(
             deviceMode = DeviceMode.fromRaw(p[Keys.DEVICE_MODE]),
             setupCompleted = p[Keys.SETUP_COMPLETED] ?: false,
@@ -106,12 +188,19 @@ class LocalLanStore(private val context: Context) {
             activePairCodeExpiresMs = p[Keys.ACTIVE_PAIR_EXPIRES] ?: 0L,
             commandSeqCounter = p[Keys.COMMAND_SEQ_COUNTER] ?: 0L,
             lastExecutedSeq = p[Keys.LAST_EXECUTED_SEQ] ?: 0L,
-            geminiApiKey = p[Keys.GEMINI_API_KEY].orEmpty(),
+            geminiApiKey = activeKeyStr,
             geminiModel = p[Keys.GEMINI_MODEL]?.ifBlank { "gemini-2.5-flash" } ?: "gemini-2.5-flash",
+            geminiApiKeys = effectivePool,
+            activeGeminiKeyIndex = activeIdx,
             managedDevices = decodeDevices(p[Keys.MANAGED_DEVICES_JSON].orEmpty()),
             localTamperEvents = decodeTamperEvents(p[Keys.TAMPER_EVENTS_JSON].orEmpty()),
             childPendingRemoteLock = p[Keys.CHILD_PENDING_LOCK] ?: false,
-            lastLanSyncEpochMs = p[Keys.LAST_LAN_SYNC_MS] ?: 0L
+            lastLanSyncEpochMs = p[Keys.LAST_LAN_SYNC_MS] ?: 0L,
+            appLockEnabled = p[Keys.APP_LOCK_ENABLED] ?: false,
+            biometricEnabled = p[Keys.BIOMETRIC_ENABLED] ?: true,
+            strictDelayEnabled = p[Keys.STRICT_DELAY_ENABLED] ?: true,
+            pendingStrictUnlocks = decodeLongMap(p[Keys.PENDING_STRICT_UNLOCKS_JSON].orEmpty()),
+            enforceSharedLocksOnSelf = p[Keys.ENFORCE_SHARED_LOCKS_ON_SELF] ?: true
         )
     }
 
@@ -158,6 +247,46 @@ class LocalLanStore(private val context: Context) {
         context.lanAndAiDataStore.edit { p ->
             p[Keys.PIN_FAILED_ATTEMPTS] = failedAttempts
             p[Keys.PIN_LOCKOUT_UNTIL] = lockoutUntilElapsedMs
+        }
+    }
+
+    suspend fun setAppLockEnabled(enabled: Boolean) {
+        context.lanAndAiDataStore.edit { p ->
+            p[Keys.APP_LOCK_ENABLED] = enabled
+        }
+    }
+
+    suspend fun setBiometricEnabled(enabled: Boolean) {
+        context.lanAndAiDataStore.edit { p ->
+            p[Keys.BIOMETRIC_ENABLED] = enabled
+        }
+    }
+
+    suspend fun setStrictDelayEnabled(enabled: Boolean) {
+        context.lanAndAiDataStore.edit { p ->
+            p[Keys.STRICT_DELAY_ENABLED] = enabled
+        }
+    }
+
+    suspend fun setEnforceSharedLocksOnSelf(enabled: Boolean) {
+        context.lanAndAiDataStore.edit { p ->
+            p[Keys.ENFORCE_SHARED_LOCKS_ON_SELF] = enabled
+        }
+    }
+
+    suspend fun setPendingStrictUnlock(key: String, unlockAtElapsedMs: Long) {
+        context.lanAndAiDataStore.edit { p ->
+            val map = decodeLongMap(p[Keys.PENDING_STRICT_UNLOCKS_JSON].orEmpty()).toMutableMap()
+            map[key] = unlockAtElapsedMs
+            p[Keys.PENDING_STRICT_UNLOCKS_JSON] = encodeLongMap(map)
+        }
+    }
+
+    suspend fun clearPendingStrictUnlock(key: String) {
+        context.lanAndAiDataStore.edit { p ->
+            val map = decodeLongMap(p[Keys.PENDING_STRICT_UNLOCKS_JSON].orEmpty()).toMutableMap()
+            map.remove(key)
+            p[Keys.PENDING_STRICT_UNLOCKS_JSON] = encodeLongMap(map)
         }
     }
 
@@ -221,15 +350,107 @@ class LocalLanStore(private val context: Context) {
     }
 
     suspend fun setGeminiConfig(apiKey: String, model: String = "gemini-2.5-flash") {
+        val cleanKey = com.example.ai.GeminiAgentController.sanitizeApiKey(apiKey)
+        val cleanModel = com.example.ai.GeminiAgentController.normalizeModel(model)
         context.lanAndAiDataStore.edit { p ->
-            p[Keys.GEMINI_API_KEY] = com.example.ai.GeminiAgentController.sanitizeApiKey(apiKey)
-            p[Keys.GEMINI_MODEL] = com.example.ai.GeminiAgentController.normalizeModel(model)
+            p[Keys.GEMINI_MODEL] = cleanModel
+            if (cleanKey.isNotBlank()) {
+                val pool = decodeGeminiKeys(p[Keys.GEMINI_KEYS_JSON].orEmpty()).toMutableList()
+                val existingIdx = pool.indexOfFirst { it.apiKey == cleanKey }
+                if (existingIdx >= 0) {
+                    pool[existingIdx] = pool[existingIdx].copy(status = "READY", cooldownUntilMs = 0L, lastError = "")
+                    p[Keys.GEMINI_ACTIVE_KEY_INDEX] = existingIdx
+                } else {
+                    pool.add(GeminiKeyEntry(label = "Key ${pool.size + 1}", apiKey = cleanKey))
+                    p[Keys.GEMINI_ACTIVE_KEY_INDEX] = pool.lastIndex
+                }
+                p[Keys.GEMINI_KEYS_JSON] = encodeGeminiKeys(pool)
+                p[Keys.GEMINI_API_KEY] = cleanKey
+            }
+        }
+    }
+
+    suspend fun addGeminiKey(apiKey: String, label: String = "") {
+        val cleanKey = com.example.ai.GeminiAgentController.sanitizeApiKey(apiKey)
+        if (cleanKey.isBlank()) return
+        context.lanAndAiDataStore.edit { p ->
+            val legacy = p[Keys.GEMINI_API_KEY].orEmpty()
+            val pool = decodeGeminiKeys(p[Keys.GEMINI_KEYS_JSON].orEmpty()).toMutableList()
+            if (pool.isEmpty() && legacy.isNotBlank()) {
+                pool.add(GeminiKeyEntry(id = "k_primary", label = "Key 1", apiKey = legacy))
+            }
+            val existingIdx = pool.indexOfFirst { it.apiKey == cleanKey }
+            if (existingIdx >= 0) {
+                pool[existingIdx] = pool[existingIdx].copy(
+                    label = label.trim().ifBlank { pool[existingIdx].label },
+                    status = "READY",
+                    cooldownUntilMs = 0L,
+                    lastError = ""
+                )
+            } else {
+                pool.add(
+                    GeminiKeyEntry(
+                        label = label.trim().ifBlank { "Key ${pool.size + 1}" },
+                        apiKey = cleanKey
+                    )
+                )
+            }
+            p[Keys.GEMINI_KEYS_JSON] = encodeGeminiKeys(pool)
+            val activeIdx = (p[Keys.GEMINI_ACTIVE_KEY_INDEX] ?: 0).coerceIn(0, pool.lastIndex)
+            p[Keys.GEMINI_ACTIVE_KEY_INDEX] = activeIdx
+            p[Keys.GEMINI_API_KEY] = pool[activeIdx].apiKey
+        }
+    }
+
+    suspend fun removeGeminiKey(keyId: String) {
+        context.lanAndAiDataStore.edit { p ->
+            val legacy = p[Keys.GEMINI_API_KEY].orEmpty()
+            val currentPool = decodeGeminiKeys(p[Keys.GEMINI_KEYS_JSON].orEmpty()).ifEmpty {
+                if (legacy.isNotBlank()) listOf(GeminiKeyEntry(id = "k_primary", label = "Key 1", apiKey = legacy)) else emptyList()
+            }
+            val next = currentPool.filterNot { it.id == keyId }
+            p[Keys.GEMINI_KEYS_JSON] = encodeGeminiKeys(next)
+            val nextIdx = (p[Keys.GEMINI_ACTIVE_KEY_INDEX] ?: 0).coerceIn(0, (next.size - 1).coerceAtLeast(0))
+            p[Keys.GEMINI_ACTIVE_KEY_INDEX] = nextIdx
+            p[Keys.GEMINI_API_KEY] = next.getOrNull(nextIdx)?.apiKey.orEmpty()
+        }
+    }
+
+    suspend fun setActiveGeminiKey(keyIdOrApiKey: String) {
+        context.lanAndAiDataStore.edit { p ->
+            val pool = decodeGeminiKeys(p[Keys.GEMINI_KEYS_JSON].orEmpty())
+            val idx = pool.indexOfFirst { it.id == keyIdOrApiKey || it.apiKey == keyIdOrApiKey }
+            if (idx >= 0) {
+                val updated = pool.toMutableList()
+                updated[idx] = updated[idx].copy(status = "READY", cooldownUntilMs = 0L, lastError = "")
+                p[Keys.GEMINI_KEYS_JSON] = encodeGeminiKeys(updated)
+                p[Keys.GEMINI_ACTIVE_KEY_INDEX] = idx
+                p[Keys.GEMINI_API_KEY] = updated[idx].apiKey
+            }
+        }
+    }
+
+    suspend fun markGeminiKeyStatus(apiKey: String, status: String, cooldownUntilMs: Long = 0L, lastError: String = "") {
+        val clean = com.example.ai.GeminiAgentController.sanitizeApiKey(apiKey)
+        context.lanAndAiDataStore.edit { p ->
+            val pool = decodeGeminiKeys(p[Keys.GEMINI_KEYS_JSON].orEmpty()).toMutableList()
+            val idx = pool.indexOfFirst { it.apiKey == clean }
+            if (idx >= 0) {
+                pool[idx] = pool[idx].copy(
+                    status = status,
+                    cooldownUntilMs = cooldownUntilMs,
+                    lastError = lastError.take(120)
+                )
+                p[Keys.GEMINI_KEYS_JSON] = encodeGeminiKeys(pool)
+            }
         }
     }
 
     suspend fun clearGeminiKey() {
         context.lanAndAiDataStore.edit { p ->
             p[Keys.GEMINI_API_KEY] = ""
+            p[Keys.GEMINI_KEYS_JSON] = "[]"
+            p[Keys.GEMINI_ACTIVE_KEY_INDEX] = 0
         }
     }
 
@@ -355,5 +576,64 @@ class LocalLanStore(private val context: Context) {
                 }
             }
         }.getOrDefault(emptyList())
+    }
+
+    private fun encodeGeminiKeys(list: List<GeminiKeyEntry>): String {
+        val arr = JSONArray()
+        list.forEach { k ->
+            arr.put(JSONObject().apply {
+                put("id", k.id)
+                put("label", k.label)
+                put("apiKey", k.apiKey)
+                put("status", k.status)
+                put("cooldownUntilMs", k.cooldownUntilMs)
+                put("lastError", k.lastError)
+            })
+        }
+        return arr.toString()
+    }
+
+    private fun decodeGeminiKeys(raw: String): List<GeminiKeyEntry> {
+        if (raw.isBlank()) return emptyList()
+        return runCatching {
+            val arr = JSONArray(raw)
+            buildList {
+                for (i in 0 until arr.length()) {
+                    val o = arr.optJSONObject(i) ?: continue
+                    val key = com.example.ai.GeminiAgentController.sanitizeApiKey(o.optString("apiKey"))
+                    if (key.isBlank()) continue
+                    add(
+                        GeminiKeyEntry(
+                            id = o.optString("id").ifBlank { "k_$i" },
+                            label = o.optString("label").ifBlank { "Key ${i + 1}" },
+                            apiKey = key,
+                            status = o.optString("status", "READY"),
+                            cooldownUntilMs = o.optLong("cooldownUntilMs", 0L),
+                            lastError = o.optString("lastError")
+                        )
+                    )
+                }
+            }
+        }.getOrDefault(emptyList())
+    }
+
+    private fun encodeLongMap(map: Map<String, Long>): String {
+        val obj = JSONObject()
+        map.forEach { (k, v) -> obj.put(k, v) }
+        return obj.toString()
+    }
+
+    private fun decodeLongMap(raw: String): Map<String, Long> {
+        if (raw.isBlank()) return emptyMap()
+        return runCatching {
+            val obj = JSONObject(raw)
+            buildMap {
+                val keys = obj.keys()
+                while (keys.hasNext()) {
+                    val k = keys.next()
+                    put(k, obj.optLong(k, 0L))
+                }
+            }
+        }.getOrDefault(emptyMap())
     }
 }

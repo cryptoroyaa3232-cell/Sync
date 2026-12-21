@@ -73,6 +73,7 @@ fun DevicesHubScreen(
     onBack: () -> Unit,
     cloudContent: @Composable () -> Unit,
     localFamilyContent: @Composable () -> Unit,
+    diagnosticsSlot: (@Composable () -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val tokens = LocalGlassTokens.current
@@ -122,6 +123,8 @@ fun DevicesHubScreen(
                 )
             }
         }
+
+        diagnosticsSlot?.invoke()
 
         AnimatedContent(
             targetState = activeTab,

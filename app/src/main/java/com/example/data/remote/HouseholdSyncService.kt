@@ -19,6 +19,8 @@ import com.example.data.model.FocusSessionStatus
 import com.example.data.model.HouseholdRecord
 import com.example.data.model.InstalledAppInfo
 import com.example.data.model.PairingTokenRecord
+import com.example.data.model.PolicyAckRecord
+import com.example.data.model.PolicyAckState
 import com.example.data.model.PolicyListType
 import com.example.data.model.RemoteCommand
 import com.example.data.model.SharedQuota
@@ -174,6 +176,61 @@ class HouseholdSyncService(
                 .sortedBy { it.appLabel.lowercase(Locale.ROOT) }
         }
 
+    fun observePolicyAcks(householdId: String): Flow<List<PolicyAckRecord>> =
+        observeHouseholdSub(householdId, "policyAcks") { docs ->
+            docs.mapNotNull { d ->
+                runCatching {
+                    PolicyAckRecord(
+                        id = d.id,
+                        policyId = d.getString("policyId").orEmpty(),
+                        packageId = d.getString("packageId").orEmpty(),
+                        deviceId = d.getString("deviceId").orEmpty(),
+                        deviceName = d.getString("deviceName").orEmpty(),
+                        version = d.getLong("version") ?: 0L,
+                        state = d.getString("state").orEmpty().ifBlank { PolicyAckState.DELIVERED },
+                        transport = d.getString("transport").orEmpty(),
+                        reason = d.getString("reason").orEmpty(),
+                        accessibilityEnabled = d.getBoolean("accessibilityEnabled") ?: false,
+                        updatedAtEpochMs = d.getLong("ackAtEpochMs") ?: 0L
+                    )
+                }.getOrNull()
+            }.sortedByDescending { it.updatedAtEpochMs }
+        }
+
+    suspend fun reportPolicyAck(
+        householdId: String,
+        ack: PolicyAckRecord
+    ): Result<Unit> {
+        if (householdId.isBlank() || ack.policyId.isBlank() || ack.deviceId.isBlank()) {
+            return Result.success(Unit)
+        }
+        val docId = FocusSyncRepository.sanitizeDocId("${ack.policyId}__${ack.deviceId}")
+        return try {
+            requireUserId()
+            householdDoc(householdId).collection("policyAcks").document(docId).set(
+                mapOf(
+                    "policyId" to ack.policyId.take(150),
+                    "packageId" to ack.packageId.take(150),
+                    "deviceId" to ack.deviceId.take(128),
+                    "deviceName" to ack.deviceName.take(80),
+                    "version" to ack.version.coerceIn(0L, 1_000_000L),
+                    "state" to ack.state.take(24),
+                    "transport" to ack.transport.take(24),
+                    "reason" to ack.reason.take(240),
+                    "accessibilityEnabled" to ack.accessibilityEnabled,
+                    "ackAtEpochMs" to ack.updatedAtEpochMs.coerceAtLeast(0L),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                ),
+                SetOptions.merge()
+            ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
     fun observeSharedQuotas(householdId: String): Flow<List<SharedQuota>> = flow {
         if (householdId.isBlank()) {
             emit(emptyList())
@@ -297,10 +354,10 @@ class HouseholdSyncService(
 
             val defaultName = displayName.ifBlank { email?.substringBefore('@') ?: "My Devices" }.take(60)
             val targetHhRef = householdDoc(hid)
-            val targetHhSnap = targetHhRef.get().await()
+            val targetHhSnap = runCatching { targetHhRef.get().await() }.getOrNull()
             val hhName: String
             val isManager: Boolean
-            if (!targetHhSnap.exists()) {
+            if (targetHhSnap == null || !targetHhSnap.exists()) {
                 hhName = defaultName
                 isManager = true
                 targetHhRef.set(
@@ -462,14 +519,18 @@ class HouseholdSyncService(
             val expiresAt = System.currentTimeMillis() + CrossDeviceEngine.PAIRING_TTL_MS
 
             var chosenCode = generateSixDigitCode()
-            // Best-effort collision avoidance (no list allowed by design)
-            repeat(3) {
+            // Avoid colliding with any existing token doc (calling set() on an existing doc triggers update rules -> PERMISSION_DENIED)
+            var foundUnusedCode = false
+            for (attempt in 0 until 6) {
                 val snap = runCatching { tokenDoc(chosenCode).get().await() }.getOrNull()
-                if (snap?.exists() == true && snap.getBoolean("used") == false &&
-                    (snap.getLong("expiresAtEpochMs") ?: 0L) > System.currentTimeMillis()
-                ) {
-                    chosenCode = generateSixDigitCode()
+                if (snap == null || !snap.exists()) {
+                    foundUnusedCode = true
+                    break
                 }
+                chosenCode = generateSixDigitCode()
+            }
+            if (!foundUnusedCode) {
+                chosenCode = generateSixDigitCode()
             }
 
             tokenDoc(chosenCode).set(
@@ -923,34 +984,48 @@ class HouseholdSyncService(
         }
     }
 
-    suspend fun upsertPolicy(householdId: String, policy: AppPolicy): Result<Unit> {
+    suspend fun upsertPolicy(householdId: String, policy: AppPolicy): Result<AppPolicy> {
         val docId = policy.id.ifBlank { FocusSyncRepository.sanitizeDocId(policy.packageId) }
         return try {
             requireUserId()
             val ref = householdDoc(householdId).collection("policies").document(docId)
             val snap = ref.get().await()
-            val nextVer = ((snap.getLong("version") ?: policy.version) + 1L).coerceAtMost(1_000_000L)
+            val remoteVer = snap.getLong("version") ?: 0L
+            val nextVer = (maxOf(remoteVer, policy.version) + 1L).coerceIn(1L, 1_000_000L)
+            val nowMs = policy.clientUpdatedAtEpochMs.takeIf { it > 0L } ?: System.currentTimeMillis()
+            val mutId = policy.mutationId.ifBlank { "mut_${nowMs}_${UUID.randomUUID().toString().take(6)}" }
+            val resolved = policy.copy(
+                id = docId,
+                version = nextVer,
+                enabled = policy.enabled && !policy.isDeleted,
+                mutationId = mutId,
+                clientUpdatedAtEpochMs = nowMs
+            )
             val base = mutableMapOf<String, Any>(
-                "packageId" to policy.packageId.take(150),
-                "appLabel" to policy.appLabel.ifBlank { policy.packageId }.take(100),
-                "category" to AppCategory.fromRaw(policy.category).name,
-                "listType" to PolicyListType.fromRaw(policy.listType).name,
-                "dailyLimitMinutes" to policy.dailyLimitMinutes.coerceIn(0L, 1440L),
-                "weeklyLimitMinutes" to policy.weeklyLimitMinutes.coerceIn(0L, 10080L),
-                "sharedQuota" to policy.sharedQuota,
-                "targetDeviceIds" to policy.targetDeviceIds.take(50),
-                "targetGroupId" to policy.targetGroupId.take(64),
-                "maxLaunchesPerDay" to policy.maxLaunchesPerDay.coerceIn(0L, 500L),
-                "minCooldownMinutes" to policy.minCooldownMinutes.coerceIn(0L, 180L),
-                "breakIntervalMinutes" to policy.breakIntervalMinutes.coerceIn(0L, 240L),
-                "breakDurationMinutes" to policy.breakDurationMinutes.coerceIn(0L, 60L),
-                "scheduleStartMin" to policy.scheduleStartMin.coerceIn(0L, 1439L),
-                "scheduleEndMin" to policy.scheduleEndMin.coerceIn(0L, 1439L),
-                "scheduleDaysMask" to policy.scheduleDaysMask.coerceIn(0L, 127L),
-                "holidayExempt" to policy.holidayExempt,
-                "strictLocked" to policy.strictLocked,
-                "enabled" to policy.enabled,
+                "packageId" to resolved.packageId.take(150),
+                "appLabel" to resolved.appLabel.ifBlank { resolved.packageId }.take(100),
+                "category" to AppCategory.fromRaw(resolved.category).name,
+                "listType" to PolicyListType.fromRaw(resolved.listType).name,
+                "dailyLimitMinutes" to resolved.dailyLimitMinutes.coerceIn(0L, 1440L),
+                "weeklyLimitMinutes" to resolved.weeklyLimitMinutes.coerceIn(0L, 10080L),
+                "sharedQuota" to resolved.sharedQuota,
+                "targetDeviceIds" to resolved.targetDeviceIds.take(50),
+                "targetGroupId" to resolved.targetGroupId.take(64),
+                "maxLaunchesPerDay" to resolved.maxLaunchesPerDay.coerceIn(0L, 500L),
+                "minCooldownMinutes" to resolved.minCooldownMinutes.coerceIn(0L, 180L),
+                "breakIntervalMinutes" to resolved.breakIntervalMinutes.coerceIn(0L, 240L),
+                "breakDurationMinutes" to resolved.breakDurationMinutes.coerceIn(0L, 60L),
+                "scheduleStartMin" to resolved.scheduleStartMin.coerceIn(0L, 1439L),
+                "scheduleEndMin" to resolved.scheduleEndMin.coerceIn(0L, 1439L),
+                "scheduleDaysMask" to resolved.scheduleDaysMask.coerceIn(0L, 127L),
+                "holidayExempt" to resolved.holidayExempt,
+                "strictLocked" to resolved.strictLocked,
+                "enabled" to resolved.enabled,
                 "version" to nextVer,
+                "updatedByDeviceId" to resolved.updatedByDeviceId.take(128),
+                "mutationId" to resolved.mutationId.take(128),
+                "isDeleted" to resolved.isDeleted,
+                "clientUpdatedAtEpochMs" to resolved.clientUpdatedAtEpochMs,
                 "updatedAt" to FieldValue.serverTimestamp()
             )
             if (!snap.exists()) {
@@ -959,7 +1034,7 @@ class HouseholdSyncService(
             } else {
                 ref.update(base).await()
             }
-            Result.success(Unit)
+            Result.success(resolved)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {

@@ -53,6 +53,7 @@ val LocalGlassTokens = compositionLocalOf { DarkGlassTokens }
 val LocalAppStrings = compositionLocalOf<AppStrings> { PersianStrings }
 val LocalAppLanguage = compositionLocalOf { AppLanguage.FA }
 val LocalReduceMotion = compositionLocalOf { false }
+val LocalHapticsEnabled = compositionLocalOf { true }
 val LocalBlurEnabled = compositionLocalOf { true }
 val LocalBackdropState = compositionLocalOf<FocusBackdropState?> { null }
 
@@ -129,6 +130,7 @@ fun FocusSyncTheme(
     themeMode: ThemeMode = ThemeMode.SYSTEM,
     language: AppLanguage = AppLanguage.FA,
     reduceMotion: Boolean = false,
+    hapticsEnabled: Boolean = true,
     blurEnabled: Boolean = true,
     content: @Composable () -> Unit
 ) {
@@ -151,6 +153,7 @@ fun FocusSyncTheme(
         LocalAppLanguage provides language,
         LocalLayoutDirection provides layoutDirection,
         LocalReduceMotion provides reduceMotion,
+        LocalHapticsEnabled provides hapticsEnabled,
         LocalBlurEnabled provides blurEnabled
     ) {
         MaterialTheme(

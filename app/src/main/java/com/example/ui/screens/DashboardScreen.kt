@@ -1,8 +1,11 @@
 package com.example.ui.screens
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.spring
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -95,7 +98,13 @@ import com.example.ui.components.FocusScreenHeader
 import com.example.ui.components.FocusSectionHeader
 import com.example.ui.components.FocusStatusBadge
 import com.example.ui.components.FocusSyncPill
+import com.example.ui.components.DailyTipsCard
 import com.example.ui.components.UpdateAvailableBanner
+import com.example.ui.components.ambientBreathingGlow
+import com.example.ui.components.livePulse
+import com.example.ui.components.pressScaleFeedback
+import com.example.ui.components.rememberAnimatedCount
+import com.example.ui.components.rememberFocusHaptics
 import com.example.ui.components.staggeredEntrance
 import com.example.update.ReleaseInfo
 import com.example.ui.i18n.formatDuration
@@ -154,6 +163,7 @@ fun DashboardScreen(
     val strings = LocalAppStrings.current
     val lang = LocalAppLanguage.current
     val isFa = lang == AppLanguage.FA
+    val haptics = rememberFocusHaptics()
 
     var mindfulTarget by remember { mutableStateOf<AppPolicy?>(null) }
 
@@ -303,6 +313,14 @@ fun DashboardScreen(
                             color = tokens.textPrimary
                         )
                     }
+                }
+                if (prefs.focusStreakDays > 0L) {
+                    FocusStatusBadge(
+                        text = if (isFa) "🔥 ${prefs.focusStreakDays} روز استریک" else "🔥 ${prefs.focusStreakDays}d streak",
+                        color = tokens.warning,
+                        onClick = onOpenFocus,
+                        modifier = Modifier.testTag("dashboard_streak_pill")
+                    )
                 }
                 if (totalReservedMin > 0L) {
                     FocusStatusBadge(
@@ -472,19 +490,36 @@ fun DashboardScreen(
                 glassTier = GlassTier.MEDIUM,
                 onClick = onOpenAnalytics
             ) {
+                val animatedUsedPercent = rememberAnimatedCount(usedPercent)
+                val animatedConsumedMin = rememberAnimatedCount(totalConsumedMin.toInt()).toLong()
+                val animatedRemainingMin = rememberAnimatedCount(remainingMin.toInt()).toLong()
+                val animatedUnlocks = rememberAnimatedCount(usageSummary.unlockCountToday.toInt())
+                val animatedLaunches = rememberAnimatedCount(usageSummary.totalLaunchesToday.toInt())
+
                 Column(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalAlignment = Alignment.CenterHorizontally
                 ) {
-                    FocusProgressRing(
-                        progress = usedRatio,
-                        centerTopLabel = "$usedPercent%",
-                        centerValue = formatDuration(totalConsumedMin, strings),
-                        centerLabel = strings.usedToday,
-                        ringSize = 186.dp,
-                        strokeWidth = 12.dp,
-                        activeColor = ringColor
-                    )
+                    Box(
+                        modifier = Modifier.ambientBreathingGlow(
+                            color = ringColor,
+                            enabled = usedRatio > 0.02f,
+                            radiusFactor = 0.62f,
+                            minAlpha = 0.05f,
+                            maxAlpha = 0.16f
+                        ),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        FocusProgressRing(
+                            progress = usedRatio,
+                            centerTopLabel = "$animatedUsedPercent%",
+                            centerValue = formatDuration(animatedConsumedMin, strings),
+                            centerLabel = strings.usedToday,
+                            ringSize = 186.dp,
+                            strokeWidth = 12.dp,
+                            activeColor = ringColor
+                        )
+                    }
 
                     Spacer(modifier = Modifier.height(22.dp))
 
@@ -502,7 +537,7 @@ fun DashboardScreen(
                             horizontalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
                             Text(
-                                text = formatDuration(remainingMin, strings),
+                                text = formatDuration(animatedRemainingMin, strings),
                                 style = MaterialTheme.typography.headlineLarge,
                                 fontWeight = FontWeight.Bold,
                                 color = tokens.textPrimary
@@ -526,19 +561,28 @@ fun DashboardScreen(
                         HeroMiniTile(
                             label = strings.sharedQuotaPool,
                             value = formatDuration(totalDailyQuotaMin, strings),
-                            onClick = onOpenLimits,
+                            onClick = {
+                                haptics.tap()
+                                onOpenLimits()
+                            },
                             modifier = Modifier.weight(1f)
                         )
                         HeroMiniTile(
                             label = strings.unlocksTodayLabel,
-                            value = "${usageSummary.unlockCountToday}",
-                            onClick = onOpenAnalytics,
+                            value = "$animatedUnlocks",
+                            onClick = {
+                                haptics.tap()
+                                onOpenAnalytics()
+                            },
                             modifier = Modifier.weight(1f)
                         )
                         HeroMiniTile(
                             label = strings.launchesTodayLabel,
-                            value = "${usageSummary.totalLaunchesToday}",
-                            onClick = onOpenAnalytics,
+                            value = "$animatedLaunches",
+                            onClick = {
+                                haptics.tap()
+                                onOpenAnalytics()
+                            },
                             modifier = Modifier.weight(1f)
                         )
                     }
@@ -553,7 +597,11 @@ fun DashboardScreen(
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clickable(onClick = onOpenFocus)
+                        .animateContentSize(animationSpec = spring(dampingRatio = 0.80f, stiffness = 360f))
+                        .clickable {
+                            haptics.tap()
+                            onOpenFocus()
+                        }
                         .padding(18.dp)
                         .testTag("dashboard_focus_card")
                 ) {
@@ -565,12 +613,15 @@ fun DashboardScreen(
                         Icon(
                             imageVector = Icons.Rounded.Bolt,
                             contentDescription = null,
-                            tint = tokens.primary,
-                            modifier = Modifier.size(20.dp)
+                            tint = if (isRunning) tokens.online else tokens.primary,
+                            modifier = Modifier
+                                .size(20.dp)
+                                .livePulse(enabled = isRunning, minScale = 0.94f, maxScale = 1.15f)
                         )
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = if (isRunning) strings.activeFocusBanner else strings.quickFocusTitle,
+                                text = if (isRunning) strings.activeFocusBanner
+                                else if (isFa) "قفل و تمرکز سریع" else strings.quickFocusTitle,
                                 style = MaterialTheme.typography.titleMedium,
                                 fontWeight = FontWeight.Bold,
                                 color = tokens.textPrimary
@@ -581,7 +632,7 @@ fun DashboardScreen(
                                     val secs = focusSecondsLeft % 60L
                                     "${activeFocus?.title.orEmpty()} • %02d:%02d".format(mins, secs)
                                 } else {
-                                    strings.noActiveFocus
+                                    if (isFa) "شروع یک‌لمسی قفل برنامه‌ها و تمرکز" else strings.noActiveFocus
                                 },
                                 style = MaterialTheme.typography.bodySmall,
                                 color = tokens.textSecondary
@@ -598,14 +649,23 @@ fun DashboardScreen(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
-                            listOf(15L, 25L, 50L).forEach { mins ->
+                            listOf(15L, 30L, 60L).forEach { mins ->
+                                val chipInteraction = remember(mins) { MutableInteractionSource() }
                                 Surface(
                                     shape = RoundedCornerShape(FocusRadius.md),
                                     color = MaterialTheme.colorScheme.surfaceContainer,
+                                    border = BorderStroke(1.dp, tokens.primary.copy(alpha = 0.18f)),
                                     modifier = Modifier
                                         .weight(1f)
+                                        .pressScaleFeedback(chipInteraction, pressedScale = 0.94f)
                                         .clip(RoundedCornerShape(FocusRadius.md))
-                                        .clickable { onQuickStartFocus(mins) }
+                                        .clickable(
+                                            interactionSource = chipInteraction,
+                                            indication = androidx.compose.material3.ripple(bounded = true)
+                                        ) {
+                                            haptics.success()
+                                            onQuickStartFocus(mins)
+                                        }
                                         .testTag("quick_focus_${mins}_chip")
                                 ) {
                                     Column(
@@ -678,6 +738,14 @@ fun DashboardScreen(
                     )
                 }
             }
+        }
+
+        // Rotating Persian/English Daily Focus Tip & Streak Card
+        item(key = "daily_tip_card") {
+            DailyTipsCard(
+                streakDays = prefs.focusStreakDays,
+                modifier = Modifier.staggeredEntrance(3)
+            )
         }
 
         // EXACT Smart Profile Pill Strip

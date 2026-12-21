@@ -50,16 +50,37 @@ data class AiChatMessage(
     val id: String = UUID.randomUUID().toString().take(8),
     val isUser: Boolean,
     val text: String,
+    val thinkingText: String = "",
+    val uiBlocks: List<AiUiBlock> = emptyList(),
     val actions: List<PendingAiAction> = emptyList(),
     val applied: Boolean = false,
-    val isError: Boolean = false
+    val isError: Boolean = false,
+    val attachmentUri: String? = null,
+    val sourcePrompt: String = "",
+    val modelUsed: String = ""
 )
 
 data class AiPlanResult(
     val replyText: String,
+    val thinkingText: String = "",
+    val uiBlocks: List<AiUiBlock> = emptyList(),
     val actions: List<PendingAiAction>,
-    val isError: Boolean = false
+    val isError: Boolean = false,
+    val modelUsed: String = "",
+    val failedHttpCode: Int = 0,
+    val failedApiReason: String = ""
 )
+
+fun shouldRotateApiKey(httpCode: Int, apiReason: String): Boolean {
+    if (httpCode == 429 || httpCode == 401 || httpCode == 403) return true
+    val lower = apiReason.lowercase()
+    return lower.contains("quota") ||
+        lower.contains("resource_exhausted") ||
+        lower.contains("rate limit") ||
+        lower.contains("exceeded") ||
+        lower.contains("api key not valid") ||
+        lower.contains("invalid api key")
+}
 
 class GeminiApiException(
     val httpCode: Int,
@@ -74,7 +95,10 @@ data class GeminiModelInfo(
     val description: String = "",
     val inputTokenLimit: Int = 0,
     val outputTokenLimit: Int = 0,
-    val isRecommended: Boolean = false
+    val isRecommended: Boolean = false,
+    val badge: String = "",
+    val onlineReason: String = "",
+    val sourceUrl: String = ""
 )
 
 /**
@@ -156,6 +180,28 @@ class GeminiAgentController {
             val combined = answerBuilder.toString().trim()
             if (combined.isNotBlank()) return combined
             return parts.optJSONObject(parts.length() - 1)?.optString("text", "")?.trim().orEmpty()
+        }
+
+        /**
+         * Extracts Gemini `thought: true` reasoning trace parts when thinking mode is enabled.
+         */
+        fun extractThoughtText(rawJson: String): String {
+            return runCatching {
+                val root = JSONObject(rawJson)
+                val parts = root.optJSONArray("candidates")
+                    ?.optJSONObject(0)
+                    ?.optJSONObject("content")
+                    ?.optJSONArray("parts") ?: return ""
+                buildString {
+                    for (i in 0 until parts.length()) {
+                        val part = parts.optJSONObject(i) ?: continue
+                        if (part.optBoolean("thought", false)) {
+                            val t = part.optString("text", "")
+                            if (t.isNotBlank()) append(t)
+                        }
+                    }
+                }.trim()
+            }.getOrDefault("")
         }
 
         fun parseApiError(httpCode: Int, rawBody: String): GeminiApiException {
@@ -345,6 +391,153 @@ class GeminiAgentController {
         }
 
     /**
+     * Discovers and ranks the latest recommended Gemini models by combining:
+     * 1) Live Google Search grounding (`google_search` tool via Gemini API)
+     * 2) Exact callable IDs returned by `v1beta/models`
+     * Gracefully falls back to metadata-based ranking if web search grounding is unavailable.
+     */
+    suspend fun fetchOnlineRecommendedModels(
+        apiKey: String,
+        availableModels: List<GeminiModelInfo>,
+        language: AppLanguage
+    ): Result<List<GeminiModelRecommendation>> = withContext(Dispatchers.IO) {
+        val clean = sanitizeApiKey(apiKey)
+        val isFa = language == AppLanguage.FA
+        val callableIds = availableModels.map { it.id }.ifEmpty { FALLBACK_MODELS.map { it.id } }
+
+        if (clean.length >= 16) {
+            val prompt = """
+Search the web for the latest official Google Gemini API models recommended right now for fast chat, complex reasoning, and low-cost automation.
+Match your top 4 recommendations strictly against these callable model IDs when possible: ${callableIds.take(40).joinToString(", ")}.
+Respond ONLY as a JSON object (no markdown):
+{
+  "recommendations": [
+    {
+      "modelId": "exact model id from list",
+      "badge": "${if (isFa) "جدیدترین / سریع‌ترین / هوشمندترین / پیشنهادی" else "Newest / Fastest / Smartest / Recommended"}",
+      "reason": "1 short line in ${if (isFa) "Persian" else "English"} explaining why",
+      "rank": 1
+    }
+  ]
+}
+""".trimIndent()
+
+            for (candidate in modelCandidates(DEFAULT_MODEL).take(2)) {
+                try {
+                    val body = JSONObject().apply {
+                        put("contents", JSONArray().apply {
+                            put(JSONObject().apply {
+                                put("parts", JSONArray().apply {
+                                    put(JSONObject().apply { put("text", prompt) })
+                                })
+                            })
+                        })
+                        put("tools", JSONArray().apply {
+                            put(JSONObject().apply { put("google_search", JSONObject()) })
+                        })
+                        put("generationConfig", JSONObject().apply {
+                            put("temperature", 0.2)
+                            put("maxOutputTokens", 1024)
+                        })
+                    }
+                    val req = Request.Builder()
+                        .url("$BASE_URL/$candidate:generateContent")
+                        .header("x-goog-api-key", clean)
+                        .header("Content-Type", "application/json")
+                        .post(body.toString().toRequestBody("application/json".toMediaType()))
+                        .build()
+
+                    client.newCall(req).execute().use { resp ->
+                        if (resp.isSuccessful) {
+                            val raw = resp.body?.string().orEmpty()
+                            val groundingUrl = runCatching {
+                                JSONObject(raw).optJSONArray("candidates")
+                                    ?.optJSONObject(0)
+                                    ?.optJSONObject("groundingMetadata")
+                                    ?.optJSONArray("groundingChunks")
+                                    ?.optJSONObject(0)
+                                    ?.optJSONObject("web")
+                                    ?.optString("uri")
+                                    .orEmpty()
+                            }.getOrDefault("")
+                            val text = extractResponseText(raw)
+                                .removePrefix("```json")
+                                .removePrefix("```")
+                                .removeSuffix("```")
+                                .trim()
+                            val start = text.indexOf('{')
+                            val end = text.lastIndexOf('}')
+                            if (start >= 0 && end > start) {
+                                val arr = JSONObject(text.substring(start, end + 1)).optJSONArray("recommendations")
+                                val parsed = buildList {
+                                    if (arr != null) {
+                                        for (i in 0 until arr.length()) {
+                                            val o = arr.optJSONObject(i) ?: continue
+                                            val mid = normalizeModel(o.optString("modelId"))
+                                            if (mid.isBlank()) continue
+                                            add(
+                                                GeminiModelRecommendation(
+                                                    modelId = mid,
+                                                    badge = o.optString("badge").ifBlank { if (isFa) "پیشنهادی" else "Recommended" },
+                                                    reason = o.optString("reason"),
+                                                    sourceUrl = groundingUrl,
+                                                    rank = o.optInt("rank", i + 1)
+                                                )
+                                            )
+                                        }
+                                    }
+                                }
+                                if (parsed.isNotEmpty()) {
+                                    return@withContext Result.success(parsed.sortedBy { it.rank })
+                                }
+                            }
+                        }
+                    }
+                } catch (_: Exception) {
+                    // Fall through to next candidate or smart metadata fallback
+                }
+            }
+        }
+
+        // Smart metadata fallback derived directly from live callable catalog
+        val fallback = buildList {
+            val rankedPool = callableIds.sortedWith(
+                compareByDescending<String> { it.startsWith("gemini-3") }
+                    .thenByDescending { it.startsWith("gemini-2.5") }
+                    .thenByDescending { it.contains("flash") && !it.contains("lite") }
+            )
+            val bestBalanced = rankedPool.firstOrNull { it.contains("flash") && !it.contains("lite") } ?: rankedPool.firstOrNull()
+            val bestPro = rankedPool.firstOrNull { it.contains("pro") }
+            val bestLite = rankedPool.firstOrNull { it.contains("lite") }
+            if (bestBalanced != null) add(
+                GeminiModelRecommendation(
+                    modelId = bestBalanced,
+                    badge = if (isFa) "پیشنهادی اصلی" else "Top Pick",
+                    reason = if (isFa) "بهترین تعادل سرعت، دقت و ساخت ویجت‌های تعاملی" else "Best balance of speed, reasoning & UI blocks",
+                    rank = 1
+                )
+            )
+            if (bestPro != null && bestPro != bestBalanced) add(
+                GeminiModelRecommendation(
+                    modelId = bestPro,
+                    badge = if (isFa) "هوشمندترین" else "Smartest",
+                    reason = if (isFa) "قدرتمندترین مدل برای تحلیل پیچیده و برنامه‌ریزی" else "Strongest reasoning and complex planning",
+                    rank = 2
+                )
+            )
+            if (bestLite != null && bestLite != bestBalanced) add(
+                GeminiModelRecommendation(
+                    modelId = bestLite,
+                    badge = if (isFa) "سریع‌ترین" else "Fastest",
+                    reason = if (isFa) "پاسخ‌دهی فوری با حداقل تاخیر و هزینه" else "Ultra-fast responses with minimal latency",
+                    rank = 3
+                )
+            )
+        }
+        Result.success(fallback)
+    }
+
+    /**
      * Validates the API key against Google Gemini API and returns the working model ID.
      * Avoids the tiny maxOutputTokens trap on thinking models (gemini-2.5-*).
      */
@@ -459,7 +652,9 @@ class GeminiAgentController {
         installedApps: List<InstalledAppInfo>,
         childDevices: List<DeviceRecord>,
         totalUsageMinutes: Long,
-        tamperCount: Int
+        tamperCount: Int,
+        imageBase64: String? = null,
+        imageMimeType: String = "image/jpeg"
     ): AiPlanResult = withContext(Dispatchers.IO) {
         val cleanKey = sanitizeApiKey(apiKey)
         val isFa = language == AppLanguage.FA
@@ -473,7 +668,7 @@ class GeminiAgentController {
         }
 
         val policyCtx = policies.take(20).joinToString("\n") {
-            "- ${it.appLabel} (${it.packageId}): ${it.dailyLimitMinutes}m/day, list=${it.listType}, strict=${it.strictLocked}, enabled=${it.enabled}"
+            "- ${it.appLabel} (${it.packageId}): ${it.dailyLimitMinutes}m/day, list=${it.listType}, strict=${it.strictLocked}, shared=${it.sharedQuota}, enabled=${it.enabled}"
         }.ifBlank { "none" }
         val appsCtx = installedApps.take(25).joinToString(", ") { "${it.label}(${it.packageId})" }.ifBlank { "none" }
         val devCtx = childDevices.joinToString("\n") {
@@ -481,10 +676,19 @@ class GeminiAgentController {
         }.ifBlank { "none" }
 
         val systemPrompt = """
-You are the full-access control agent inside Focus, a Persian/English digital wellbeing & parental control Android app.
+You are the ultra-advanced generative UI & control agent inside Focus, a Persian/English digital wellbeing & multi-device control Android app.
 Respond strictly as ONE JSON object with NO markdown fences:
 {
-  "reply": "Clear concise response in ${if (isFa) "Persian (Farsi)" else "English"} summarizing what you propose",
+  "reply": "Clear concise response in ${if (isFa) "Persian (Farsi)" else "English"} summarizing your insight or proposal",
+  "ui_blocks": [
+    // Include 1 to 4 rich native UI widgets whenever helpful (charts, stat cards, interactive sliders linked to actions, rule previews, choice chips, banners):
+    // { "type": "STAT_ROW", "title": "...", "items": [{ "label": "...", "value": "...", "accent": "primary|online|warning|danger" }] }
+    // { "type": "BAR_CHART", "title": "...", "unit": "دقیقه", "bars": [{ "label": "...", "value": 45, "maxValue": 120, "displayValue": "45m" }] }
+    // { "type": "SLIDER_CONTROL", "title": "...", "subtitle": "...", "paramKey": "dailyLimitMinutes", "actionIndex": 0, "minValue": 5, "maxValue": 240, "step": 5, "currentValue": 30, "unit": "دقیقه" }
+    // { "type": "RULE_PREVIEW", "appName": "YouTube", "limitText": "30 min/day", "scopeLabel": "Shared", "isStrict": false }
+    // { "type": "CHOICE_CHIPS", "title": "...", "options": [{ "label": "...", "prompt": "..." }] }
+    // { "type": "INFO_BANNER", "title": "...", "body": "...", "tone": "info|success|warning|danger" }
+  ],
   "actions": [
     {
       "type": "SET_APP_LIMIT | REMOVE_APP_LIMIT | START_FOCUS_SESSION | END_FOCUS_SESSION | LOCK_CHILD_DEVICE | GRANT_EXTRA_TIME | SET_BEDTIME | SET_PROFILE | SET_THEME | SET_LANGUAGE | SET_TAMPER_GUARD | SET_OFFLINE_POLICY | SET_DAILY_GOALS",
@@ -521,7 +725,7 @@ Current state:
 - Focus goal: ${prefs.dailyFocusGoalMinutes}m, Screen goal: ${prefs.dailyScreenTimeGoalMinutes}m
 - Existing policies:
 $policyCtx
-- Paired child devices:
+- Paired child/linked devices:
 $devCtx
 - Installed apps sample:
 $appsCtx
@@ -535,19 +739,28 @@ $userMessage
 
         for (candidate in candidates) {
             try {
-                val bodyJson = JSONObject().apply {
-                    put("contents", JSONArray().apply {
+                val partsArr = JSONArray().apply {
+                    put(JSONObject().apply { put("text", systemPrompt) })
+                    if (!imageBase64.isNullOrBlank()) {
                         put(JSONObject().apply {
-                            put("parts", JSONArray().apply {
-                                put(JSONObject().apply { put("text", systemPrompt) })
+                            put("inline_data", JSONObject().apply {
+                                put("mime_type", imageMimeType)
+                                put("data", imageBase64)
                             })
                         })
+                    }
+                }
+                val bodyJson = JSONObject().apply {
+                    put("contents", JSONArray().apply {
+                        put(JSONObject().apply { put("parts", partsArr) })
                     })
                     put("generationConfig", JSONObject().apply {
-                        put("temperature", 0.2)
+                        put("temperature", 0.25)
                         put("responseMimeType", "application/json")
-                        if (candidate.startsWith("gemini-2.5-flash")) {
-                            put("thinkingConfig", JSONObject().apply { put("thinkingBudget", 0) })
+                        if (candidate.startsWith("gemini-2.5")) {
+                            put("thinkingConfig", JSONObject().apply {
+                                put("includeThoughts", true)
+                            })
                         }
                     })
                 }
@@ -561,7 +774,7 @@ $userMessage
                 client.newCall(req).execute().use { resp ->
                     val rawBody = resp.body?.string().orEmpty()
                     if (resp.isSuccessful) {
-                        return@withContext parsePlanResponse(rawBody, isFa)
+                        return@withContext parsePlanResponse(rawBody, isFa, candidate)
                     }
                     val apiErr = parseApiError(resp.code, rawBody)
                     lastError = apiErr
@@ -570,13 +783,17 @@ $userMessage
                         (resp.code == 400 && (
                             apiErr.apiReason.lowercase().contains("thinking") ||
                                 apiErr.apiReason.lowercase().contains("model") ||
-                                apiErr.apiReason.lowercase().contains("not supported")
+                                apiErr.apiReason.lowercase().contains("not supported") ||
+                                apiErr.apiReason.lowercase().contains("includethoughts")
                             ))
                     if (!shouldFallback) {
                         return@withContext AiPlanResult(
                             replyText = if (isFa) apiErr.friendlyFa else apiErr.friendlyEn,
                             actions = emptyList(),
-                            isError = true
+                            isError = true,
+                            modelUsed = candidate,
+                            failedHttpCode = apiErr.httpCode,
+                            failedApiReason = apiErr.apiReason
                         )
                     }
                 }
@@ -585,7 +802,10 @@ $userMessage
                 return@withContext AiPlanResult(
                     replyText = if (isFa) mapped.friendlyFa else mapped.friendlyEn,
                     actions = emptyList(),
-                    isError = true
+                    isError = true,
+                    modelUsed = candidate,
+                    failedHttpCode = mapped.httpCode,
+                    failedApiReason = mapped.apiReason
                 )
             }
         }
@@ -598,12 +818,113 @@ $userMessage
                 err?.friendlyEn ?: "Failed to reach Gemini."
             },
             actions = emptyList(),
-            isError = true
+            isError = true,
+            failedHttpCode = err?.httpCode ?: 0,
+            failedApiReason = err?.apiReason.orEmpty()
         )
     }
 
-    private fun parsePlanResponse(rawJson: String, isFa: Boolean): AiPlanResult {
+    private fun parseUiBlocks(arr: JSONArray?): List<AiUiBlock> {
+        if (arr == null) return emptyList()
+        return buildList {
+            for (i in 0 until arr.length().coerceAtMost(8)) {
+                val b = arr.optJSONObject(i) ?: continue
+                when (b.optString("type").uppercase()) {
+                    "STAT_ROW" -> {
+                        val itemsArr = b.optJSONArray("items") ?: continue
+                        val items = buildList {
+                            for (j in 0 until itemsArr.length().coerceAtMost(4)) {
+                                val it = itemsArr.optJSONObject(j) ?: continue
+                                add(
+                                    StatMetric(
+                                        label = it.optString("label"),
+                                        value = it.optString("value"),
+                                        accent = it.optString("accent", "primary")
+                                    )
+                                )
+                            }
+                        }
+                        if (items.isNotEmpty()) add(AiUiBlock.StatRow(title = b.optString("title"), items = items))
+                    }
+                    "BAR_CHART" -> {
+                        val barsArr = b.optJSONArray("bars") ?: continue
+                        val bars = buildList {
+                            for (j in 0 until barsArr.length().coerceAtMost(6)) {
+                                val it = barsArr.optJSONObject(j) ?: continue
+                                add(
+                                    ChartBar(
+                                        label = it.optString("label"),
+                                        value = it.optDouble("value", 0.0).toFloat(),
+                                        maxValue = it.optDouble("maxValue", 100.0).toFloat().coerceAtLeast(1f),
+                                        displayValue = it.optString("displayValue")
+                                    )
+                                )
+                            }
+                        }
+                        if (bars.isNotEmpty()) {
+                            add(AiUiBlock.BarChart(title = b.optString("title"), unit = b.optString("unit"), bars = bars))
+                        }
+                    }
+                    "SLIDER_CONTROL" -> {
+                        val paramKey = b.optString("paramKey")
+                        if (paramKey.isNotBlank()) {
+                            val minV = b.optDouble("minValue", 0.0).toFloat()
+                            val maxV = b.optDouble("maxValue", 240.0).toFloat().coerceAtLeast(minV + 5f)
+                            add(
+                                AiUiBlock.SliderControl(
+                                    title = b.optString("title"),
+                                    subtitle = b.optString("subtitle"),
+                                    paramKey = paramKey,
+                                    actionIndex = b.optInt("actionIndex", 0).coerceAtLeast(0),
+                                    minValue = minV,
+                                    maxValue = maxV,
+                                    step = b.optDouble("step", 5.0).toFloat().coerceAtLeast(1f),
+                                    currentValue = b.optDouble("currentValue", 30.0).toFloat().coerceIn(minV, maxV),
+                                    unit = b.optString("unit")
+                                )
+                            )
+                        }
+                    }
+                    "RULE_PREVIEW" -> {
+                        add(
+                            AiUiBlock.RulePreview(
+                                appName = b.optString("appName"),
+                                limitText = b.optString("limitText"),
+                                scopeLabel = b.optString("scopeLabel"),
+                                isStrict = b.optBoolean("isStrict", false)
+                            )
+                        )
+                    }
+                    "CHOICE_CHIPS" -> {
+                        val optsArr = b.optJSONArray("options") ?: continue
+                        val opts = buildList {
+                            for (j in 0 until optsArr.length().coerceAtMost(6)) {
+                                val it = optsArr.optJSONObject(j) ?: continue
+                                val label = it.optString("label")
+                                if (label.isNotBlank()) {
+                                    add(ChoiceChipOption(label = label, prompt = it.optString("prompt", label)))
+                                }
+                            }
+                        }
+                        if (opts.isNotEmpty()) add(AiUiBlock.ChoiceChips(title = b.optString("title"), options = opts))
+                    }
+                    "INFO_BANNER" -> {
+                        add(
+                            AiUiBlock.InfoBanner(
+                                title = b.optString("title"),
+                                body = b.optString("body"),
+                                tone = b.optString("tone", "info")
+                            )
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    private fun parsePlanResponse(rawJson: String, isFa: Boolean, modelUsed: String): AiPlanResult {
         return runCatching {
+            val thinking = extractThoughtText(rawJson)
             val extracted = extractResponseText(rawJson)
                 .removePrefix("```json")
                 .removePrefix("```")
@@ -621,6 +942,7 @@ $userMessage
             val reply = obj.optString("reply").ifBlank {
                 if (isFa) "اقدامات پیشنهادی آماده تایید هستند." else "Proposed actions are ready for review."
             }
+            val uiBlocks = parseUiBlocks(obj.optJSONArray("ui_blocks"))
             val arr = obj.optJSONArray("actions") ?: JSONArray()
             val actions = buildList {
                 for (i in 0 until arr.length().coerceAtMost(12)) {
@@ -645,13 +967,20 @@ $userMessage
                     )
                 }
             }
-            AiPlanResult(replyText = reply, actions = actions)
+            AiPlanResult(
+                replyText = reply,
+                thinkingText = thinking,
+                uiBlocks = uiBlocks,
+                actions = actions,
+                modelUsed = modelUsed
+            )
         }.getOrElse {
             AiPlanResult(
                 replyText = if (isFa) "پاسخ جمینای قابل تحلیل نبود؛ لطفاً درخواست را واضح‌تر بیان کنید."
                 else "Could not parse Gemini response; please rephrase your request.",
                 actions = emptyList(),
-                isError = true
+                isError = true,
+                modelUsed = modelUsed
             )
         }
     }

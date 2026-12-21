@@ -95,6 +95,7 @@ fun FloatingNavCapsule(
     blurEnabled: Boolean = LocalBlurEnabled.current
 ) {
     val tokens = LocalGlassTokens.current
+    val haptics = rememberFocusHaptics()
     val density = LocalDensity.current
     val layoutDirection = LocalLayoutDirection.current
     val capsuleShape = CircleShape
@@ -199,7 +200,11 @@ fun FloatingNavCapsule(
                 ) {
                     items.forEach { item ->
                         val selected = activeDisplayIndex == item.pageIndex
-                        val tint = if (selected) tokens.primary else tokens.textSecondary
+                        val tint by animateColorAsState(
+                            targetValue = if (selected) tokens.primary else tokens.textSecondary,
+                            animationSpec = FocusMotion.fastTween(reduceMotion),
+                            label = "nav_tint_${item.pageIndex}"
+                        )
                         val iconPop = remember(item.pageIndex) { androidx.compose.animation.core.Animatable(1f) }
                         androidx.compose.runtime.LaunchedEffect(selected, reduceMotion) {
                             if (selected && !reduceMotion) {
@@ -225,7 +230,10 @@ fun FloatingNavCapsule(
                                     interactionSource = remember(item.pageIndex) { MutableInteractionSource() },
                                     indication = ripple(bounded = true, color = tokens.primary.copy(alpha = 0.14f)),
                                     role = Role.Tab,
-                                    onClick = { onSelectPage(item.pageIndex) }
+                                    onClick = {
+                                        if (!selected) haptics.tick()
+                                        onSelectPage(item.pageIndex)
+                                    }
                                 )
                                 .testTag(item.tag),
                             horizontalAlignment = Alignment.CenterHorizontally,

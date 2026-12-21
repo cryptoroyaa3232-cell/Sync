@@ -94,6 +94,8 @@ class LimitTimersStore(private val context: Context) {
                 put("minCooldownMinutes", rule.minCooldownMinutes)
                 put("alertMinutesBefore", JSONArray(rule.alertMinutesBefore))
                 put("sharedQuota", rule.sharedQuota)
+                put("targetDeviceIds", JSONArray(rule.targetDeviceIds))
+                put("syncScope", rule.syncScope.name)
                 put("strictLocked", rule.strictLocked)
                 put("holidayExempt", rule.holidayExempt)
                 put("enabled", rule.enabled)
@@ -160,6 +162,13 @@ class LimitTimersStore(private val context: Context) {
                             )
                         }
                     }
+                    val targetArr = o.optJSONArray("targetDeviceIds") ?: JSONArray()
+                    val targetDeviceIds = buildList {
+                        for (j in 0 until targetArr.length()) {
+                            val v = targetArr.optString(j)
+                            if (v.isNotBlank()) add(v)
+                        }
+                    }
                     add(
                         LimitTimerRule(
                             id = o.optString("id").ifBlank { "rule_$i" },
@@ -174,6 +183,11 @@ class LimitTimersStore(private val context: Context) {
                             alertMinutesBefore = alerts,
                             schedules = schedules,
                             sharedQuota = o.optBoolean("sharedQuota", true),
+                            targetDeviceIds = targetDeviceIds,
+                            syncScope = com.example.data.model.PolicySyncScope.fromRaw(
+                                o.optString("syncScope").takeIf { it.isNotBlank() },
+                                fallbackShared = o.optBoolean("sharedQuota", true)
+                            ),
                             strictLocked = o.optBoolean("strictLocked", false),
                             holidayExempt = o.optBoolean("holidayExempt", false),
                             enabled = o.optBoolean("enabled", true),
