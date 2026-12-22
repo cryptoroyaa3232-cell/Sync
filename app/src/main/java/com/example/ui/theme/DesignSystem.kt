@@ -99,4 +99,40 @@ object FocusMotion {
     fun <T> majorTween(reduceMotion: Boolean): FiniteAnimationSpec<T> =
         if (reduceMotion) snap()
         else tween(durationMillis = MAJOR_MS, easing = liquidEase)
+
+    /** Calm mode-aware duration helper used across micro, navigation, data, and state transitions. */
+    fun durationFor(
+        baseMs: Int,
+        mode: com.example.domain.PerformanceMode,
+        reduceMotion: Boolean,
+    ): Int = when {
+        reduceMotion || mode == com.example.domain.PerformanceMode.ULTRA_BATTERY_SAVER -> 0
+        mode == com.example.domain.PerformanceMode.OPTIMIZED -> (baseMs * 0.6f).toInt().coerceAtLeast(80)
+        mode == com.example.domain.PerformanceMode.MAXIMUM_ENFORCEMENT -> (baseMs * 0.85f).toInt().coerceAtLeast(90)
+        else -> baseMs
+    }
+
+    fun <T> microTween(
+        mode: com.example.domain.PerformanceMode,
+        reduceMotion: Boolean,
+    ): FiniteAnimationSpec<T> {
+        val ms = durationFor(FAST_MS, mode, reduceMotion)
+        return if (ms <= 0) snap() else tween(durationMillis = ms, easing = liquidEase)
+    }
+
+    fun <T> navTween(
+        mode: com.example.domain.PerformanceMode,
+        reduceMotion: Boolean,
+    ): FiniteAnimationSpec<T> {
+        val ms = durationFor(CAPSULE_MS, mode, reduceMotion)
+        return if (ms <= 0) snap() else tween(durationMillis = ms, easing = liquidEase)
+    }
+
+    fun <T> dataTween(
+        mode: com.example.domain.PerformanceMode,
+        reduceMotion: Boolean,
+    ): FiniteAnimationSpec<T> {
+        val ms = durationFor(STANDARD_MS, mode, reduceMotion)
+        return if (ms <= 0) snap() else tween(durationMillis = ms, easing = liquidEase)
+    }
 }

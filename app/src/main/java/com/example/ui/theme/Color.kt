@@ -4,47 +4,47 @@ import androidx.compose.runtime.Immutable
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 
-// Focus Centralized Palette — Light (Crisp Pure White · Soft Cool Slate Cards · Charcoal Ink)
-val LightBg = Color(0xFFFFFFFF)
-val LightBgAlt = Color(0xFFEBF0F6)
-val LightTileBg = Color(0xFFF4F6FA)
-val LightGlassSurface = Color(0xFFF6F8FC)
+// Sync "Balance in Motion" Palette — Light (Warm Natural White · Soft Hairlines · Calm Sage)
+val LightBg = Color(0xFFF7F8F5)
+val LightBgAlt = Color(0xFFEEF1EC)
+val LightTileBg = Color(0xFFF2F4F0)
+val LightGlassSurface = Color(0xFFFFFFFF)
 val LightGlassStrong = Color(0xFFFFFFFF)
-val LightGlassBorder = Color(0xFFE2E8F0)
-val LightPrimary = Color(0xFF2563EB)
-val LightPrimaryActive = Color(0xFF1D4ED8)
-val LightPrimarySoft = Color(0xFFEBF2FF)
-val LightAccent = Color(0xFF0EA5E9)
-val LightTertiary = Color(0xFF64748B)
-val LightTextPrimary = Color(0xFF0F172A)
-val LightTextSecondary = Color(0xFF475569)
-val LightTextMuted = Color(0xFF64748B)
-val LightSubtleDivider = Color(0xFFE2E8F0)
+val LightGlassBorder = Color(0xFFE7EBE7)
+val LightPrimary = Color(0xFF648F7D)
+val LightPrimaryActive = Color(0xFF527968)
+val LightPrimarySoft = Color(0xFFE6EFEA)
+val LightAccent = Color(0xFF8DB5A1)
+val LightTertiary = Color(0xFF6F7771)
+val LightTextPrimary = Color(0xFF252A27)
+val LightTextSecondary = Color(0xFF6F7771)
+val LightTextMuted = Color(0xFF929A94)
+val LightSubtleDivider = Color(0xFFE7EBE7)
 
-// Focus Centralized Palette — Dark (Refined Obsidian-Slate: Deep Navy-Black · Crisp Slate Cards · Bright Cobalt)
-val DarkBg = Color(0xFF0B0E14)
-val DarkBgAlt = Color(0xFF1C2330)
-val DarkTileBg = Color(0xFF1C2330)
-val DarkGlassSurface = Color(0xFF141922)
-val DarkGlassStrong = Color(0xFF181F2B)
-val DarkGlassBorder = Color(0xFF283244)
-val DarkPrimary = Color(0xFF4F8EFF)
-val DarkPrimaryActive = Color(0xFF3B7AF0)
-val DarkPrimarySoft = Color(0xFF1A2942)
-val DarkAccent = Color(0xFF38BDF8)
-val DarkTertiary = Color(0xFF94A3B8)
-val DarkTextPrimary = Color(0xFFF2F5FA)
-val DarkTextSecondary = Color(0xFF9AA6B8)
-val DarkTextMuted = Color(0xFF6F7D93)
-val DarkSubtleDivider = Color(0xFF1E2634)
+// Sync "Balance in Motion" Palette — Dark (Calm Charcoal inspired by ChatGPT dark UI · Sage-Teal Accent)
+val DarkBg = Color(0xFF212121)
+val DarkBgAlt = Color(0xFF2B2B2B)
+val DarkTileBg = Color(0xFF303030)
+val DarkGlassSurface = Color(0xFF2B2B2B)
+val DarkGlassStrong = Color(0xFF303030)
+val DarkGlassBorder = Color(0xFF3A3A3A)
+val DarkPrimary = Color(0xFF8ABFAE)
+val DarkPrimaryActive = Color(0xFF739E91)
+val DarkPrimarySoft = Color(0xFF2A3B36)
+val DarkAccent = Color(0xFF739E91)
+val DarkTertiary = Color(0xFFA1A1AA)
+val DarkTextPrimary = Color(0xFFECECEC)
+val DarkTextSecondary = Color(0xFFA1A1AA)
+val DarkTextMuted = Color(0xFF71717A)
+val DarkSubtleDivider = Color(0xFF3A3A3A)
 
-// Semantic status colors balanced for crisp Light & Obsidian-Slate Dark modes
-val StatusOnlineLight = Color(0xFF059669)
-val StatusOnlineDark = Color(0xFF34D399)
-val StatusWarningLight = Color(0xFFD97706)
-val StatusWarningDark = Color(0xFFFBBF24)
-val StatusDangerLight = Color(0xFFDC2626)
-val StatusDangerDark = Color(0xFFF87171)
+// Semantic status colors balanced for readability on Light & Calm Charcoal Dark modes
+val StatusOnlineLight = Color(0xFF4E8A6E)
+val StatusOnlineDark = Color(0xFF81B89A)
+val StatusWarningLight = Color(0xFFB5893D)
+val StatusWarningDark = Color(0xFFD6B77A)
+val StatusDangerLight = Color(0xFFC25E5E)
+val StatusDangerDark = Color(0xFFD98787)
 
 // Backwards-compatible aliases
 val StatusOnline = StatusOnlineDark
@@ -94,7 +94,8 @@ data class GlassTokens(
     val hoverBorder: Color,
     val trackColor: Color
 ) {
-    val primaryGradient: Brush = Brush.linearGradient(colors = listOf(primary, accent))
+    // Solid-tone calm brushes (minimalist — no flashy multi-stop gradients)
+    val primaryGradient: Brush = Brush.linearGradient(colors = listOf(primary, primary))
     val chartHighlightGradient: Brush = Brush.verticalGradient(colors = listOf(primary, accent))
 }
 
@@ -118,7 +119,7 @@ val LightGlassTokens = GlassTokens(
     specularBorderTop = LightGlassBorder,
     specularBorderBottom = LightGlassBorder,
     ambientPrimary = LightPrimarySoft,
-    ambientSecondary = Color(0xFFE0F2FE),
+    ambientSecondary = LightBgAlt,
     ambientTertiary = LightBgAlt,
     primary = LightPrimary,
     primaryActive = LightPrimaryActive,
@@ -132,7 +133,7 @@ val LightGlassTokens = GlassTokens(
     online = StatusOnlineLight,
     warning = StatusWarningLight,
     danger = StatusDangerLight,
-    hoverBorder = LightPrimary.copy(alpha = 0.35f),
+    hoverBorder = LightPrimary.copy(alpha = 0.40f),
     trackColor = LightBgAlt
 )
 
@@ -144,7 +145,7 @@ val DarkGlassTokens = GlassTokens(
     glassSurface = DarkGlassSurface,
     glassStrong = DarkGlassStrong,
     glassBorder = DarkGlassBorder,
-    glassHighlight = Color(0xFF324159),
+    glassHighlight = Color(0xFF3A3A3A),
     glassSubtleFill = DarkGlassSurface,
     glassSubtleFillBottom = DarkGlassSurface,
     glassMediumFill = DarkGlassStrong,
@@ -154,7 +155,7 @@ val DarkGlassTokens = GlassTokens(
     specularBorderTop = DarkGlassBorder,
     specularBorderBottom = DarkSubtleDivider,
     ambientPrimary = DarkPrimarySoft,
-    ambientSecondary = Color(0xFF132238),
+    ambientSecondary = DarkBgAlt,
     ambientTertiary = DarkBgAlt,
     primary = DarkPrimary,
     primaryActive = DarkPrimaryActive,

@@ -10,9 +10,11 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -333,77 +335,109 @@ fun AnalyticsScreen(
             }
         }
 
-        // EXACT 2-Column KPI Cards with % Delta Pills
+        // Equal-height 2-Column KPI Cards with reserved comparison-delta slot
         item {
+            val deltaPct = if (selectedRange == 0) dayDeltaPct else weekDeltaPct
+            val deltaLabel = if (selectedRange == 0) strings.vsYesterdayLabel else strings.vsLastWeekLabel
             Row(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(androidx.compose.foundation.layout.IntrinsicSize.Max),
                 horizontalArrangement = Arrangement.spacedBy(12.dp)
             ) {
                 FocusCard(
-                    modifier = Modifier.weight(1f),
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxHeight()
+                        .heightIn(min = 114.dp),
                     cornerRadius = FocusRadius.hero,
                     contentPadding = 18.dp
                 ) {
                     Text(
                         text = strings.totalAccountUsage,
                         style = MaterialTheme.typography.labelMedium,
-                        color = tokens.textSecondary
+                        color = tokens.textSecondary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                     Spacer(modifier = Modifier.height(6.dp))
                     Text(
                         text = formatDuration(displayTotal, strings),
                         style = MaterialTheme.typography.titleLarge,
                         fontWeight = FontWeight.Bold,
-                        color = tokens.textPrimary
+                        color = tokens.textPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
-                    val deltaPct = if (selectedRange == 0) dayDeltaPct else weekDeltaPct
-                    val deltaLabel = if (selectedRange == 0) strings.vsYesterdayLabel else strings.vsLastWeekLabel
-                    if (deltaPct != 0) {
-                        Spacer(modifier = Modifier.height(6.dp))
-                        val sign = if (deltaPct > 0) "+" else ""
-                        Text(
-                            text = "$sign$deltaPct% $deltaLabel",
-                            style = MaterialTheme.typography.labelSmall,
-                            fontWeight = FontWeight.SemiBold,
-                            color = if (deltaPct <= 0) tokens.online else tokens.warning
-                        )
-                    }
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Text(
+                        text = if (deltaPct != 0) {
+                            "${if (deltaPct > 0) "+" else ""}$deltaPct% $deltaLabel"
+                        } else {
+                            "—"
+                        },
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        color = when {
+                            deltaPct == 0 -> tokens.textMuted
+                            deltaPct <= 0 -> tokens.online
+                            else -> tokens.warning
+                        },
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
                 }
                 FocusCard(
-                    modifier = Modifier.weight(1f),
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxHeight()
+                        .heightIn(min = 114.dp),
                     cornerRadius = FocusRadius.hero,
                     contentPadding = 18.dp
                 ) {
                     Text(
                         text = strings.avgDailyUsage,
                         style = MaterialTheme.typography.labelMedium,
-                        color = tokens.textSecondary
+                        color = tokens.textSecondary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                     Spacer(modifier = Modifier.height(6.dp))
                     Text(
                         text = formatDuration(avgDaily, strings),
                         style = MaterialTheme.typography.titleLarge,
                         fontWeight = FontWeight.Bold,
-                        color = tokens.textPrimary
+                        color = tokens.textPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
-                    if (weekDeltaPct != 0) {
-                        Spacer(modifier = Modifier.height(6.dp))
-                        val sign = if (weekDeltaPct > 0) "+" else ""
-                        Text(
-                            text = "$sign$weekDeltaPct% ${strings.vsLastWeekLabel}",
-                            style = MaterialTheme.typography.labelSmall,
-                            fontWeight = FontWeight.SemiBold,
-                            color = if (weekDeltaPct <= 0) tokens.online else tokens.accent
-                        )
-                    }
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Text(
+                        text = if (weekDeltaPct != 0) {
+                            "${if (weekDeltaPct > 0) "+" else ""}$weekDeltaPct% ${strings.vsLastWeekLabel}"
+                        } else {
+                            "—"
+                        },
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        color = when {
+                            weekDeltaPct == 0 -> tokens.textMuted
+                            weekDeltaPct <= 0 -> tokens.online
+                            else -> tokens.warning
+                        },
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
                 }
             }
         }
 
-        // Telemetry 3-up Row (Unlocks, Launches, Night Usage)
+        // Equal-height Telemetry 3-up Row (Unlocks, Launches, Night Usage)
         item {
             Row(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(androidx.compose.foundation.layout.IntrinsicSize.Max),
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 MiniStatCard(
@@ -411,21 +445,27 @@ fun AnalyticsScreen(
                     label = strings.unlocksTodayLabel,
                     value = "${usageSummary.unlockCountToday}",
                     tint = tokens.primary,
-                    modifier = Modifier.weight(1f)
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxHeight()
                 )
                 MiniStatCard(
                     icon = Icons.Rounded.OpenInBrowser,
                     label = strings.launchesTodayLabel,
                     value = "${usageSummary.totalLaunchesToday}",
                     tint = tokens.accent,
-                    modifier = Modifier.weight(1f)
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxHeight()
                 )
                 MiniStatCard(
                     icon = Icons.Rounded.Bedtime,
                     label = strings.nightUsageLabel,
                     value = "${usageSummary.nightUsageMinutes}${if (isFa) "د" else "m"}",
                     tint = tokens.tertiary,
-                    modifier = Modifier.weight(1f)
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxHeight()
                 )
             }
         }
@@ -679,7 +719,7 @@ private fun MiniStatCard(
     modifier: Modifier = Modifier
 ) {
     FocusCard(
-        modifier = modifier,
+        modifier = modifier.heightIn(min = 104.dp),
         cornerRadius = FocusRadius.xl,
         contentPadding = 14.dp
     ) {
@@ -689,7 +729,9 @@ private fun MiniStatCard(
             text = value,
             style = MaterialTheme.typography.titleLarge,
             fontWeight = FontWeight.Bold,
-            color = MaterialTheme.colorScheme.onSurface
+            color = MaterialTheme.colorScheme.onSurface,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
         )
         Text(
             text = label,

@@ -8,15 +8,30 @@
     android:orientation="vertical"
     android:padding="14dp">
 
-    <TextView
-        android:id="@+id/widget_title"
-        android:layout_width="wrap_content"
+    <LinearLayout
+        android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:ellipsize="end"
-        android:maxLines="1"
-        android:text="@string/widget_shared_time_label"
-        android:textColor="#FF94A3B8"
-        android:textSize="11sp" />
+        android:gravity="center_vertical"
+        android:orientation="horizontal">
+
+        <ImageView
+            android:layout_width="14dp"
+            android:layout_height="14dp"
+            android:layout_marginEnd="6dp"
+            android:contentDescription="@null"
+            android:src="@drawable/ic_sync_monochrome"
+            android:tint="@color/sync_accent_dark" />
+
+        <TextView
+            android:id="@+id/widget_title"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:ellipsize="end"
+            android:maxLines="1"
+            android:text="@string/widget_shared_time_label"
+            android:textColor="@color/sync_text_secondary_dark"
+            android:textSize="11sp" />
+    </LinearLayout>
 
     <TextView
         android:id="@+id/widget_balance"
@@ -26,7 +41,7 @@
         android:ellipsize="end"
         android:maxLines="1"
         android:text="--"
-        android:textColor="#FFF8FAFC"
+        android:textColor="@color/sync_text_primary_dark"
         android:textSize="22sp"
         android:textStyle="bold" />
 
@@ -38,7 +53,7 @@
         android:ellipsize="end"
         android:maxLines="1"
         android:text="--"
-        android:textColor="#FF60A5FA"
+        android:textColor="@color/sync_accent_dark"
         android:textSize="11sp" />
 
 </LinearLayout>

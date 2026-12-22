@@ -76,6 +76,7 @@ fun DevicesHubScreen(
     cloudContent: @Composable () -> Unit,
     localFamilyContent: @Composable () -> Unit,
     diagnosticsSlot: (@Composable () -> Unit)? = null,
+    performanceBannerSlot: (@Composable () -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val tokens = LocalGlassTokens.current
@@ -133,6 +134,7 @@ fun DevicesHubScreen(
             }
         }
 
+        performanceBannerSlot?.invoke()
         diagnosticsSlot?.invoke()
 
         AnimatedContent(

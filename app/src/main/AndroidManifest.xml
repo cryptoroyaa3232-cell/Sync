@@ -140,7 +140,7 @@
         <service
             android:name=".widget.SharedTimeTileService"
             android:exported="true"
-            android:icon="@mipmap/ic_launcher"
+            android:icon="@drawable/ic_sync_monochrome"
             android:label="@string/qs_tile_shared_time_label"
             android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
             <intent-filter>

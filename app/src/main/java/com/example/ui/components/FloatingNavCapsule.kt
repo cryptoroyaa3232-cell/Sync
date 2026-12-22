@@ -308,13 +308,9 @@ fun GlassSidebar(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            FocusGradientIconBox(
-                icon = Icons.Rounded.Shield,
-                startColor = tokens.primary,
-                endColor = tokens.accent,
-                size = 38.dp,
-                iconSize = 20.dp,
-                cornerRadius = FocusRadius.sm
+            SyncBrandMark(
+                size = 36.dp,
+                contentDescription = strings.appName
             )
             Column {
                 Text(

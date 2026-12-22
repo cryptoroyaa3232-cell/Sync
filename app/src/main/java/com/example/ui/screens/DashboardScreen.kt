@@ -145,6 +145,8 @@ fun DashboardScreen(
     onOpenLimits: () -> Unit,
     onOpenDevices: () -> Unit,
     onOpenSettings: () -> Unit = {},
+    resolvedPerformanceState: com.example.domain.ResolvedPerformanceState? = null,
+    onOpenPerformanceModes: () -> Unit = onOpenSettings,
     onOpenAnalytics: () -> Unit = {},
     onOpenGeminiAssistant: () -> Unit = {},
     onOpenTimeGovernance: () -> Unit = {},
@@ -277,106 +279,92 @@ fun DashboardScreen(
             )
         }
 
-        // Exact Wrapped Status Pills Row (Sync pill + connected devices + offline reserve + online quota refresh)
+        // Organized 2-tier Status Hierarchy (no duplicate sync action, predictable order)
         item {
-            FlowRow(
+            Column(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                FocusSyncPill(
-                    syncState = syncState,
-                    pendingCount = pendingQueueCount,
-                    onClick = onForceSync,
-                    modifier = Modifier.testTag("dashboard_sync_pill")
-                )
-                Surface(
-                    shape = RoundedCornerShape(FocusRadius.pill),
-                    color = MaterialTheme.colorScheme.surfaceContainerLow,
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(FocusRadius.pill))
-                        .clickable(onClick = onOpenDevices)
+                // Tier 1: Essential live status (single sync trigger + devices + active mode)
+                FlowRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                    FocusSyncPill(
+                        syncState = syncState,
+                        pendingCount = pendingQueueCount,
+                        onClick = onForceSync,
+                        modifier = Modifier.testTag("dashboard_sync_pill")
+                    )
+                    Surface(
+                        shape = RoundedCornerShape(FocusRadius.pill),
+                        color = MaterialTheme.colorScheme.surfaceContainerLow,
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(FocusRadius.pill))
+                            .clickable(onClick = onOpenDevices)
+                            .testTag("dashboard_devices_pill")
                     ) {
-                        Icon(
-                            Icons.Rounded.Devices,
-                            contentDescription = null,
-                            tint = tokens.textPrimary,
-                            modifier = Modifier.size(14.dp)
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp)
+                        ) {
+                            Icon(
+                                Icons.Rounded.Devices,
+                                contentDescription = null,
+                                tint = tokens.textPrimary,
+                                modifier = Modifier.size(14.dp)
+                            )
+                            Text(
+                                text = if (isFa) "$onlineCount/${devices.size.coerceAtLeast(onlineCount)} دستگاه"
+                                else "$onlineCount/${devices.size.coerceAtLeast(onlineCount)} online",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.Medium,
+                                color = tokens.textPrimary,
+                                maxLines = 1
+                            )
+                        }
+                    }
+                    if (resolvedPerformanceState != null) {
+                        com.example.ui.components.ActivePerformanceModePill(
+                            resolvedState = resolvedPerformanceState,
+                            onClick = onOpenPerformanceModes
                         )
-                        Text(
-                            text = if (isFa) "$onlineCount/${devices.size.coerceAtLeast(onlineCount)} دستگاه متصل"
-                            else "$onlineCount/${devices.size.coerceAtLeast(onlineCount)} connected",
-                            style = MaterialTheme.typography.labelMedium,
-                            fontWeight = FontWeight.Medium,
-                            color = tokens.textPrimary
+                    }
+                    if (totalReservedMin > 0L) {
+                        FocusStatusBadge(
+                            text = "${strings.reservedPoolLabel}: ${formatDuration(totalReservedMin, strings)}",
+                            color = tokens.warning
                         )
                     }
                 }
-                if (prefs.focusStreakDays > 0L) {
-                    FocusStatusBadge(
-                        text = if (isFa) "🔥 ${prefs.focusStreakDays} روز استریک" else "🔥 ${prefs.focusStreakDays}d streak",
-                        color = tokens.warning,
-                        onClick = onOpenFocus,
-                        modifier = Modifier.testTag("dashboard_streak_pill")
-                    )
-                }
-                if (totalReservedMin > 0L) {
-                    FocusStatusBadge(
-                        text = "${strings.reservedPoolLabel}: ${formatDuration(totalReservedMin, strings)}",
-                        color = tokens.warning
-                    )
-                }
-                FocusStatusBadge(
-                    text = if (isFa) "درخواست زمان و تاریخچه" else "Time Requests",
-                    color = tokens.primary,
-                    onClick = onOpenTimeGovernance,
-                    modifier = Modifier.testTag("dashboard_time_governance_pill")
-                )
-                FocusStatusBadge(
-                    text = if (isFa) "پروفایل‌های قوانین" else "Rule Profiles",
-                    color = tokens.accent,
-                    onClick = onOpenRuleProfiles,
-                    modifier = Modifier.testTag("dashboard_rule_profiles_pill")
-                )
-                Surface(
-                    shape = RoundedCornerShape(FocusRadius.pill),
-                    color = tokens.primary.copy(alpha = 0.08f),
-                    border = BorderStroke(1.dp, tokens.primary.copy(alpha = 0.25f)),
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(FocusRadius.pill))
-                        .clickable(onClick = onForceSync)
-                        .testTag("dashboard_refresh_button")
+
+                // Tier 2: Secondary quick-access actions (organized separately from live status)
+                FlowRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(5.dp)
-                    ) {
-                        if (isSyncing) {
-                            CircularProgressIndicator(
-                                modifier = Modifier.size(12.dp),
-                                strokeWidth = 1.6.dp,
-                                color = tokens.primary
-                            )
-                        } else {
-                            Icon(
-                                Icons.Rounded.Refresh,
-                                contentDescription = strings.syncNow,
-                                tint = tokens.primary,
-                                modifier = Modifier.size(14.dp)
-                            )
-                        }
-                        Text(
-                            text = if (isFa) "به‌روزرسانی سهمیه آنلاین" else "Refresh quota",
-                            style = MaterialTheme.typography.labelMedium,
-                            fontWeight = FontWeight.SemiBold,
-                            color = tokens.primary
+                    FocusStatusBadge(
+                        text = if (isFa) "درخواست زمان و تاریخچه" else "Time Requests",
+                        color = tokens.primary,
+                        onClick = onOpenTimeGovernance,
+                        modifier = Modifier.testTag("dashboard_time_governance_pill")
+                    )
+                    FocusStatusBadge(
+                        text = if (isFa) "پروفایل‌های قوانین" else "Rule Profiles",
+                        color = tokens.accent,
+                        onClick = onOpenRuleProfiles,
+                        modifier = Modifier.testTag("dashboard_rule_profiles_pill")
+                    )
+                    if (prefs.focusStreakDays > 0L) {
+                        FocusStatusBadge(
+                            text = if (isFa) "${prefs.focusStreakDays} روز پیوستگی" else "${prefs.focusStreakDays}d streak",
+                            color = tokens.online,
+                            onClick = onOpenFocus,
+                            modifier = Modifier.testTag("dashboard_streak_pill")
                         )
                     }
                 }
@@ -516,25 +504,36 @@ fun DashboardScreen(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalAlignment = Alignment.CenterHorizontally
                 ) {
-                    Box(
-                        modifier = Modifier.ambientBreathingGlow(
-                            color = ringColor,
-                            enabled = usedRatio > 0.02f,
-                            radiusFactor = 0.62f,
-                            minAlpha = 0.05f,
-                            maxAlpha = 0.16f
-                        ),
-                        contentAlignment = Alignment.Center
+                    com.example.ui.components.LivingBalanceRing(
+                        progress = usedRatio,
+                        color = ringColor,
+                        trackColor = tokens.trackColor,
+                        performanceMode = resolvedPerformanceState?.activeMode ?: prefs.performanceMode,
+                        strokeWidth = 10.dp,
+                        modifier = Modifier.size(186.dp)
                     ) {
-                        FocusProgressRing(
-                            progress = usedRatio,
-                            centerTopLabel = "$animatedUsedPercent%",
-                            centerValue = formatDuration(animatedConsumedMin, strings),
-                            centerLabel = strings.usedToday,
-                            ringSize = 186.dp,
-                            strokeWidth = 12.dp,
-                            activeColor = ringColor
-                        )
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.Center
+                        ) {
+                            Text(
+                                text = "$animatedUsedPercent%",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.Medium,
+                                color = tokens.textSecondary
+                            )
+                            Text(
+                                text = formatDuration(animatedConsumedMin, strings),
+                                style = MaterialTheme.typography.headlineMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = tokens.textPrimary
+                            )
+                            Text(
+                                text = strings.usedToday,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = tokens.textMuted
+                            )
+                        }
                     }
 
                     Spacer(modifier = Modifier.height(22.dp))

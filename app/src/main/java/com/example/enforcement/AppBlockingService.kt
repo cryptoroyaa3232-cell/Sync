@@ -26,6 +26,8 @@ import com.example.data.model.ExtensionQuotaManager
 import com.example.data.model.FocusSessionStatus
 import com.example.data.model.LocalAppUsageSummary
 import com.example.data.remote.FocusSyncRepository
+import com.example.domain.PerformanceMode
+import com.example.domain.PerformanceModeConfig
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -76,6 +78,9 @@ class AppBlockingService : Service() {
 
     @Volatile
     private var isScreenOn: Boolean = true
+
+    @Volatile
+    private var activePerfConfig: PerformanceModeConfig = PerformanceMode.DEFAULT.toConfig()
 
     private val screenReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
@@ -163,14 +168,15 @@ class AppBlockingService : Service() {
                     if (isScreenOn) {
                         runCatching { runEnforcementTick(forceUsageRefresh = false) }
                             .onFailure { Log.w(TAG, "Enforcement tick failed", it) }
+                        val cfg = activePerfConfig
                         val interval = if (FocusAccessibilityService.isConnected.value) {
-                            POLL_INTERVAL_WITH_A11Y_MS
+                            cfg.pollWithA11yMs
                         } else {
-                            POLL_INTERVAL_MS
+                            cfg.pollNoA11yMs
                         }
                         delay(interval)
                     } else {
-                        delay(SCREEN_OFF_IDLE_MS)
+                        delay(activePerfConfig.screenOffIdleMs)
                     }
                 }
             }
@@ -223,6 +229,13 @@ class AppBlockingService : Service() {
         val dateKey = ExtensionQuotaManager.currentDateKey(now)
         val prefs = prefsStore.preferencesFlow.first()
         val isFa = prefs.language == AppLanguage.FA
+        val perfConfig = DeviceTelemetryHelper.resolvePerformanceState(
+            context = applicationContext,
+            prefs = prefs,
+            isSystemPowerSave = usageMonitor.isSystemPowerSaveMode(),
+            minuteOfDay = minuteOfDay,
+        ).config
+        activePerfConfig = perfConfig
         val familyCfg = lanStore.getSnapshot()
         if (!AntiCheatGuard.shouldEnforceOnThisDevice(familyCfg.deviceMode, allowSelfEnforce = familyCfg.enforceSharedLocksOnSelf)) {
             updateProtectionNotification(
@@ -286,15 +299,15 @@ class AppBlockingService : Service() {
             now = now
         )
 
-        // 4. Periodically refresh today's usage summary & 7-day rolling totals
-        if (forceUsageRefresh || cachedTodaySummary == null || (now - lastUsageScanMs) >= USAGE_SCAN_INTERVAL_MS) {
+        // 4. Periodically refresh today's usage summary & 7-day rolling totals per active PerformanceMode
+        if (forceUsageRefresh || cachedTodaySummary == null || (now - lastUsageScanMs) >= perfConfig.usageScanIntervalMs) {
             val summary = usageMonitor.queryTodayUsageSummary(includePreviousWeek = false)
             cachedTodaySummary = summary
             cachedExits = usageMonitor.getRecentAppExitTimestamps()
             lastUsageScanMs = now
             saveUsageSnapshot(dateKey, summary, now)
         }
-        if (forceUsageRefresh || cachedWeeklyPerApp.isEmpty() || (now - lastWeeklyScanMs) >= WEEKLY_SCAN_INTERVAL_MS) {
+        if (forceUsageRefresh || cachedWeeklyPerApp.isEmpty() || (now - lastWeeklyScanMs) >= perfConfig.weeklyScanIntervalMs) {
             cachedWeeklyPerApp = usageMonitor.getLast7DaysPerAppMinutes(cachedTodaySummary?.perAppMinutes.orEmpty())
             lastWeeklyScanMs = now
         }
@@ -579,11 +592,6 @@ class AppBlockingService : Service() {
         private const val TAG = "AppBlockingService"
         private const val ACTION_STOP = "com.example.focussync.STOP_MONITOR"
         private const val ACTION_REFRESH_NOW = "com.example.focussync.REFRESH_MONITOR"
-        private const val POLL_INTERVAL_MS = 1_500L
-        private const val POLL_INTERVAL_WITH_A11Y_MS = 6_000L
-        private const val SCREEN_OFF_IDLE_MS = 30_000L
-        private const val USAGE_SCAN_INTERVAL_MS = 30_000L
-        private const val WEEKLY_SCAN_INTERVAL_MS = 10 * 60_000L
         private const val SHIELD_DEBOUNCE_MS = 1_400L
 
         private val SYSTEM_SAFE_PACKAGES = setOf(

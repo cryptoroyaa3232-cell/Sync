@@ -89,15 +89,15 @@ private val FocusLightScheme = lightColorScheme(
 
 private val FocusDarkScheme = darkColorScheme(
     primary = DarkPrimary,
-    onPrimary = Color(0xFF061124),
+    onPrimary = Color(0xFF14211D),
     primaryContainer = DarkPrimarySoft,
     onPrimaryContainer = DarkTextPrimary,
     secondary = DarkAccent,
-    onSecondary = Color(0xFF06131D),
+    onSecondary = Color(0xFF14211D),
     secondaryContainer = DarkTileBg,
     onSecondaryContainer = DarkTextPrimary,
     tertiary = DarkTertiary,
-    onTertiary = Color(0xFF0B0E14),
+    onTertiary = Color(0xFF212121),
     tertiaryContainer = DarkBgAlt,
     onTertiaryContainer = DarkTextPrimary,
     background = DarkBg,
@@ -106,7 +106,7 @@ private val FocusDarkScheme = darkColorScheme(
     onSurface = DarkTextPrimary,
     surfaceVariant = DarkBgAlt,
     onSurfaceVariant = DarkTextSecondary,
-    surfaceContainerLowest = Color(0xFF07090D),
+    surfaceContainerLowest = Color(0xFF1B1B1B),
     surfaceContainerLow = DarkGlassSurface,
     surfaceContainer = DarkGlassStrong,
     surfaceContainerHigh = DarkTileBg,
@@ -114,7 +114,7 @@ private val FocusDarkScheme = darkColorScheme(
     outline = DarkGlassBorder,
     outlineVariant = DarkSubtleDivider,
     error = StatusDangerDark,
-    onError = Color(0xFF2B0B0E)
+    onError = Color(0xFF2B1414)
 )
 
 private val FocusShapes = Shapes(

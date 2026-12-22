@@ -14,6 +14,14 @@
         android:gravity="center_vertical"
         android:orientation="horizontal">
 
+        <ImageView
+            android:layout_width="16dp"
+            android:layout_height="16dp"
+            android:layout_marginEnd="6dp"
+            android:contentDescription="@null"
+            android:src="@drawable/ic_sync_monochrome"
+            android:tint="@color/sync_accent_dark" />
+
         <TextView
             android:id="@+id/widget_title"
             android:layout_width="0dp"
@@ -22,7 +30,7 @@
             android:ellipsize="end"
             android:maxLines="1"
             android:text="@string/widget_shared_time_label"
-            android:textColor="#FF94A3B8"
+            android:textColor="@color/sync_text_secondary_dark"
             android:textSize="12sp" />
 
         <TextView
@@ -35,7 +43,7 @@
             android:paddingRight="8dp"
             android:paddingBottom="2dp"
             android:text="@string/widget_stale_label"
-            android:textColor="#FFFBBF24"
+            android:textColor="@color/sync_warning_dark"
             android:textSize="10sp"
             android:textStyle="bold"
             android:visibility="gone" />
@@ -56,7 +64,7 @@
             android:ellipsize="end"
             android:maxLines="1"
             android:text="--"
-            android:textColor="#FFF8FAFC"
+            android:textColor="@color/sync_text_primary_dark"
             android:textSize="26sp"
             android:textStyle="bold" />
 
@@ -67,7 +75,7 @@
             android:ellipsize="end"
             android:maxLines="1"
             android:text="--"
-            android:textColor="#FF60A5FA"
+            android:textColor="@color/sync_accent_dark"
             android:textSize="12sp"
             android:textStyle="bold" />
     </LinearLayout>
@@ -80,8 +88,8 @@
         android:layout_marginTop="8dp"
         android:max="100"
         android:progress="0"
-        android:progressBackgroundTint="#33FFFFFF"
-        android:progressTint="#FF4F6EF7" />
+        android:progressBackgroundTint="#26FFFFFF"
+        android:progressTint="@color/sync_accent_dark" />
 
     <TextView
         android:id="@+id/widget_meta"
@@ -91,7 +99,7 @@
         android:ellipsize="end"
         android:maxLines="1"
         android:text="--"
-        android:textColor="#FF94A3B8"
+        android:textColor="@color/sync_text_secondary_dark"
         android:textSize="11sp" />
 
 </LinearLayout>

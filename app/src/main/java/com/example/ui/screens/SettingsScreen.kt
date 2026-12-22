@@ -2,6 +2,7 @@ package com.example.ui.screens
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInHorizontally
@@ -19,6 +20,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -77,6 +79,10 @@ import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import com.example.data.local.AppPreferences
 import com.example.data.local.BatteryProfile
+import com.example.domain.PerformanceMode
+import com.example.domain.PerformanceModeResolver
+import com.example.domain.ResolvedPerformanceState
+import com.example.ui.components.PerformanceModesSection
 import com.example.data.model.AppLanguage
 import com.example.data.model.DeviceMode
 import com.example.data.model.ExtensionQuotaState
@@ -145,6 +151,13 @@ fun SettingsScreen(
     onSetThemeMode: (ThemeMode) -> Unit,
     onSetOfflinePolicy: (OfflinePolicy) -> Unit,
     onSetBatteryProfile: (BatteryProfile) -> Unit = {},
+    resolvedPerformanceState: ResolvedPerformanceState? = null,
+    onSelectPerformanceMode: (PerformanceMode) -> Unit = {},
+    onClearPerfManualOverride: () -> Unit = {},
+    onSetPerfAutoConsent: (Boolean) -> Unit = {},
+    onSetPerfBatteryRules: (Boolean, Int, Int, Boolean, PerformanceMode) -> Unit = { _, _, _, _, _ -> },
+    onSetPerfSchedule: (Boolean, Int, Int, PerformanceMode, PerformanceMode) -> Unit = { _, _, _, _, _ -> },
+    onResetPerformanceModes: () -> Unit = {},
     onSetReduceMotion: (Boolean) -> Unit,
     onSetHapticsEnabled: (Boolean) -> Unit = {},
     onSetHapticIntensity: (HapticIntensity) -> Unit = {},
@@ -211,6 +224,7 @@ fun SettingsScreen(
     onSetStrictDelayEnabled: (Boolean) -> Unit = {},
     onToggleDeviceAdmin: (Boolean) -> Unit = {},
     openAiKeyInitially: Boolean = false,
+    openPerformanceInitially: Boolean = false,
     appVersionName: String = "2.0.0",
     updateRepoSlug: String = "cryptoroyaa3232-cell/Sync",
     updateLastCheckMs: Long = 0L,
@@ -229,8 +243,14 @@ fun SettingsScreen(
     val layoutDirection = LocalLayoutDirection.current
     val dirSign = if (layoutDirection == LayoutDirection.Rtl) -1 else 1
 
-    var page by remember(openAiKeyInitially) {
-        mutableStateOf(if (openAiKeyInitially) SettingsPage.AI_ASSISTANT else SettingsPage.HUB)
+    var page by remember(openAiKeyInitially, openPerformanceInitially) {
+        mutableStateOf(
+            when {
+                openAiKeyInitially -> SettingsPage.AI_ASSISTANT
+                openPerformanceInitially -> SettingsPage.BATTERY_SYNC
+                else -> SettingsPage.HUB
+            }
+        )
     }
     var showDeleteConfirm by remember { mutableStateOf(false) }
     var showBedtimePicker by remember { mutableStateOf(false) }
@@ -444,123 +464,151 @@ fun SettingsScreen(
                             }
                         }
 
-                        // Dedicated Gemini AI Assistant & API Key card
-                        item {
-                            SettingsFloatingRowCard(
-                                icon = Icons.Rounded.AutoAwesome,
-                                gradientStart = Color(0xFF2563EB),
-                                gradientEnd = Color(0xFF38BDF8),
-                                title = if (isFa) "دستیار جمینای و کلید API" else "Gemini Assistant & Key",
-                                subtitle = if (geminiApiKey.isNotBlank()) {
-                                    if (isFa) "کلید فعال — دسترسی کامل با تایید شما" else "Key active — confirmed full control"
-                                } else {
-                                    if (isFa) "کلید API خود را برای مدیریت کامل برنامه وارد کنید" else "Tap to add your Gemini API key"
-                                },
-                                onClick = { page = SettingsPage.AI_ASSISTANT },
-                                tag = "settings_nav_gemini"
-                            )
-                        }
-                        item {
-                            SettingsFloatingRowCard(
-                                icon = Icons.Rounded.AdminPanelSettings,
-                                gradientStart = Color(0xFF4F46E5),
-                                gradientEnd = Color(0xFF818CF8),
-                                title = if (isFa) "نقش دستگاه و رمز والد" else "Device Role & Parent PIN",
-                                subtitle = roleLabel,
-                                onClick = onRequestRoleSwitch,
-                                tag = "settings_nav_family_role"
-                            )
-                        }
-                        item {
-                            SettingsFloatingRowCard(
-                                icon = Icons.Rounded.Lock,
-                                gradientStart = Color(0xFF0284C7),
-                                gradientEnd = Color(0xFF38BDF8),
-                                title = if (isFa) "تغییر رمز والد" else "Change Parent PIN",
-                                subtitle = if (isFa) "محافظت از تنظیمات و جلوگیری از دور زدن قوانین" else "Protect settings and lock rules",
-                                onClick = onRequestChangePin,
-                                tag = "settings_nav_parent_pin"
-                            )
-                        }
-                        item {
-                            SettingsFloatingRowCard(
-                                icon = Icons.Rounded.Palette,
-                                gradientStart = Color(0xFF7C3AED),
-                                gradientEnd = Color(0xFFA78BFA),
-                                title = if (isFa) "ظاهر و زبان برنامه" else "Appearance & language",
-                                subtitle = "$themeLabel · $langLabel",
-                                onClick = { page = SettingsPage.APPEARANCE },
-                                tag = "settings_nav_appearance"
-                            )
-                        }
-                        item {
-                            SettingsFloatingRowCard(
-                                icon = Icons.Rounded.Bedtime,
-                                gradientStart = Color(0xFF0D9488),
-                                gradientEnd = Color(0xFF2DD4BF),
-                                title = strings.bedtimeTitle,
-                                subtitle = if (isFa) "محدودسازی خودکار برنامه‌ها و آرامش قبل از خواب"
-                                else "Automatic wind-down & daily focus goal",
-                                onClick = { page = SettingsPage.WELLBEING },
-                                tag = "settings_nav_wellbeing"
-                            )
-                        }
-                        item {
-                            SettingsFloatingRowCard(
-                                icon = Icons.Rounded.Sync,
-                                gradientStart = Color(0xFFD97706),
-                                gradientEnd = Color(0xFFFBBF24),
-                                title = if (isFa) "همگام‌سازی و باتری" else "Sync & battery",
-                                subtitle = "$policyLabel · $syncStatusText · ${if (isFa) prefs.batteryProfile.labelFa else prefs.batteryProfile.labelEn}",
-                                onClick = { page = SettingsPage.BATTERY_SYNC },
-                                tag = "settings_nav_battery_sync"
-                            )
-                        }
+                        // Primary grouped minimal settings section (zero duplicate PIN cards, calm dividers)
                         item {
                             val isPinMandatory = deviceMode == DeviceMode.CHILD
                             val pinActive = hasParentPin && (isPinMandatory || appLockEnabled)
-                            SettingsFloatingRowCard(
-                                icon = Icons.Rounded.Shield,
-                                gradientStart = Color(0xFF059669),
-                                gradientEnd = Color(0xFF34D399),
-                                title = if (isFa) "امنیت، مجوزها و ضد دورزدن" else "Security & Anti-Bypass",
-                                subtitle = if (isFa) {
-                                    "${permissionStatuses.grantedCount}/${permissionStatuses.totalCount} مجوز · " +
-                                        (if (pinActive) "قفل پین فعال" else "قفل پین خاموش") +
-                                        (if (isDeviceAdminActive) " · محافظ حذف فعال" else "")
-                                } else {
-                                    "${permissionStatuses.grantedCount}/${permissionStatuses.totalCount} perms · " +
-                                        (if (pinActive) "PIN Lock ON" else "PIN Lock OFF") +
-                                        (if (isDeviceAdminActive) " · Uninstall Guard ON" else "")
-                                },
-                                onClick = { page = SettingsPage.PERMISSIONS },
-                                tag = "settings_nav_permissions"
-                            )
-                        }
-                        item {
-                            SettingsFloatingRowCard(
-                                icon = Icons.Rounded.Lock,
-                                gradientStart = Color(0xFF334155),
-                                gradientEnd = Color(0xFF64748B),
-                                title = strings.privacySection,
-                                subtitle = strings.privacyPromise,
-                                onClick = { page = SettingsPage.PRIVACY },
-                                tag = "settings_nav_privacy"
-                            )
+                            SettingsCard {
+                                Column(modifier = Modifier.fillMaxWidth()) {
+                                    SettingsListRow(
+                                        icon = Icons.Rounded.Palette,
+                                        title = if (isFa) "ظاهر و زبان برنامه" else "Appearance & language",
+                                        subtitle = "$themeLabel · $langLabel",
+                                        onClick = { page = SettingsPage.APPEARANCE },
+                                        tag = "settings_nav_appearance"
+                                    )
+                                    HorizontalDivider(color = tokens.divider, modifier = Modifier.padding(horizontal = 16.dp))
+                                    SettingsListRow(
+                                        icon = Icons.Rounded.Bedtime,
+                                        title = strings.bedtimeTitle,
+                                        subtitle = if (isFa) "خواب، یادآور استراحت و هدف روزانه" else "Bedtime, breaks & daily goal",
+                                        onClick = { page = SettingsPage.WELLBEING },
+                                        tag = "settings_nav_wellbeing"
+                                    )
+                                    HorizontalDivider(color = tokens.divider, modifier = Modifier.padding(horizontal = 16.dp))
+                                    SettingsListRow(
+                                        icon = Icons.Rounded.Sync,
+                                        title = if (isFa) "عملکرد، باتری و همگام‌سازی" else "Performance & battery modes",
+                                        subtitle = "$policyLabel · $syncStatusText · ${(resolvedPerformanceState?.activeMode ?: prefs.performanceMode).shortTitle(isFa)}",
+                                        onClick = { page = SettingsPage.BATTERY_SYNC },
+                                        tag = "settings_nav_battery_sync"
+                                    )
+                                    HorizontalDivider(color = tokens.divider, modifier = Modifier.padding(horizontal = 16.dp))
+                                    SettingsListRow(
+                                        icon = Icons.Rounded.AdminPanelSettings,
+                                        title = if (isFa) "دستگاه‌ها و نقش خانواده" else "Devices & family role",
+                                        subtitle = roleLabel,
+                                        onClick = onRequestRoleSwitch,
+                                        tag = "settings_nav_family_role"
+                                    )
+                                    HorizontalDivider(color = tokens.divider, modifier = Modifier.padding(horizontal = 16.dp))
+                                    SettingsListRow(
+                                        icon = Icons.Rounded.Shield,
+                                        title = if (isFa) "امنیت، رمز والد و مجوزها" else "Security, PIN & permissions",
+                                        subtitle = if (isFa) {
+                                            "${permissionStatuses.grantedCount}/${permissionStatuses.totalCount} مجوز · " +
+                                                (if (pinActive) "قفل فعال" else "قفل خاموش")
+                                        } else {
+                                            "${permissionStatuses.grantedCount}/${permissionStatuses.totalCount} perms · " +
+                                                (if (pinActive) "PIN ON" else "PIN OFF")
+                                        },
+                                        onClick = { page = SettingsPage.PERMISSIONS },
+                                        tag = "settings_nav_permissions"
+                                    )
+                                    HorizontalDivider(color = tokens.divider, modifier = Modifier.padding(horizontal = 16.dp))
+                                    SettingsListRow(
+                                        icon = Icons.Rounded.Lock,
+                                        title = strings.privacySection,
+                                        subtitle = if (isFa) "پشتیبان رمزگذاری‌شده، حذف گزارش و داده‌ها" else "Encrypted backup & data controls",
+                                        onClick = { page = SettingsPage.PRIVACY },
+                                        tag = "settings_nav_privacy"
+                                    )
+                                }
+                            }
                         }
 
-                        item(key = "settings_update_card") {
-                            AppUpdateCard(
-                                currentVersion = appVersionName,
-                                repoSlug = updateRepoSlug,
-                                lastCheckMs = updateLastCheckMs,
-                                updateState = updateState,
-                                onCheckNow = onCheckUpdateNow,
-                                onSaveRepo = onSaveUpdateRepo,
-                                onOpenUrl = onOpenUpdateUrl,
-                                onOpenReleasesPage = onOpenReleasesPage,
-                                modifier = Modifier.staggeredEntrance(4)
-                            )
+                        // Collapsed-by-default Advanced & About section (keeps Gemini, Updates & Change PIN reachable cleanly)
+                        item(key = "settings_advanced_section") {
+                            var advancedExpanded by remember { mutableStateOf(false) }
+                            SettingsCard {
+                                Column(modifier = Modifier.fillMaxWidth()) {
+                                    SettingsListRow(
+                                        icon = Icons.Rounded.Tune,
+                                        title = if (isFa) "تنظیمات پیشرفته و درباره برنامه" else "Advanced & About",
+                                        subtitle = if (advancedExpanded) {
+                                            if (isFa) "بستن بخش پیشرفته" else "Tap to collapse"
+                                        } else {
+                                            if (isFa) "جمینای، تغییر رمز، به‌روزرسانی · نسخه $appVersionName"
+                                            else "Gemini, PIN, updates · v$appVersionName"
+                                        },
+                                        onClick = { advancedExpanded = !advancedExpanded },
+                                        tag = "settings_advanced_toggle"
+                                    )
+                                    AnimatedVisibility(visible = advancedExpanded) {
+                                        Column(modifier = Modifier.fillMaxWidth()) {
+                                            HorizontalDivider(color = tokens.divider, modifier = Modifier.padding(horizontal = 16.dp))
+                                            SettingsListRow(
+                                                icon = Icons.Rounded.AutoAwesome,
+                                                title = if (isFa) "دستیار جمینای و کلید API" else "Gemini Assistant & Key",
+                                                subtitle = if (geminiApiKey.isNotBlank()) {
+                                                    if (isFa) "کلید فعال" else "API key configured"
+                                                } else {
+                                                    if (isFa) "افزودن یا مدیریت کلید API" else "Add or manage API key"
+                                                },
+                                                onClick = { page = SettingsPage.AI_ASSISTANT },
+                                                tag = "settings_nav_gemini"
+                                            )
+                                            HorizontalDivider(color = tokens.divider, modifier = Modifier.padding(horizontal = 16.dp))
+                                            SettingsListRow(
+                                                icon = Icons.Rounded.Lock,
+                                                title = if (isFa) "تغییر رمز والد" else "Change Parent PIN",
+                                                subtitle = if (isFa) "به‌روزرسانی رمز محافظت از تنظیمات" else "Update settings lock PIN",
+                                                onClick = onRequestChangePin,
+                                                tag = "settings_nav_parent_pin"
+                                            )
+                                            HorizontalDivider(color = tokens.divider, modifier = Modifier.padding(horizontal = 16.dp))
+                                            Box(modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)) {
+                                                AppUpdateCard(
+                                                    currentVersion = appVersionName,
+                                                    repoSlug = updateRepoSlug,
+                                                    lastCheckMs = updateLastCheckMs,
+                                                    updateState = updateState,
+                                                    onCheckNow = onCheckUpdateNow,
+                                                    onSaveRepo = onSaveUpdateRepo,
+                                                    onOpenUrl = onOpenUpdateUrl,
+                                                    onOpenReleasesPage = onOpenReleasesPage
+                                                )
+                                            }
+                                            HorizontalDivider(color = tokens.divider, modifier = Modifier.padding(horizontal = 16.dp))
+                                            Row(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .padding(horizontal = 16.dp, vertical = 14.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(12.dp)
+                                            ) {
+                                                com.example.ui.components.SyncBrandMark(
+                                                    size = 28.dp,
+                                                    contentDescription = strings.appName
+                                                )
+                                                Column(modifier = Modifier.weight(1f)) {
+                                                    Text(
+                                                        text = "${strings.appName} · v$appVersionName",
+                                                        style = MaterialTheme.typography.titleSmall,
+                                                        fontWeight = FontWeight.SemiBold,
+                                                        color = tokens.textPrimary
+                                                    )
+                                                    Text(
+                                                        text = if (isFa) "تعادل خود را پیدا کنید" else "Find Your Balance",
+                                                        style = MaterialTheme.typography.bodySmall,
+                                                        color = tokens.textSecondary
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
                         }
 
                         item { Spacer(modifier = Modifier.height(92.dp)) }
@@ -882,64 +930,27 @@ fun SettingsScreen(
                         verticalArrangement = Arrangement.spacedBy(14.dp)
                     ) {
                         item {
-                            SettingsCard {
-                                Column(
-                                    modifier = Modifier.padding(18.dp),
-                                    verticalArrangement = Arrangement.spacedBy(12.dp)
-                                ) {
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                    ) {
-                                        Icon(Icons.Rounded.BatterySaver, contentDescription = null, tint = tokens.accent, modifier = Modifier.size(22.dp))
-                                        Text(
-                                            text = if (isFa) "پروفایل مصرف باتری" else "Battery profile",
-                                            style = MaterialTheme.typography.titleMedium,
-                                            fontWeight = FontWeight.Bold,
-                                            color = tokens.textPrimary
-                                        )
-                                    }
-                                    val profiles = BatteryProfile.entries
-                                    PillOptionGroup(
-                                        options = profiles.map { if (isFa) it.labelFa else it.labelEn },
-                                        selectedIndex = profiles.indexOf(prefs.batteryProfile).coerceAtLeast(0),
-                                        onSelect = { onSetBatteryProfile(profiles[it]) },
-                                        tagPrefix = "battery_profile_"
-                                    )
-                                    val desc = when (prefs.batteryProfile) {
-                                        BatteryProfile.ECO -> if (isFa) {
-                                            "به‌روزرسانی آمار حداکثر هر ۶۰ ثانیه هنگام باز بودن اپ، تایمر در پس‌زمینه متوقف می‌شود و آپلود فقط هنگام تغییر واقعی مصرف انجام می‌گیرد."
-                                        } else {
-                                            "Stats refresh at most every 60s while foregrounded, ticker pauses in background, and cloud sync sends delta updates only."
-                                        }
-                                        BatteryProfile.BALANCED -> if (isFa) {
-                                            "به‌روزرسانی هر ۳۰ ثانیه هنگام باز بودن برنامه با حفظ بهینه‌سازی پس‌زمینه و حافظه کش ۱۰ دقیقه‌ای برنامه‌ها."
-                                        } else {
-                                            "Refreshes every 30s in foreground while keeping background ticker paused and 10-min app icon/category caching."
-                                        }
-                                        BatteryProfile.ULTRA -> if (isFa) {
-                                            "حداکثر صرفه‌جویی: به‌روزرسانی ۱۲۰ ثانیه‌ای، غیرفعال‌سازی خودکار بلور پویا و توقف اسکن‌های سنگین تاریخچه ۱۴ روزه."
-                                        } else {
-                                            "Max savings: 120s refresh, dynamic blur auto-off, and heavy 14-day history scans skipped."
-                                        }
-                                    }
-                                    Text(text = desc, style = MaterialTheme.typography.bodySmall, color = tokens.textSecondary)
-                                    if (isSystemPowerSaveMode) {
-                                        Surface(
-                                            shape = RoundedCornerShape(FocusRadius.pill),
-                                            color = tokens.accent.copy(alpha = 0.12f)
-                                        ) {
-                                            Text(
-                                                text = if (isFa) "حالت ذخیره باتری اندروید فعال است — بهینه‌سازی فوق‌اقتصادی به‌طور خودکار اعمال شد."
-                                                else "Android Power Saver detected — extra battery savings applied automatically.",
-                                                style = MaterialTheme.typography.bodySmall,
-                                                color = tokens.online,
-                                                modifier = Modifier.padding(12.dp)
-                                            )
-                                        }
-                                    }
-                                }
+                            val effectivePerfState = resolvedPerformanceState ?: remember(prefs, isSystemPowerSaveMode) {
+                                PerformanceModeResolver.resolve(
+                                    rawSettings = prefs.toPerformanceAutomationSettings(),
+                                    batteryPct = null,
+                                    isCharging = false,
+                                    isSystemPowerSave = isSystemPowerSaveMode,
+                                    currentMinuteOfDay = java.util.Calendar.getInstance().let {
+                                        it.get(java.util.Calendar.HOUR_OF_DAY) * 60 + it.get(java.util.Calendar.MINUTE)
+                                    },
+                                )
                             }
+                            PerformanceModesSection(
+                                prefs = prefs,
+                                resolvedState = effectivePerfState,
+                                onSelectMode = onSelectPerformanceMode,
+                                onClearManualOverride = onClearPerfManualOverride,
+                                onSetAutoConsent = onSetPerfAutoConsent,
+                                onSetBatteryRules = onSetPerfBatteryRules,
+                                onSetSchedule = onSetPerfSchedule,
+                                onResetToDefaults = onResetPerformanceModes,
+                            )
                         }
 
                         item {
@@ -1489,20 +1500,26 @@ private fun SettingsFloatingRowCard(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            com.example.ui.components.FocusGradientIconBox(
-                icon = icon,
-                startColor = gradientStart,
-                endColor = gradientEnd,
-                size = 40.dp,
-                iconSize = 20.dp,
-                cornerRadius = 12.dp
-            )
+            Box(
+                modifier = Modifier
+                    .size(38.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(tokens.primarySoft),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = null,
+                    tint = tokens.primary,
+                    modifier = Modifier.size(20.dp)
+                )
+            }
             Spacer(modifier = Modifier.width(14.dp))
             Column(modifier = Modifier.weight(1f)) {
                 Text(
                     text = title,
                     style = MaterialTheme.typography.titleSmall,
-                    fontWeight = FontWeight.Bold,
+                    fontWeight = FontWeight.SemiBold,
                     color = tokens.textPrimary,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
@@ -1521,9 +1538,70 @@ private fun SettingsFloatingRowCard(
                 imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
                 contentDescription = null,
                 tint = tokens.textMuted,
-                modifier = Modifier.size(22.dp)
+                modifier = Modifier.size(20.dp)
             )
         }
+    }
+}
+
+@Composable
+private fun SettingsListRow(
+    icon: ImageVector,
+    title: String,
+    subtitle: String,
+    onClick: () -> Unit,
+    tag: String
+) {
+    val tokens = LocalGlassTokens.current
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = 64.dp)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 16.dp, vertical = 12.dp)
+            .testTag(tag),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Box(
+            modifier = Modifier
+                .size(36.dp)
+                .clip(RoundedCornerShape(10.dp))
+                .background(tokens.tileSurface),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = tokens.primary,
+                modifier = Modifier.size(20.dp)
+            )
+        }
+        Spacer(modifier = Modifier.width(14.dp))
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.SemiBold,
+                color = tokens.textPrimary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Spacer(modifier = Modifier.height(2.dp))
+            Text(
+                text = subtitle,
+                style = MaterialTheme.typography.bodySmall,
+                color = tokens.textSecondary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+        Spacer(modifier = Modifier.width(8.dp))
+        Icon(
+            imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+            contentDescription = null,
+            tint = tokens.textMuted,
+            modifier = Modifier.size(20.dp)
+        )
     }
 }
 

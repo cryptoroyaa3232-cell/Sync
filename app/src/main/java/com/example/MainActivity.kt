@@ -478,6 +478,7 @@ private fun FocusSyncMainShell(
     val coordinatorBanner by coordinator.statusBanner.collectAsStateWithLifecycle()
 
     var openSettingsToAiKey by rememberSaveable { mutableStateOf(false) }
+    var openSettingsToPerformance by rememberSaveable { mutableStateOf(false) }
     var showPinGateForRole by remember { mutableStateOf(false) }
     var showRoleChooser by remember { mutableStateOf(false) }
     var showSetPinDialog by remember { mutableStateOf(false) }
@@ -537,9 +538,10 @@ private fun FocusSyncMainShell(
         }
     )
 
+    val resolvedPerfState by viewModel.resolvedPerformanceState.collectAsStateWithLifecycle()
     val effectiveBlurEnabled = false
     val effectiveReduceMotion = prefs.reduceMotion ||
-        prefs.batteryProfile == BatteryProfile.ULTRA ||
+        resolvedPerfState.config.motionPolicy.forcesReducedMotion ||
         isSystemPowerSave
     val celebrationEvent by viewModel.celebrationEvent.collectAsStateWithLifecycle()
 
@@ -976,6 +978,15 @@ private fun FocusSyncMainShell(
                                                     onOpenSettings = {
                                                         requirePinThen(if (isFaNow) "ورود به تنظیمات" else "Open Settings") {
                                                             openSettingsToAiKey = false
+                                                            openSettingsToPerformance = false
+                                                            secondaryRoute = SecondaryRoute.SETTINGS
+                                                        }
+                                                    },
+                                                    resolvedPerformanceState = resolvedPerfState,
+                                                    onOpenPerformanceModes = {
+                                                        requirePinThen(if (isFaNow) "تنظیمات عملکرد و باتری" else "Performance & battery modes") {
+                                                            openSettingsToAiKey = false
+                                                            openSettingsToPerformance = true
                                                             secondaryRoute = SecondaryRoute.SETTINGS
                                                         }
                                                     },
@@ -1006,6 +1017,7 @@ private fun FocusSyncMainShell(
                                                     onOpenUpdate = {
                                                         requirePinThen(if (isFaNow) "ورود به تنظیمات" else "Open Settings") {
                                                             openSettingsToAiKey = false
+                                                            openSettingsToPerformance = false
                                                             secondaryRoute = SecondaryRoute.SETTINGS
                                                         }
                                                     },
@@ -1201,6 +1213,18 @@ private fun FocusSyncMainShell(
                                         userEmail = userEmail,
                                         onRequestSignIn = onRequestSignIn,
                                         onBack = { secondaryRoute = SecondaryRoute.NONE },
+                                        performanceBannerSlot = {
+                                            com.example.ui.components.DeviceLocalPerformanceBanner(
+                                                resolvedState = resolvedPerfState,
+                                                onOpenSettings = {
+                                                    requirePinThen(if (isFaNow) "تنظیمات عملکرد و باتری" else "Performance & battery modes") {
+                                                        openSettingsToAiKey = false
+                                                        openSettingsToPerformance = true
+                                                        secondaryRoute = SecondaryRoute.SETTINGS
+                                                    }
+                                                }
+                                            )
+                                        },
                                         diagnosticsSlot = {
                                             Column {
                                                 val batteryInfo = remember(context) { com.example.enforcement.DeviceTelemetryHelper.readBattery(context) }
@@ -1343,6 +1367,7 @@ private fun FocusSyncMainShell(
                                         onOpenApiKeySettings = {
                                             requirePinThen(if (isFaNow) "تنظیمات کلید API جمینای" else "Gemini API key settings") {
                                                 openSettingsToAiKey = true
+                                                openSettingsToPerformance = false
                                                 secondaryRoute = SecondaryRoute.SETTINGS
                                             }
                                         },
@@ -1410,6 +1435,13 @@ private fun FocusSyncMainShell(
                                         onSetThemeMode = viewModel::setThemeMode,
                                         onSetOfflinePolicy = viewModel::setOfflinePolicy,
                                         onSetBatteryProfile = viewModel::setBatteryProfile,
+                                        resolvedPerformanceState = resolvedPerfState,
+                                        onSelectPerformanceMode = { viewModel.setPerformanceMode(it, manualOverride = true) },
+                                        onClearPerfManualOverride = viewModel::clearPerfManualOverride,
+                                        onSetPerfAutoConsent = viewModel::setPerfAutoConsent,
+                                        onSetPerfBatteryRules = viewModel::setPerfBatteryRules,
+                                        onSetPerfSchedule = viewModel::setPerfSchedule,
+                                        onResetPerformanceModes = viewModel::resetPerformanceModesToDefault,
                                         onSetReduceMotion = viewModel::setReduceMotion,
                                         onSetHapticsEnabled = viewModel::setHapticsEnabled,
                                         onSetHapticIntensity = viewModel::setHapticIntensity,
@@ -1604,6 +1636,7 @@ private fun FocusSyncMainShell(
                                             }
                                         },
                                         openAiKeyInitially = openSettingsToAiKey,
+                                        openPerformanceInitially = openSettingsToPerformance,
                                         appVersionName = updateManager.currentVersionName,
                                         updateRepoSlug = updateRepoSlug,
                                         updateLastCheckMs = updateLastCheckMs,
@@ -1616,6 +1649,7 @@ private fun FocusSyncMainShell(
                                         onOpenReleasesPage = updateManager::openReleasesPage,
                                         onBack = {
                                             openSettingsToAiKey = false
+                                            openSettingsToPerformance = false
                                             secondaryRoute = SecondaryRoute.NONE
                                         }
                                     )
@@ -1660,6 +1694,14 @@ private fun FocusSyncMainShell(
                 }
                 }
             }
+            }
+
+            var showLaunchReveal by rememberSaveable { mutableStateOf(true) }
+            if (showLaunchReveal) {
+                com.example.ui.components.SyncLaunchRevealOverlay(
+                    performanceMode = resolvedPerfState.activeMode,
+                    onFinished = { showLaunchReveal = false }
+                )
             }
         }
     }

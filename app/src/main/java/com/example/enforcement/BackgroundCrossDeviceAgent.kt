@@ -30,9 +30,9 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.catch
-import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import java.util.UUID
@@ -63,7 +63,7 @@ class BackgroundCrossDeviceAgent(
         if (watchJob?.isActive == true) return
         watchJob = scope.launch {
             prefsStore.preferencesFlow
-                .combine(prefsStore.preferencesFlow) { a, _ -> a.activeHouseholdId to a.deviceId }
+                .map { it.activeHouseholdId to it.deviceId }
                 .distinctUntilChanged()
                 .collect { (householdId, deviceId) ->
                     stopSessionJobs()
@@ -176,10 +176,14 @@ class BackgroundCrossDeviceAgent(
                     )
                 }.onFailure { Log.w(TAG, "Heartbeat skipped", it) }
 
+                val prefsNow = runCatching { prefsStore.preferencesFlow.first() }.getOrNull()
+                val perfConfig = prefsNow?.let {
+                    DeviceTelemetryHelper.resolvePerformanceState(context, it).config
+                }
                 val interval = if (isScreenOnProvider()) {
-                    CrossDeviceEngine.HEARTBEAT_INTERVAL_MS
+                    perfConfig?.heartbeatIntervalMs ?: CrossDeviceEngine.HEARTBEAT_INTERVAL_MS
                 } else {
-                    CrossDeviceEngine.HEARTBEAT_IDLE_MS
+                    perfConfig?.heartbeatIdleMs ?: CrossDeviceEngine.HEARTBEAT_IDLE_MS
                 }
                 delay(interval)
             }

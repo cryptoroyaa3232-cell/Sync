@@ -9,6 +9,10 @@ import androidx.lifecycle.viewModelScope
 import com.example.data.local.AppPreferences
 import com.example.data.local.BatteryProfile
 import com.example.data.local.CachedQuotaEntity
+import com.example.domain.PerformanceMode
+import com.example.domain.PerformanceModeResolver
+import com.example.domain.ResolvedPerformanceState
+import com.example.enforcement.BatteryTelemetry
 import com.example.data.local.ExtensionQuotaStore
 import com.example.data.local.LocalPreferencesStore
 import com.example.data.local.LimitTimersStore
@@ -599,6 +603,41 @@ class FocusSyncViewModel(
     private val _isSystemPowerSaveMode = MutableStateFlow(usageMonitor.isSystemPowerSaveMode())
     val isSystemPowerSaveMode: StateFlow<Boolean> = _isSystemPowerSaveMode.asStateFlow()
 
+    private val _batteryTelemetry = MutableStateFlow(
+        appContext?.let { DeviceTelemetryHelper.readBattery(it) } ?: BatteryTelemetry(-1, false)
+    )
+    private val _minuteOfDay = MutableStateFlow(currentMinuteOfDay())
+
+    val resolvedPerformanceState: StateFlow<ResolvedPerformanceState> = combine(
+        preferences,
+        _isSystemPowerSaveMode,
+        _batteryTelemetry,
+        _minuteOfDay
+    ) { prefs, powerSave, battery, minute ->
+        PerformanceModeResolver.resolve(
+            rawSettings = prefs.toPerformanceAutomationSettings(),
+            batteryPct = battery.percentage.takeIf { it in 0..100 },
+            isCharging = battery.isCharging,
+            isSystemPowerSave = powerSave,
+            currentMinuteOfDay = minute,
+        )
+    }.stateIn(
+        viewModelScope,
+        SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS),
+        PerformanceModeResolver.resolve(
+            rawSettings = AppPreferences().toPerformanceAutomationSettings(),
+            batteryPct = null,
+            isCharging = false,
+            isSystemPowerSave = _isSystemPowerSaveMode.value,
+            currentMinuteOfDay = _minuteOfDay.value,
+        )
+    )
+
+    private fun currentMinuteOfDay(): Int {
+        val cal = Calendar.getInstance()
+        return cal.get(Calendar.HOUR_OF_DAY) * 60 + cal.get(Calendar.MINUTE)
+    }
+
     private var focusTickerJob: Job? = null
     private var liveUsageTickerJob: Job? = null
     private val processedCommandIds = mutableSetOf<String>()
@@ -998,6 +1037,8 @@ class FocusSyncViewModel(
                 usageMonitor.queryPermissionStatuses() to usageMonitor.isSystemPowerSaveMode()
             }
             _isSystemPowerSaveMode.value = powerSaveNow
+            _batteryTelemetry.value = appContext?.let { DeviceTelemetryHelper.readBattery(it) } ?: _batteryTelemetry.value
+            _minuteOfDay.value = currentMinuteOfDay()
             _permissionStatuses.value = statuses
             _hasUsagePermission.value = statuses.usageAccess
             _hasNotifPermission.value = statuses.notifications
@@ -1005,8 +1046,15 @@ class FocusSyncViewModel(
             val permChanged = statuses.usageAccess != lastKnownUsagePermission
             lastKnownUsagePermission = statuses.usageAccess
 
-            val profile = preferences.value.batteryProfile
-            val minIntervalMs = if (powerSaveNow) maxOf(profile.minRefreshIntervalMs, 120_000L) else profile.minRefreshIntervalMs
+            val perfState = PerformanceModeResolver.resolve(
+                rawSettings = preferences.value.toPerformanceAutomationSettings(),
+                batteryPct = _batteryTelemetry.value.percentage.takeIf { it in 0..100 },
+                isCharging = _batteryTelemetry.value.isCharging,
+                isSystemPowerSave = powerSaveNow,
+                currentMinuteOfDay = _minuteOfDay.value,
+            )
+            val perfConfig = perfState.config
+            val minIntervalMs = if (powerSaveNow) maxOf(perfConfig.uiRefreshIntervalMs, 120_000L) else perfConfig.uiRefreshIntervalMs
             val elapsedNow = SystemClock.elapsedRealtime()
             val shouldQueryHeavyStats = forceRefresh ||
                 permChanged ||
@@ -1016,7 +1064,7 @@ class FocusSyncViewModel(
             if (!shouldQueryHeavyStats) return@launch
             lastUsageRefreshElapsedMs = elapsedNow
 
-            val includePrevWeek = profile != BatteryProfile.ULTRA && !powerSaveNow
+            val includePrevWeek = perfConfig.includePreviousWeek && !powerSaveNow
             val (summary, apps) = withContext(Dispatchers.IO) {
                 val s = usageMonitor.queryTodayUsageSummary(includePreviousWeek = includePrevWeek)
                 val a = usageMonitor.getLaunchableApps(s, forceRescan = forceRefresh)
@@ -1985,7 +2033,84 @@ class FocusSyncViewModel(
     fun setBatteryProfile(profile: BatteryProfile) {
         viewModelScope.launch {
             prefsStore.setBatteryProfile(profile)
+            notifyServicePerformanceChanged()
         }
+    }
+
+    fun setPerformanceMode(mode: PerformanceMode, manualOverride: Boolean = true) {
+        viewModelScope.launch {
+            _minuteOfDay.value = currentMinuteOfDay()
+            prefsStore.setPerformanceMode(mode, manualOverride)
+            notifyServicePerformanceChanged()
+        }
+    }
+
+    fun clearPerfManualOverride() {
+        viewModelScope.launch {
+            _minuteOfDay.value = currentMinuteOfDay()
+            prefsStore.clearPerfManualOverride()
+            notifyServicePerformanceChanged()
+        }
+    }
+
+    fun setPerfAutoConsent(granted: Boolean) {
+        viewModelScope.launch {
+            _minuteOfDay.value = currentMinuteOfDay()
+            prefsStore.setPerfAutoConsent(granted)
+            notifyServicePerformanceChanged()
+        }
+    }
+
+    fun setPerfBatteryRules(
+        enabled: Boolean,
+        optimizedThresholdPct: Int,
+        ultraThresholdPct: Int,
+        chargingModeEnabled: Boolean,
+        chargingMode: PerformanceMode,
+    ) {
+        viewModelScope.launch {
+            _minuteOfDay.value = currentMinuteOfDay()
+            prefsStore.setPerfBatteryRules(
+                enabled = enabled,
+                optimizedThresholdPct = optimizedThresholdPct,
+                ultraThresholdPct = ultraThresholdPct,
+                chargingModeEnabled = chargingModeEnabled,
+                chargingMode = chargingMode,
+            )
+            notifyServicePerformanceChanged()
+        }
+    }
+
+    fun setPerfSchedule(
+        enabled: Boolean,
+        dayStartMin: Int,
+        nightStartMin: Int,
+        dayMode: PerformanceMode,
+        nightMode: PerformanceMode,
+    ) {
+        viewModelScope.launch {
+            _minuteOfDay.value = currentMinuteOfDay()
+            prefsStore.setPerfSchedule(
+                enabled = enabled,
+                dayStartMin = dayStartMin,
+                nightStartMin = nightStartMin,
+                dayMode = dayMode,
+                nightMode = nightMode,
+            )
+            notifyServicePerformanceChanged()
+        }
+    }
+
+    fun resetPerformanceModesToDefault() {
+        viewModelScope.launch {
+            _minuteOfDay.value = currentMinuteOfDay()
+            prefsStore.resetPerformanceSettingsToDefaults()
+            notifyServicePerformanceChanged()
+        }
+    }
+
+    private fun notifyServicePerformanceChanged() {
+        appContext?.let { AppBlockingService.refreshIfRunning(it) }
     }
 
     fun setReduceMotion(enabled: Boolean) {

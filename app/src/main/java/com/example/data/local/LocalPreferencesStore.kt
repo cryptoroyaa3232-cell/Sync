@@ -13,6 +13,8 @@ import com.example.data.model.AppLanguage
 import com.example.data.model.FocusProfile
 import com.example.data.model.OfflinePolicy
 import com.example.data.model.ThemeMode
+import com.example.domain.PerformanceAutomationSettings
+import com.example.domain.PerformanceMode
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
@@ -30,9 +32,22 @@ enum class BatteryProfile(val labelFa: String, val labelEn: String, val minRefre
     BALANCED("متعادل", "Balanced", 30_000L),
     ULTRA("فوق‌اقتصادی", "Ultra Saver", 120_000L);
 
+    fun toPerformanceMode(): PerformanceMode = when (this) {
+        ECO -> PerformanceMode.OPTIMIZED
+        BALANCED -> PerformanceMode.BALANCED
+        ULTRA -> PerformanceMode.ULTRA_BATTERY_SAVER
+    }
+
     companion object {
         fun fromRaw(raw: String?): BatteryProfile =
-            entries.firstOrNull { it.name.equals(raw, ignoreCase = true) } ?: ECO
+            entries.firstOrNull { it.name.equals(raw, ignoreCase = true) } ?: BALANCED
+
+        fun fromPerformanceMode(mode: PerformanceMode): BatteryProfile = when (mode) {
+            PerformanceMode.MAXIMUM_ENFORCEMENT -> BALANCED
+            PerformanceMode.BALANCED -> BALANCED
+            PerformanceMode.OPTIMIZED -> ECO
+            PerformanceMode.ULTRA_BATTERY_SAVER -> ULTRA
+        }
     }
 }
 
@@ -40,7 +55,20 @@ data class AppPreferences(
     val language: AppLanguage = AppLanguage.FA,
     val themeMode: ThemeMode = ThemeMode.SYSTEM,
     val offlinePolicy: OfflinePolicy = OfflinePolicy.STRICT,
-    val batteryProfile: BatteryProfile = BatteryProfile.ECO,
+    val batteryProfile: BatteryProfile = BatteryProfile.BALANCED,
+    val performanceMode: PerformanceMode = PerformanceMode.BALANCED,
+    val perfManualOverride: Boolean = false,
+    val perfAutoConsent: Boolean = false,
+    val perfBatteryRulesEnabled: Boolean = false,
+    val perfOptimizedThresholdPct: Int = PerformanceAutomationSettings.DEFAULT_OPTIMIZED_THRESHOLD_PCT,
+    val perfUltraThresholdPct: Int = PerformanceAutomationSettings.DEFAULT_ULTRA_THRESHOLD_PCT,
+    val perfChargingModeEnabled: Boolean = false,
+    val perfChargingMode: PerformanceMode = PerformanceMode.BALANCED,
+    val perfScheduleEnabled: Boolean = false,
+    val perfDayStartMin: Int = PerformanceAutomationSettings.DEFAULT_DAY_START_MIN,
+    val perfNightStartMin: Int = PerformanceAutomationSettings.DEFAULT_NIGHT_START_MIN,
+    val perfDayMode: PerformanceMode = PerformanceMode.BALANCED,
+    val perfNightMode: PerformanceMode = PerformanceMode.OPTIMIZED,
     val reduceMotion: Boolean = false,
     val hapticsEnabled: Boolean = true,
     val hapticIntensity: com.example.ui.haptics.HapticIntensity = com.example.ui.haptics.HapticIntensity.BALANCED,
@@ -79,7 +107,24 @@ data class AppPreferences(
     val lastSyncedAppsHash: String = "",
     val lastUploadedPerAppDateKey: String = "",
     val lastUploadedPerAppJson: String = ""
-)
+) {
+    fun toPerformanceAutomationSettings(): PerformanceAutomationSettings =
+        PerformanceAutomationSettings(
+            selectedMode = performanceMode,
+            manualOverrideActive = perfManualOverride,
+            autoRulesConsentGranted = perfAutoConsent,
+            batteryRulesEnabled = perfBatteryRulesEnabled,
+            optimizedThresholdPct = perfOptimizedThresholdPct,
+            ultraThresholdPct = perfUltraThresholdPct,
+            chargingModeEnabled = perfChargingModeEnabled,
+            chargingMode = perfChargingMode,
+            scheduleEnabled = perfScheduleEnabled,
+            dayStartMin = perfDayStartMin,
+            nightStartMin = perfNightStartMin,
+            dayMode = perfDayMode,
+            nightMode = perfNightMode,
+        ).normalized()
+}
 
 class LocalPreferencesStore(private val context: Context) {
     private object Keys {
@@ -87,6 +132,19 @@ class LocalPreferencesStore(private val context: Context) {
         val THEME_MODE = stringPreferencesKey("theme_mode")
         val OFFLINE_POLICY = stringPreferencesKey("offline_policy")
         val BATTERY_PROFILE = stringPreferencesKey("battery_profile")
+        val PERFORMANCE_MODE = stringPreferencesKey("performance_mode")
+        val PERF_MANUAL_OVERRIDE = booleanPreferencesKey("perf_manual_override")
+        val PERF_AUTO_CONSENT = booleanPreferencesKey("perf_auto_consent")
+        val PERF_BATTERY_RULES_ENABLED = booleanPreferencesKey("perf_battery_rules_enabled")
+        val PERF_OPTIMIZED_THRESHOLD_PCT = intPreferencesKey("perf_optimized_threshold_pct")
+        val PERF_ULTRA_THRESHOLD_PCT = intPreferencesKey("perf_ultra_threshold_pct")
+        val PERF_CHARGING_MODE_ENABLED = booleanPreferencesKey("perf_charging_mode_enabled")
+        val PERF_CHARGING_MODE = stringPreferencesKey("perf_charging_mode")
+        val PERF_SCHEDULE_ENABLED = booleanPreferencesKey("perf_schedule_enabled")
+        val PERF_DAY_START_MIN = intPreferencesKey("perf_day_start_min")
+        val PERF_NIGHT_START_MIN = intPreferencesKey("perf_night_start_min")
+        val PERF_DAY_MODE = stringPreferencesKey("perf_day_mode")
+        val PERF_NIGHT_MODE = stringPreferencesKey("perf_night_mode")
         val REDUCE_MOTION = booleanPreferencesKey("reduce_motion")
         val HAPTICS_ENABLED = booleanPreferencesKey("haptics_enabled")
         val HAPTIC_INTENSITY = stringPreferencesKey("haptic_intensity")
@@ -131,11 +189,38 @@ class LocalPreferencesStore(private val context: Context) {
         val todayKey = currentDateKey()
         val storedDate = prefs[Keys.FOCUS_COMPLETED_DATE_KEY] ?: ""
         val focusToday = if (storedDate == todayKey) prefs[Keys.FOCUS_COMPLETED_TODAY_MIN] ?: 0L else 0L
+        val legacyBatteryRaw = prefs[Keys.BATTERY_PROFILE]
+        val resolvedPerfMode = if (prefs[Keys.PERFORMANCE_MODE] != null) {
+            PerformanceMode.fromRaw(prefs[Keys.PERFORMANCE_MODE])
+        } else if (legacyBatteryRaw != null) {
+            PerformanceMode.fromRaw(legacyBatteryRaw)
+        } else {
+            PerformanceMode.BALANCED
+        }
         AppPreferences(
             language = AppLanguage.fromRaw(prefs[Keys.LANGUAGE]),
             themeMode = ThemeMode.fromRaw(prefs[Keys.THEME_MODE]),
             offlinePolicy = OfflinePolicy.fromRaw(prefs[Keys.OFFLINE_POLICY]),
-            batteryProfile = BatteryProfile.fromRaw(prefs[Keys.BATTERY_PROFILE]),
+            batteryProfile = BatteryProfile.fromPerformanceMode(resolvedPerfMode),
+            performanceMode = resolvedPerfMode,
+            perfManualOverride = prefs[Keys.PERF_MANUAL_OVERRIDE] ?: false,
+            perfAutoConsent = prefs[Keys.PERF_AUTO_CONSENT] ?: false,
+            perfBatteryRulesEnabled = prefs[Keys.PERF_BATTERY_RULES_ENABLED] ?: false,
+            perfOptimizedThresholdPct = prefs[Keys.PERF_OPTIMIZED_THRESHOLD_PCT]
+                ?: PerformanceAutomationSettings.DEFAULT_OPTIMIZED_THRESHOLD_PCT,
+            perfUltraThresholdPct = prefs[Keys.PERF_ULTRA_THRESHOLD_PCT]
+                ?: PerformanceAutomationSettings.DEFAULT_ULTRA_THRESHOLD_PCT,
+            perfChargingModeEnabled = prefs[Keys.PERF_CHARGING_MODE_ENABLED] ?: false,
+            perfChargingMode = PerformanceMode.fromRaw(prefs[Keys.PERF_CHARGING_MODE]),
+            perfScheduleEnabled = prefs[Keys.PERF_SCHEDULE_ENABLED] ?: false,
+            perfDayStartMin = prefs[Keys.PERF_DAY_START_MIN]
+                ?: PerformanceAutomationSettings.DEFAULT_DAY_START_MIN,
+            perfNightStartMin = prefs[Keys.PERF_NIGHT_START_MIN]
+                ?: PerformanceAutomationSettings.DEFAULT_NIGHT_START_MIN,
+            perfDayMode = prefs[Keys.PERF_DAY_MODE]?.let { PerformanceMode.fromRaw(it) }
+                ?: PerformanceMode.BALANCED,
+            perfNightMode = prefs[Keys.PERF_NIGHT_MODE]?.let { PerformanceMode.fromRaw(it) }
+                ?: PerformanceMode.OPTIMIZED,
             reduceMotion = prefs[Keys.REDUCE_MOTION] ?: false,
             hapticsEnabled = prefs[Keys.HAPTICS_ENABLED] ?: true,
             hapticIntensity = com.example.ui.haptics.HapticIntensity.fromRaw(prefs[Keys.HAPTIC_INTENSITY]),
@@ -205,7 +290,86 @@ class LocalPreferencesStore(private val context: Context) {
     }
 
     suspend fun setBatteryProfile(profile: BatteryProfile) {
-        context.focusSyncDataStore.edit { it[Keys.BATTERY_PROFILE] = profile.name }
+        val mapped = profile.toPerformanceMode()
+        context.focusSyncDataStore.edit {
+            it[Keys.BATTERY_PROFILE] = profile.name
+            it[Keys.PERFORMANCE_MODE] = mapped.name
+            it[Keys.PERF_MANUAL_OVERRIDE] = true
+        }
+    }
+
+    suspend fun setPerformanceMode(mode: PerformanceMode, manualOverride: Boolean = true) {
+        context.focusSyncDataStore.edit {
+            it[Keys.PERFORMANCE_MODE] = mode.name
+            it[Keys.BATTERY_PROFILE] = BatteryProfile.fromPerformanceMode(mode).name
+            it[Keys.PERF_MANUAL_OVERRIDE] = manualOverride
+        }
+    }
+
+    suspend fun clearPerfManualOverride() {
+        context.focusSyncDataStore.edit {
+            it[Keys.PERF_MANUAL_OVERRIDE] = false
+        }
+    }
+
+    suspend fun setPerfAutoConsent(granted: Boolean) {
+        context.focusSyncDataStore.edit {
+            it[Keys.PERF_AUTO_CONSENT] = granted
+        }
+    }
+
+    suspend fun setPerfBatteryRules(
+        enabled: Boolean,
+        optimizedThresholdPct: Int,
+        ultraThresholdPct: Int,
+        chargingModeEnabled: Boolean,
+        chargingMode: PerformanceMode,
+    ) {
+        val safeOpt = optimizedThresholdPct.coerceIn(10, 60)
+        val safeUltra = ultraThresholdPct.coerceIn(5, safeOpt)
+        context.focusSyncDataStore.edit {
+            it[Keys.PERF_BATTERY_RULES_ENABLED] = enabled
+            it[Keys.PERF_OPTIMIZED_THRESHOLD_PCT] = safeOpt
+            it[Keys.PERF_ULTRA_THRESHOLD_PCT] = safeUltra
+            it[Keys.PERF_CHARGING_MODE_ENABLED] = chargingModeEnabled
+            it[Keys.PERF_CHARGING_MODE] = chargingMode.name
+        }
+    }
+
+    suspend fun setPerfSchedule(
+        enabled: Boolean,
+        dayStartMin: Int,
+        nightStartMin: Int,
+        dayMode: PerformanceMode,
+        nightMode: PerformanceMode,
+    ) {
+        context.focusSyncDataStore.edit {
+            it[Keys.PERF_SCHEDULE_ENABLED] = enabled
+            it[Keys.PERF_DAY_START_MIN] = dayStartMin.coerceIn(0, PerformanceAutomationSettings.MINUTES_PER_DAY - 1)
+            it[Keys.PERF_NIGHT_START_MIN] = nightStartMin.coerceIn(0, PerformanceAutomationSettings.MINUTES_PER_DAY - 1)
+            it[Keys.PERF_DAY_MODE] = dayMode.name
+            it[Keys.PERF_NIGHT_MODE] = nightMode.name
+        }
+    }
+
+    suspend fun resetPerformanceSettingsToDefaults() {
+        val defaults = PerformanceAutomationSettings.defaults()
+        context.focusSyncDataStore.edit {
+            it[Keys.PERFORMANCE_MODE] = defaults.selectedMode.name
+            it[Keys.BATTERY_PROFILE] = BatteryProfile.fromPerformanceMode(defaults.selectedMode).name
+            it[Keys.PERF_MANUAL_OVERRIDE] = defaults.manualOverrideActive
+            it[Keys.PERF_AUTO_CONSENT] = defaults.autoRulesConsentGranted
+            it[Keys.PERF_BATTERY_RULES_ENABLED] = defaults.batteryRulesEnabled
+            it[Keys.PERF_OPTIMIZED_THRESHOLD_PCT] = defaults.optimizedThresholdPct
+            it[Keys.PERF_ULTRA_THRESHOLD_PCT] = defaults.ultraThresholdPct
+            it[Keys.PERF_CHARGING_MODE_ENABLED] = defaults.chargingModeEnabled
+            it[Keys.PERF_CHARGING_MODE] = defaults.chargingMode.name
+            it[Keys.PERF_SCHEDULE_ENABLED] = defaults.scheduleEnabled
+            it[Keys.PERF_DAY_START_MIN] = defaults.dayStartMin
+            it[Keys.PERF_NIGHT_START_MIN] = defaults.nightStartMin
+            it[Keys.PERF_DAY_MODE] = defaults.dayMode.name
+            it[Keys.PERF_NIGHT_MODE] = defaults.nightMode.name
+        }
     }
 
     suspend fun setReduceMotion(enabled: Boolean) {

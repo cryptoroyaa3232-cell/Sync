@@ -297,13 +297,9 @@ fun AuthScreen(
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(14.dp)
             ) {
-                Image(
-                    painter = painterResource(R.drawable.img_focussync_icon),
-                    contentDescription = strings.appName,
-                    modifier = Modifier
-                        .size(84.dp)
-                        .clip(RoundedCornerShape(FocusRadius.xl)),
-                    contentScale = ContentScale.Crop
+                com.example.ui.components.SyncBrandMark(
+                    size = 76.dp,
+                    contentDescription = strings.appName
                 )
 
                 Text(
