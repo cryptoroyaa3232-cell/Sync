@@ -275,14 +275,37 @@ private fun FocusSyncAppRoot() {
         }
     }
 
-    val rootHardwareSpecs = remember(context) {
-        com.example.ui.theme.detectDeviceHardwareSpecs(context)
-    }
+    val rootHardwareSpecs = com.example.ui.theme.rememberLiveHardwareSpecs(context)
     val resolvedMotionTier = remember(rootHardwareSpecs, prefs.motionTierPreference, prefs.reduceMotion) {
         com.example.ui.theme.resolveMotionTier(
             specs = rootHardwareSpecs,
             preference = prefs.motionTierPreference,
             reduceMotion = prefs.reduceMotion
+        )
+    }
+    val resolvedGlassMode = remember(resolvedMotionTier, prefs.blurEnabled, prefs.reduceMotion) {
+        com.example.ui.theme.resolveGlassRenderingMode(
+            tier = resolvedMotionTier,
+            surfaceEffectsEnabled = prefs.blurEnabled,
+            reduceMotion = prefs.reduceMotion
+        )
+    }
+
+    val rootHapticSettings = remember(
+        prefs.hapticsEnabled,
+        prefs.hapticIntensity,
+        prefs.hapticsInteractive,
+        prefs.hapticsOutcome,
+        prefs.hapticsSharedTime,
+        prefs.hapticsSync
+    ) {
+        com.example.ui.haptics.HapticSettings(
+            enabled = prefs.hapticsEnabled,
+            intensity = prefs.hapticIntensity,
+            interactiveEnabled = prefs.hapticsInteractive,
+            outcomeEnabled = prefs.hapticsOutcome,
+            sharedTimeEnabled = prefs.hapticsSharedTime,
+            syncEnabled = prefs.hapticsSync
         )
     }
 
@@ -291,10 +314,12 @@ private fun FocusSyncAppRoot() {
         language = prefs.language,
         reduceMotion = prefs.reduceMotion,
         hapticsEnabled = prefs.hapticsEnabled,
-        blurEnabled = prefs.blurEnabled
+        blurEnabled = resolvedGlassMode == com.example.ui.theme.GlassRenderingMode.ADAPTIVE_TINT
     ) {
+        com.example.ui.haptics.ProvideHapticManager(settings = rootHapticSettings) {
         androidx.compose.runtime.CompositionLocalProvider(
-            com.example.ui.theme.LocalMotionTier provides resolvedMotionTier
+            com.example.ui.theme.LocalMotionTier provides resolvedMotionTier,
+            com.example.ui.theme.LocalGlassRenderingMode provides resolvedGlassMode
         ) {
         val loadedPrefs = prefsOrNull
         val loadedFamily = familyCfgOrNull
@@ -404,6 +429,7 @@ private fun FocusSyncAppRoot() {
             }
         }
         }
+        }
     }
 }
 
@@ -419,9 +445,7 @@ private fun FocusSyncMainShell(
 ) {
     val strings = LocalAppStrings.current
     val context = LocalContext.current
-    val hardwareSpecs = remember(context) {
-        com.example.ui.theme.detectDeviceHardwareSpecs(context)
-    }
+    val hardwareSpecs = com.example.ui.theme.rememberLiveHardwareSpecs(context)
     val layoutDirection = LocalLayoutDirection.current
     val scope = rememberCoroutineScope()
     val credentialManager = remember(context) { CredentialManager.create(context) }
@@ -519,11 +543,127 @@ private fun FocusSyncMainShell(
         isSystemPowerSave
     val celebrationEvent by viewModel.celebrationEvent.collectAsStateWithLifecycle()
 
+    // Dedicated coordinator for the 7 production capabilities
+    val governance = remember(context) { com.example.viewmodel.GovernanceCoordinator(context) }
+    val govRequests by governance.requests.collectAsStateWithLifecycle()
+    val govLedger by governance.ledgerEvents.collectAsStateWithLifecycle()
+    val govProfiles by governance.customProfiles.collectAsStateWithLifecycle()
+    val govBusy by governance.isBusy.collectAsStateWithLifecycle()
+    val govStatus by governance.statusMessage.collectAsStateWithLifecycle()
+    val backupStatus by governance.backupStatus.collectAsStateWithLifecycle()
+    val pendingRestoreDiff by governance.pendingRestoreDiff.collectAsStateWithLifecycle()
+    var showTimeGovSheet by remember { mutableStateOf(false) }
+    var showRuleProfilesSheet by remember { mutableStateOf(false) }
+    var pendingExportSpec by remember {
+        mutableStateOf<Triple<com.example.data.model.BackupKdfMode, CharArray?, List<com.example.data.model.BackupSection>>?>(null)
+    }
+    var pendingImportUri by remember { mutableStateOf<android.net.Uri?>(null) }
+    var showImportPasswordDialog by remember { mutableStateOf(false) }
+
+    val activeHouseholdForGov by viewModel.activeHousehold.collectAsStateWithLifecycle()
+    LaunchedEffect(activeHouseholdForGov?.id) {
+        activeHouseholdForGov?.id?.let { governance.bindHousehold(it) }
+    }
+
+    val livePoliciesState by viewModel.policiesState.collectAsStateWithLifecycle()
+    val liveQuotasState by viewModel.quotasState.collectAsStateWithLifecycle()
+    val liveFocusState by viewModel.focusSessionsState.collectAsStateWithLifecycle()
+    val liveDevicesState by viewModel.devicesState.collectAsStateWithLifecycle()
+    val liveSyncMs by viewModel.lastSyncEpochMs.collectAsStateWithLifecycle()
+    val livePolicies = (livePoliciesState as? UiState.Success)?.data.orEmpty()
+    val liveQuotas = (liveQuotasState as? UiState.Success)?.data.orEmpty()
+    val liveFocus = (liveFocusState as? UiState.Success)?.data.orEmpty()
+    val liveDevices = (liveDevicesState as? UiState.Success)?.data.orEmpty()
+
+    // Purposeful THRESHOLD_WARNING when remaining shared balance crosses 10m/5m downward (never on initial load)
+    val liveRemainingSharedMinutes = remember(livePolicies, liveQuotas, prefs.dailyScreenTimeGoalMinutes) {
+        val totalCap = livePolicies.filter { it.enabled && it.dailyLimitMinutes > 0L }
+            .sumOf { it.dailyLimitMinutes }
+            .takeIf { it > 0L } ?: prefs.dailyScreenTimeGoalMinutes.coerceAtLeast(60L)
+        val used = liveQuotas.sumOf { it.consumedMinutes }
+        (totalCap - used).coerceAtLeast(0L)
+    }
+    var prevRemainingShared by remember { mutableStateOf<Long?>(null) }
+    LaunchedEffect(liveRemainingSharedMinutes) {
+        val prev = prevRemainingShared
+        prevRemainingShared = liveRemainingSharedMinutes
+        val crossed = com.example.domain.TimeGovernanceEngine.resolveCrossedThreshold(prev, liveRemainingSharedMinutes)
+        if (crossed != null) {
+            val todayKey = com.example.data.model.ExtensionQuotaManager.currentDateKey(System.currentTimeMillis())
+            com.example.ui.haptics.HapticFeedbackManager.getInstance(context).trigger(
+                com.example.ui.haptics.HapticEvent.THRESHOLD_WARNING,
+                deduplicationKey = com.example.domain.TimeGovernanceEngine.buildThresholdAlertKey(crossed, todayKey)
+            )
+        }
+    }
+
+    // Purposeful SYNC_EVENT when linked device count meaningfully changes (never on every Firebase snapshot)
+    var prevLinkedDeviceCount by remember { mutableStateOf<Int?>(null) }
+    LaunchedEffect(liveDevices.size) {
+        val prev = prevLinkedDeviceCount
+        prevLinkedDeviceCount = liveDevices.size
+        if (prev != null && prev != liveDevices.size) {
+            com.example.ui.haptics.HapticFeedbackManager.getInstance(context).trigger(
+                com.example.ui.haptics.HapticEvent.SYNC_EVENT,
+                deduplicationKey = "linked_devices_${liveDevices.size}"
+            )
+        }
+    }
+
+    // Battery-friendly event-driven widget snapshot refresh (never 1s polling)
+    LaunchedEffect(liveQuotas, livePolicies, liveFocus, liveDevices.size, liveSyncMs, prefs.language) {
+        val totalCap = livePolicies.filter { it.enabled && it.dailyLimitMinutes > 0L }
+            .sumOf { it.dailyLimitMinutes }
+            .takeIf { it > 0L } ?: prefs.dailyScreenTimeGoalMinutes.coerceAtLeast(60L)
+        val used = liveQuotas.sumOf { it.consumedMinutes }
+        val activeF = liveFocus.firstOrNull {
+            it.status == com.example.data.model.FocusSessionStatus.ACTIVE.name ||
+                it.status == com.example.data.model.FocusSessionStatus.PAUSED.name
+        }
+        governance.updateWidgetSnapshot(
+            remainingSharedMinutes = (totalCap - used).coerceAtLeast(0L),
+            dailyGoalMinutes = totalCap,
+            isFocusActive = activeF?.status == com.example.data.model.FocusSessionStatus.ACTIVE.name,
+            isPaused = activeF?.status == com.example.data.model.FocusSessionStatus.PAUSED.name,
+            activeDeviceCount = liveDevices.size.coerceAtLeast(1),
+            lastSyncEpochMs = liveSyncMs,
+            isFa = prefs.language == AppLanguage.FA
+        )
+    }
+
+    val exportBackupLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("application/octet-stream")
+    ) { uri ->
+        val spec = pendingExportSpec
+        pendingExportSpec = null
+        if (uri != null && spec != null) {
+            governance.exportEncryptedBackupToUri(
+                uri = uri,
+                mode = spec.first,
+                password = spec.second,
+                sections = spec.third,
+                policies = livePolicies,
+                appVersion = com.example.BuildConfig.VERSION_NAME,
+                isFa = prefs.language == AppLanguage.FA
+            )
+        }
+    }
+
+    val importBackupLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            pendingImportUri = uri
+            showImportPasswordDialog = true
+        }
+    }
+
     val lifecycleOwner = LocalLifecycleOwner.current
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
             when (event) {
                 Lifecycle.Event.ON_START -> {
+                    com.example.ui.haptics.HapticFeedbackManager.getInstance(context).isAppForeground = true
                     viewModel.onAppForegroundChanged(true)
                     if (latestFamilyConfig.isAppLockEffective && lastBackgroundElapsedMs > 0L) {
                         val awayMs = SystemClock.elapsedRealtime() - lastBackgroundElapsedMs
@@ -537,6 +677,7 @@ private fun FocusSyncMainShell(
                     viewModel.refreshLocalUsageAndPermissions()
                 }
                 Lifecycle.Event.ON_STOP -> {
+                    com.example.ui.haptics.HapticFeedbackManager.getInstance(context).isAppForeground = false
                     lastBackgroundElapsedMs = SystemClock.elapsedRealtime()
                     viewModel.onAppForegroundChanged(false)
                 }
@@ -545,6 +686,39 @@ private fun FocusSyncMainShell(
         }
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    // Meaningful sync state transitions ONLY (never every Firebase snapshot)
+    val observedSyncState by viewModel.syncState.collectAsStateWithLifecycle()
+    val observedSyncError by viewModel.lastSyncError.collectAsStateWithLifecycle()
+    var prevSyncState by remember { mutableStateOf<com.example.data.model.SyncState?>(null) }
+    LaunchedEffect(observedSyncState, observedSyncError) {
+        val prev = prevSyncState
+        prevSyncState = observedSyncState
+        if (prev == null || prev == observedSyncState) return@LaunchedEffect
+        val mgr = com.example.ui.haptics.HapticFeedbackManager.getInstance(context)
+        when {
+            observedSyncState == com.example.data.model.SyncState.SYNC_FAILED -> {
+                mgr.trigger(
+                    com.example.ui.haptics.HapticEvent.SYNC_ERROR,
+                    deduplicationKey = "sync_err_${observedSyncError.orEmpty().take(48)}"
+                )
+            }
+            observedSyncState == com.example.data.model.SyncState.OFFLINE &&
+                prev == com.example.data.model.SyncState.ONLINE -> {
+                mgr.trigger(
+                    com.example.ui.haptics.HapticEvent.SYNC_DISCONNECTED,
+                    deduplicationKey = "sync_offline_transition"
+                )
+            }
+            observedSyncState == com.example.data.model.SyncState.ONLINE &&
+                (prev == com.example.data.model.SyncState.OFFLINE || prev == com.example.data.model.SyncState.SYNC_FAILED) -> {
+                mgr.trigger(
+                    com.example.ui.haptics.HapticEvent.SYNC_CONNECTED,
+                    deduplicationKey = "sync_reconnected_transition"
+                )
+            }
+        }
     }
 
     val notifLauncher = rememberLauncherForActivityResult(
@@ -612,8 +786,25 @@ private fun FocusSyncMainShell(
                 isInSettings
             )
 
+        val shellMotionTier = remember(hardwareSpecs, isSystemPowerSave, prefs.motionTierPreference, effectiveReduceMotion) {
+            com.example.ui.theme.resolveMotionTier(
+                specs = hardwareSpecs.copy(isPowerSaveMode = hardwareSpecs.isPowerSaveMode || isSystemPowerSave),
+                preference = prefs.motionTierPreference,
+                reduceMotion = effectiveReduceMotion
+            )
+        }
+        val shellGlassMode = remember(shellMotionTier, prefs.blurEnabled, effectiveReduceMotion) {
+            com.example.ui.theme.resolveGlassRenderingMode(
+                tier = shellMotionTier,
+                surfaceEffectsEnabled = prefs.blurEnabled,
+                reduceMotion = effectiveReduceMotion
+            )
+        }
+
         CompositionLocalProvider(
-            LocalBlurEnabled provides false,
+            LocalBlurEnabled provides (shellGlassMode == com.example.ui.theme.GlassRenderingMode.ADAPTIVE_TINT),
+            com.example.ui.theme.LocalMotionTier provides shellMotionTier,
+            com.example.ui.theme.LocalGlassRenderingMode provides shellGlassMode,
             LocalReduceMotion provides effectiveReduceMotion,
             LocalHapticsEnabled provides prefs.hapticsEnabled,
             LocalBackdropState provides null
@@ -734,7 +925,6 @@ private fun FocusSyncMainShell(
                                                 val breakAlertPolicy by viewModel.breakAlertPolicy.collectAsStateWithLifecycle()
                                                 val isAnalyzingRecs by viewModel.isAnalyzingRecs.collectAsStateWithLifecycle()
                                                 val isSyncing by viewModel.isSyncing.collectAsStateWithLifecycle()
-                                                val focusSecondsLeft by viewModel.focusSecondsLeft.collectAsStateWithLifecycle()
                                                 val updateState by updateManager.state.collectAsStateWithLifecycle()
                                                 val dismissedUpdateTag by updateManager.dismissedTag.collectAsStateWithLifecycle()
                                                 val availableUpdate = (updateState as? UpdateCheckState.UpdateAvailable)
@@ -764,7 +954,7 @@ private fun FocusSyncMainShell(
                                                     breakAlertPolicy = breakAlertPolicy,
                                                     isAnalyzingRecs = isAnalyzingRecs,
                                                     isSyncing = isSyncing,
-                                                    focusSecondsLeft = focusSecondsLeft,
+                                                    focusSecondsFlow = viewModel.focusSecondsLeft,
                                                     onGrantUsageAccess = viewModel::openUsageAccessSettings,
                                                     onForceSync = { viewModel.forceSyncNow(silent = false) },
                                                     onDismissBreakAlert = viewModel::dismissBreakAlert,
@@ -791,6 +981,8 @@ private fun FocusSyncMainShell(
                                                     },
                                                     onOpenAnalytics = { navigateToPage(3) },
                                                     onOpenGeminiAssistant = { secondaryRoute = SecondaryRoute.AI_ASSISTANT },
+                                                    onOpenTimeGovernance = { showTimeGovSheet = true },
+                                                    onOpenRuleProfiles = { showRuleProfilesSheet = true },
                                                     onSelectProfile = viewModel::setActiveProfile,
                                                     onToggleBedtime = { enabled ->
                                                         viewModel.setBedtimeConfig(
@@ -1010,25 +1202,52 @@ private fun FocusSyncMainShell(
                                         onRequestSignIn = onRequestSignIn,
                                         onBack = { secondaryRoute = SecondaryRoute.NONE },
                                         diagnosticsSlot = {
-                                            com.example.ui.components.SyncDiagnosticsCard(
-                                                cloudOnline = isSignedIn && (syncState == com.example.data.model.SyncState.ONLINE || syncState == com.example.data.model.SyncState.SYNCING),
-                                                lanServerRunning = lanServerRunning,
-                                                discoveredLanPeerCount = discoveredPeers.size + familyConfig.managedDevices.count { it.lanAddress.isNotBlank() },
-                                                pendingQueueCount = pendingQueueCount,
-                                                pingLatencyMs = pingLatencyMs,
-                                                isPinging = isPinging,
-                                                policyAcks = policyAcks,
-                                                deviceMode = familyConfig.deviceMode,
-                                                enforceSharedLocksOnSelf = familyConfig.enforceSharedLocksOnSelf,
-                                                accessibilityEnabled = permissionStatuses.accessibilityService,
-                                                overlayEnabled = permissionStatuses.overlay,
-                                                usageAccessEnabled = permissionStatuses.usageAccess,
-                                                onToggleEnforceSelf = coordinator::setEnforceSharedLocksOnSelf,
-                                                onPingTest = viewModel::sendDiagnosticPing,
-                                                onForcePushAll = viewModel::forcePushAllPolicies,
-                                                onFixAccessibility = viewModel::openAccessibilitySettings,
-                                                onFixOverlay = viewModel::openOverlayPermissionSettings
-                                            )
+                                            Column {
+                                                val batteryInfo = remember(context) { com.example.enforcement.DeviceTelemetryHelper.readBattery(context) }
+                                                com.example.ui.components.DeviceHealthCenterCard(
+                                                    deviceName = android.os.Build.MODEL ?: "Android",
+                                                    permissions = permissionStatuses,
+                                                    batteryPct = batteryInfo.percentage,
+                                                    isCharging = batteryInfo.isCharging,
+                                                    pendingQueueCount = pendingQueueCount,
+                                                    lastSyncEpochMs = lastSyncEpochMs,
+                                                    lastSyncError = null,
+                                                    accessibilityRunning = com.example.enforcement.FocusAccessibilityService.isConnected.value,
+                                                    isFa = isFaNow,
+                                                    remoteDevices = liveDevices.filter { it.id != prefs.deviceId },
+                                                    onAction = { action ->
+                                                        when (action) {
+                                                            com.example.data.model.HealthActionType.OPEN_USAGE_ACCESS -> viewModel.openUsageAccessSettings()
+                                                            com.example.data.model.HealthActionType.OPEN_ACCESSIBILITY -> viewModel.openAccessibilitySettings()
+                                                            com.example.data.model.HealthActionType.OPEN_OVERLAY -> viewModel.openOverlayPermissionSettings()
+                                                            com.example.data.model.HealthActionType.OPEN_BATTERY_OPTIMIZATION -> viewModel.openBatteryOptimizationSettings()
+                                                            com.example.data.model.HealthActionType.OPEN_EXACT_ALARM -> viewModel.openExactAlarmSettings()
+                                                            com.example.data.model.HealthActionType.OPEN_DND_ACCESS -> viewModel.openDndAccessSettings()
+                                                            com.example.data.model.HealthActionType.RETRY_SYNC -> viewModel.forceSyncNow(silent = false)
+                                                            else -> Unit
+                                                        }
+                                                    }
+                                                )
+                                                com.example.ui.components.SyncDiagnosticsCard(
+                                                    cloudOnline = isSignedIn && (syncState == com.example.data.model.SyncState.ONLINE || syncState == com.example.data.model.SyncState.SYNCING),
+                                                    lanServerRunning = lanServerRunning,
+                                                    discoveredLanPeerCount = discoveredPeers.size + familyConfig.managedDevices.count { it.lanAddress.isNotBlank() },
+                                                    pendingQueueCount = pendingQueueCount,
+                                                    pingLatencyMs = pingLatencyMs,
+                                                    isPinging = isPinging,
+                                                    policyAcks = policyAcks,
+                                                    deviceMode = familyConfig.deviceMode,
+                                                    enforceSharedLocksOnSelf = familyConfig.enforceSharedLocksOnSelf,
+                                                    accessibilityEnabled = permissionStatuses.accessibilityService,
+                                                    overlayEnabled = permissionStatuses.overlay,
+                                                    usageAccessEnabled = permissionStatuses.usageAccess,
+                                                    onToggleEnforceSelf = coordinator::setEnforceSharedLocksOnSelf,
+                                                    onPingTest = viewModel::sendDiagnosticPing,
+                                                    onForcePushAll = viewModel::forcePushAllPolicies,
+                                                    onFixAccessibility = viewModel::openAccessibilitySettings,
+                                                    onFixOverlay = viewModel::openOverlayPermissionSettings
+                                                )
+                                            }
                                         },
                                         cloudContent = {
                                             DevicesScreen(
@@ -1193,6 +1412,11 @@ private fun FocusSyncMainShell(
                                         onSetBatteryProfile = viewModel::setBatteryProfile,
                                         onSetReduceMotion = viewModel::setReduceMotion,
                                         onSetHapticsEnabled = viewModel::setHapticsEnabled,
+                                        onSetHapticIntensity = viewModel::setHapticIntensity,
+                                        onSetHapticsInteractive = viewModel::setHapticsInteractive,
+                                        onSetHapticsOutcome = viewModel::setHapticsOutcome,
+                                        onSetHapticsSharedTime = viewModel::setHapticsSharedTime,
+                                        onSetHapticsSync = viewModel::setHapticsSync,
                                         onSetBlurEnabled = viewModel::setBlurEnabled,
                                         onSetNotificationsEnabled = viewModel::setNotificationsEnabled,
                                         onSetBreakRemindersEnabled = viewModel::setBreakRemindersEnabled,
@@ -1283,6 +1507,32 @@ private fun FocusSyncMainShell(
                                         onActivateGeminiKey = coordinator::activateGeminiKey,
                                         hardwareSpecs = hardwareSpecs,
                                         onSetMotionTierPreference = viewModel::setMotionTierPreference,
+                                        dataManagementSlot = {
+                                            com.example.ui.components.EncryptedBackupCard(
+                                                isFa = isFaNow,
+                                                statusMessage = backupStatus,
+                                                onExportBackup = { mode, password, sections ->
+                                                    pendingExportSpec = Triple(mode, password, sections)
+                                                    val fname = "sync_backup_${java.text.SimpleDateFormat("yyyyMMdd_HHmm", java.util.Locale.US).format(java.util.Date())}.syncbak"
+                                                    exportBackupLauncher.launch(fname)
+                                                },
+                                                onImportBackup = {
+                                                    importBackupLauncher.launch(arrayOf("*/*"))
+                                                },
+                                                pendingRestoreDiff = pendingRestoreDiff,
+                                                onConfirmRestore = { mode ->
+                                                    governance.confirmRestore(
+                                                        mode = mode,
+                                                        actorDeviceId = prefs.deviceId.ifBlank { "local" },
+                                                        actorDeviceName = android.os.Build.MODEL ?: "Android",
+                                                        actorRole = prefs.deviceRole,
+                                                        isFa = isFaNow,
+                                                        onRestored = { viewModel.forceSyncNow(silent = true) }
+                                                    )
+                                                },
+                                                onDismissRestore = governance::dismissRestorePreview
+                                            )
+                                        },
                                         onRequestRoleSwitch = {
                                             if (familyConfig.deviceMode == DeviceMode.CHILD && familyConfig.hasParentPin) {
                                                 pinGateError = null
@@ -1404,7 +1654,7 @@ private fun FocusSyncMainShell(
                             navigateToPage(page)
                         },
                         reduceMotion = effectiveReduceMotion,
-                        blurEnabled = false,
+                        blurEnabled = shellGlassMode == com.example.ui.theme.GlassRenderingMode.ADAPTIVE_TINT,
                         modifier = Modifier.align(Alignment.BottomCenter)
                     )
                 }
@@ -1557,6 +1807,154 @@ private fun FocusSyncMainShell(
             onCancel = {
                 pendingPinAction = null
                 pendingPinTitle = ""
+            }
+        )
+    }
+
+    // Extra Time Requests & Shared-Time Ledger Sheet
+    if (showTimeGovSheet) {
+        val currentBalance = (livePolicies.filter { it.enabled && it.dailyLimitMinutes > 0L }.sumOf { it.dailyLimitMinutes }
+            .takeIf { it > 0L } ?: prefs.dailyScreenTimeGoalMinutes.coerceAtLeast(60L)) - liveQuotas.sumOf { it.consumedMinutes }
+        com.example.ui.components.TimeRequestsAndLedgerSheet(
+            requests = govRequests,
+            ledgerEvents = govLedger,
+            isManager = com.example.data.model.CrossDeviceEngine.isManagerRole(prefs.deviceRole),
+            currentUserUid = viewModel.currentUserId,
+            isFa = isFa,
+            isBusy = govBusy,
+            statusMessage = govStatus,
+            onSubmitRequest = { mins, reason ->
+                governance.submitTimeRequest(
+                    householdId = activeHouseholdForGov?.id.orEmpty(),
+                    deviceId = prefs.deviceId.ifBlank { "local" },
+                    deviceName = android.os.Build.MODEL ?: "Android",
+                    minutes = mins,
+                    reason = reason,
+                    isFa = isFa
+                )
+            },
+            onApproveRequest = { req, note ->
+                governance.decideTimeRequest(
+                    householdId = activeHouseholdForGov?.id.orEmpty(),
+                    request = req,
+                    approve = true,
+                    actorRole = prefs.deviceRole,
+                    actorDeviceId = prefs.deviceId.ifBlank { "local" },
+                    actorDeviceName = android.os.Build.MODEL ?: "Android",
+                    currentBalanceMinutes = currentBalance.coerceAtLeast(0L),
+                    note = note,
+                    isFa = isFa
+                )
+            },
+            onRejectRequest = { req, note ->
+                governance.decideTimeRequest(
+                    householdId = activeHouseholdForGov?.id.orEmpty(),
+                    request = req,
+                    approve = false,
+                    actorRole = prefs.deviceRole,
+                    actorDeviceId = prefs.deviceId.ifBlank { "local" },
+                    actorDeviceName = android.os.Build.MODEL ?: "Android",
+                    currentBalanceMinutes = currentBalance.coerceAtLeast(0L),
+                    note = note,
+                    isFa = isFa
+                )
+            },
+            onCancelRequest = { req ->
+                governance.cancelTimeRequest(
+                    householdId = activeHouseholdForGov?.id.orEmpty(),
+                    request = req,
+                    actorRole = prefs.deviceRole,
+                    isFa = isFa
+                )
+            },
+            onLoadMoreLedger = governance::loadMoreLedger,
+            onDismiss = { showTimeGovSheet = false },
+            onPostCorrection = { original, delta, reason ->
+                governance.postLedgerCorrection(
+                    originalEvent = original,
+                    actorUid = viewModel.currentUserId,
+                    actorRole = prefs.deviceRole,
+                    actorDeviceId = prefs.deviceId.ifBlank { "local" },
+                    actorDeviceName = android.os.Build.MODEL ?: "Android",
+                    currentBalanceMinutes = currentBalance.coerceAtLeast(0L),
+                    deltaMinutes = delta,
+                    reason = reason,
+                    isFa = isFa
+                )
+            }
+        )
+    }
+
+    // Reusable Rule Profiles Sheet (presets + custom CRUD + Merge/Replace Diff Preview)
+    if (showRuleProfilesSheet) {
+        val currentBalance = (livePolicies.filter { it.enabled && it.dailyLimitMinutes > 0L }.sumOf { it.dailyLimitMinutes }
+            .takeIf { it > 0L } ?: prefs.dailyScreenTimeGoalMinutes.coerceAtLeast(60L)) - liveQuotas.sumOf { it.consumedMinutes }
+        com.example.ui.components.RuleProfilesSheet(
+            currentPolicies = livePolicies,
+            customProfiles = govProfiles,
+            householdId = activeHouseholdForGov?.id.orEmpty(),
+            isFa = isFa,
+            onSaveCustomProfile = { profile -> governance.saveCustomProfile(profile, isFa) },
+            onDeleteCustomProfile = { profile -> governance.deleteCustomProfile(profile, isFa) },
+            onApplyProfile = { profile, mode ->
+                governance.applyProfile(
+                    currentPolicies = livePolicies,
+                    profile = profile,
+                    mode = mode,
+                    actorDeviceId = prefs.deviceId.ifBlank { "local" },
+                    actorDeviceName = android.os.Build.MODEL ?: "Android",
+                    actorRole = prefs.deviceRole,
+                    currentBalanceMinutes = currentBalance.coerceAtLeast(0L),
+                    isFa = isFa,
+                    onApplied = { viewModel.forceSyncNow(silent = true) }
+                )
+            },
+            onDismiss = { showRuleProfilesSheet = false },
+            onRenameCustomProfile = { profile, newName, newDesc ->
+                governance.renameCustomProfile(profile, newName, newDesc, isFa)
+            }
+        )
+    }
+
+    // Encrypted backup password prompt on SAF import
+    if (showImportPasswordDialog && pendingImportUri != null) {
+        var importPw by remember { mutableStateOf("") }
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = {
+                showImportPasswordDialog = false
+                pendingImportUri = null
+            },
+            title = { Text(if (isFa) "رمزگشایی نسخه پشتیبان" else "Unlock Backup File") },
+            text = {
+                androidx.compose.material3.OutlinedTextField(
+                    value = importPw,
+                    onValueChange = { importPw = it },
+                    visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation(),
+                    label = { Text(if (isFa) "رمز عبور فایل (برای فایل محلی خالی بگذارید)" else "Password (blank for local Keystore)") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            },
+            confirmButton = {
+                androidx.compose.material3.Button(
+                    onClick = {
+                        val uri = pendingImportUri
+                        val pw = importPw.takeIf { it.isNotEmpty() }?.toCharArray()
+                        showImportPasswordDialog = false
+                        pendingImportUri = null
+                        if (uri != null) {
+                            governance.previewEncryptedBackupFromUri(uri, pw, livePolicies, isFa)
+                        }
+                    }
+                ) { Text(if (isFa) "بررسی فایل" else "Verify File") }
+            },
+            dismissButton = {
+                androidx.compose.material3.TextButton(
+                    onClick = {
+                        showImportPasswordDialog = false
+                        pendingImportUri = null
+                    }
+                ) { Text(if (isFa) "انصراف" else "Cancel") }
             }
         )
     }

@@ -2,4 +2,8 @@
     <string name="app_name">Focus</string>
     <string name="accessibility_service_description">Focus uses this service only to detect the currently opened app package for instant screen-time limit enforcement and optional anti-tamper protection during strict locks. It does not read personal messages, passwords, or typed text.</string>
     <string name="device_admin_description">Protects Focus from quick or unauthorized uninstallation while screen-time limits or Child mode are active.</string>
+    <string name="widget_shared_time_label">Shared Time</string>
+    <string name="widget_shared_time_desc">Shows remaining shared balance, focus state, device count, and sync freshness.</string>
+    <string name="widget_stale_label">STALE</string>
+    <string name="qs_tile_shared_time_label">Shared Time</string>
 </resources>

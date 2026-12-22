@@ -370,13 +370,14 @@ fun FocusGradientIconBox(
     iconSize: Dp = 20.dp,
     cornerRadius: Dp = FocusRadius.sm
 ) {
+    val gradient = remember(startColor, endColor) {
+        Brush.linearGradient(listOf(startColor, endColor))
+    }
     Box(
         modifier = modifier
             .size(size)
             .clip(RoundedCornerShape(cornerRadius))
-            .background(
-                brush = Brush.linearGradient(listOf(startColor, endColor))
-            ),
+            .background(brush = gradient),
         contentAlignment = Alignment.Center
     ) {
         Icon(
@@ -911,22 +912,23 @@ fun FocusBarChart(
     }
 }
 
-private val AppIconCache = LruCache<String, ImageBitmap>(128)
+private val AppIconCache = LruCache<String, ImageBitmap>(160)
+private val MissingAppIcons = LruCache<String, Boolean>(256)
 private val CachedAppIconShape = RoundedCornerShape(FocusRadius.sm)
 
-private val IconFallbackGradients = listOf(
-    Color(0xFF2563EB) to Color(0xFF38BDF8),
-    Color(0xFF4F46E5) to Color(0xFF818CF8),
-    Color(0xFF059669) to Color(0xFF34D399),
-    Color(0xFF0284C7) to Color(0xFF38BDF8),
-    Color(0xFF7C3AED) to Color(0xFFA78BFA),
-    Color(0xFFD97706) to Color(0xFFFBBF24),
-    Color(0xFF334155) to Color(0xFF64748B)
+private val IconFallbackBrushes = listOf(
+    Brush.linearGradient(listOf(Color(0xFF2563EB), Color(0xFF38BDF8))),
+    Brush.linearGradient(listOf(Color(0xFF4F46E5), Color(0xFF818CF8))),
+    Brush.linearGradient(listOf(Color(0xFF059669), Color(0xFF34D399))),
+    Brush.linearGradient(listOf(Color(0xFF0284C7), Color(0xFF38BDF8))),
+    Brush.linearGradient(listOf(Color(0xFF7C3AED), Color(0xFFA78BFA))),
+    Brush.linearGradient(listOf(Color(0xFFD97706), Color(0xFFFBBF24))),
+    Brush.linearGradient(listOf(Color(0xFF334155), Color(0xFF64748B)))
 )
 
 /**
- * Loads and caches real Android launcher icon ImageBitmaps asynchronously on IO thread so scrolling
- * app lists never rasterizes Drawables on the main UI thread.
+ * Loads and caches real Android launcher icon ImageBitmaps asynchronously on IO thread with a
+ * negative-lookup cache and prebuilt gradient brushes so scrolling never stalls or allocates.
  */
 @Composable
 fun FocusAppIcon(
@@ -941,7 +943,7 @@ fun FocusAppIcon(
     }
 
     LaunchedEffect(packageId) {
-        if (iconBitmap == null && packageId.isNotBlank()) {
+        if (iconBitmap == null && packageId.isNotBlank() && MissingAppIcons.get(packageId) != true) {
             val loaded = withContext(Dispatchers.IO) {
                 AppIconCache.get(packageId) ?: runCatching {
                     val bmp = context.packageManager.getApplicationIcon(packageId)
@@ -949,15 +951,17 @@ fun FocusAppIcon(
                         .asImageBitmap()
                     AppIconCache.put(packageId, bmp)
                     bmp
-                }.getOrNull()
+                }.getOrNull().also { result ->
+                    if (result == null) MissingAppIcons.put(packageId, true)
+                }
             }
             if (loaded != null) iconBitmap = loaded
         }
     }
 
-    val pair = remember(packageId, label) {
+    val fallbackBrush = remember(packageId, label) {
         val hash = abs((packageId + label).hashCode())
-        IconFallbackGradients[hash % IconFallbackGradients.size]
+        IconFallbackBrushes[hash % IconFallbackBrushes.size]
     }
     val shape = CachedAppIconShape
 
@@ -965,9 +969,7 @@ fun FocusAppIcon(
         modifier = modifier
             .size(size)
             .clip(shape)
-            .background(
-                brush = Brush.linearGradient(listOf(pair.first, pair.second))
-            ),
+            .background(brush = fallbackBrush),
         contentAlignment = Alignment.Center
     ) {
         val bmp = iconBitmap

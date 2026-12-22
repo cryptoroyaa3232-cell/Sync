@@ -1,10 +1,15 @@
 package com.example.enforcement
 
 import android.accessibilityservice.AccessibilityService
+import android.content.BroadcastReceiver
+import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
+import android.os.PowerManager
 import android.util.Log
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
+import androidx.core.content.ContextCompat
 import com.example.data.local.AppPreferences
 import com.example.data.local.CachedQuotaEntity
 import com.example.data.local.ExtensionQuotaStore
@@ -22,12 +27,15 @@ import com.example.data.model.TamperEventType
 import com.example.data.model.TamperSeverity
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.launch
 import java.util.Calendar
 
@@ -67,6 +75,30 @@ class FocusAccessibilityService : AccessibilityService() {
     @Volatile private var lastBlockedMs: Long = 0L
     @Volatile private var lastTamperAlertMs: Long = 0L
     @Volatile private var activeForegroundPkg: String? = null
+    @Volatile private var lastCheckedPkg: String = ""
+    @Volatile private var lastCheckedMs: Long = 0L
+    @Volatile private var isScreenInteractive: Boolean = true
+    private var receiverRegistered: Boolean = false
+    private val currentDateKeyFlow = MutableStateFlow(ExtensionQuotaManager.currentDateKey())
+
+    private val screenReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            when (intent?.action) {
+                Intent.ACTION_SCREEN_OFF -> isScreenInteractive = false
+                Intent.ACTION_SCREEN_ON, Intent.ACTION_USER_PRESENT -> {
+                    isScreenInteractive = true
+                    currentDateKeyFlow.value = ExtensionQuotaManager.currentDateKey()
+                    if (System.currentTimeMillis() - lastUsageRefreshMs >= 10_000L) {
+                        refreshUsageCachesAsync()
+                    }
+                }
+                Intent.ACTION_DATE_CHANGED -> {
+                    currentDateKeyFlow.value = ExtensionQuotaManager.currentDateKey()
+                    refreshUsageCachesAsync()
+                }
+            }
+        }
+    }
 
     override fun onServiceConnected() {
         super.onServiceConnected()
@@ -78,6 +110,23 @@ class FocusAccessibilityService : AccessibilityService() {
         networkMonitor = NetworkMonitor(applicationContext)
         lanStore = com.example.data.local.LocalLanStore(applicationContext)
         homeLaunchers = usageMonitor.getHomeLauncherPackages()
+        isScreenInteractive = (getSystemService(Context.POWER_SERVICE) as? PowerManager)?.isInteractive ?: true
+
+        val filter = IntentFilter().apply {
+            addAction(Intent.ACTION_SCREEN_OFF)
+            addAction(Intent.ACTION_SCREEN_ON)
+            addAction(Intent.ACTION_USER_PRESENT)
+            addAction(Intent.ACTION_DATE_CHANGED)
+        }
+        runCatching {
+            ContextCompat.registerReceiver(
+                this,
+                screenReceiver,
+                filter,
+                ContextCompat.RECEIVER_NOT_EXPORTED
+            )
+            receiverRegistered = true
+        }
 
         startObservers()
         refreshUsageCachesAsync()
@@ -108,20 +157,26 @@ class FocusAccessibilityService : AccessibilityService() {
             quotaStore.stateFlow.collectLatest { cachedExtensionState = it }
         }
         scope.launch {
+            @OptIn(ExperimentalCoroutinesApi::class)
+            currentDateKeyFlow
+                .flatMapLatest { dateKey -> db.quotaDao().observeForDate(dateKey) }
+                .collectLatest { entities ->
+                    cachedQuotas = entities.associateBy { it.packageId }
+                }
+        }
+        scope.launch {
+            runCatching { cachedLastClosed = quotaStore.getLastAppClosedMap() }
             while (true) {
-                runCatching {
-                    val dateKey = ExtensionQuotaManager.currentDateKey()
-                    val map = mutableMapOf<String, CachedQuotaEntity>()
-                    cachedPolicies.keys.forEach { pkg ->
-                        db.quotaDao().getByKey("${dateKey}_$pkg")?.let { map[pkg] = it }
+                if (isScreenInteractive) {
+                    val todayKey = ExtensionQuotaManager.currentDateKey()
+                    if (currentDateKeyFlow.value != todayKey) {
+                        currentDateKeyFlow.value = todayKey
                     }
-                    cachedQuotas = map
-                    cachedLastClosed = quotaStore.getLastAppClosedMap()
-                    if (System.currentTimeMillis() - lastUsageRefreshMs >= 15_000L) {
+                    if (System.currentTimeMillis() - lastUsageRefreshMs >= USAGE_REFRESH_INTERACTIVE_MS) {
                         refreshUsageCachesAsync()
                     }
                 }
-                kotlinx.coroutines.delay(5_000L)
+                delay(USAGE_CHECK_TICK_MS)
             }
         }
     }
@@ -147,6 +202,16 @@ class FocusAccessibilityService : AccessibilityService() {
         if (!AntiCheatGuard.shouldEnforceOnThisDevice(famCfg.deviceMode, allowSelfEnforce = famCfg.enforceSharedLocksOnSelf)) return
 
         val eventPkg = event.packageName?.toString().orEmpty()
+        val quickNow = System.currentTimeMillis()
+        if (eventPkg.isNotBlank() &&
+            eventPkg == lastCheckedPkg &&
+            (quickNow - lastCheckedMs) < SAME_PKG_RECHECK_DEBOUNCE_MS
+        ) {
+            return
+        }
+        lastCheckedPkg = eventPkg
+        lastCheckedMs = quickNow
+
         // Inspect multi-window / split-screen / floating PiP packages as well as active event window
         val visiblePkgs = linkedSetOf<String>()
         if (eventPkg.isNotBlank()) visiblePkgs.add(eventPkg)
@@ -395,6 +460,7 @@ class FocusAccessibilityService : AccessibilityService() {
         val prev = activeForegroundPkg
         if (prev != null && prev != nextPkg && prev != packageName && prev !in homeLaunchers) {
             val now = System.currentTimeMillis()
+            cachedLastClosed = cachedLastClosed + (prev to now)
             scope.launch {
                 runCatching { quotaStore.recordAppClosed(prev, now) }
             }
@@ -438,6 +504,10 @@ class FocusAccessibilityService : AccessibilityService() {
         super.onDestroy()
         _isConnected.value = false
         OverlayShieldController.dismiss()
+        if (receiverRegistered) {
+            runCatching { unregisterReceiver(screenReceiver) }
+            receiverRegistered = false
+        }
         runCatching { networkMonitor.unregister() }
         scope.cancel()
     }
@@ -446,6 +516,9 @@ class FocusAccessibilityService : AccessibilityService() {
         private const val TAG = "FocusAccessibility"
         private const val BLOCK_DEBOUNCE_MS = 650L
         private const val TAMPER_DEBOUNCE_MS = 1_500L
+        private const val SAME_PKG_RECHECK_DEBOUNCE_MS = 180L
+        private const val USAGE_CHECK_TICK_MS = 15_000L
+        private const val USAGE_REFRESH_INTERACTIVE_MS = 30_000L
 
         private val ALWAYS_ALLOWED_SYSTEM_PACKAGES = setOf(
             "com.android.incallui",

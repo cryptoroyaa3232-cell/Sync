@@ -92,8 +92,11 @@ import com.example.ui.components.FocusStatusBadge
 import com.example.ui.components.FocusSyncPill
 import com.example.ui.components.FocusToggleRow
 import com.example.ui.components.GeminiApiKeyCard
+import com.example.ui.components.HapticSettingsCard
 import com.example.ui.components.ProtectionStatusCard
 import com.example.ui.components.staggeredEntrance
+import com.example.ui.haptics.HapticIntensity
+import com.example.ui.haptics.HapticSettings
 import com.example.update.UpdateCheckState
 import com.example.ui.i18n.formatTimeOfDay
 import com.example.ui.theme.FocusMotion
@@ -144,6 +147,11 @@ fun SettingsScreen(
     onSetBatteryProfile: (BatteryProfile) -> Unit = {},
     onSetReduceMotion: (Boolean) -> Unit,
     onSetHapticsEnabled: (Boolean) -> Unit = {},
+    onSetHapticIntensity: (HapticIntensity) -> Unit = {},
+    onSetHapticsInteractive: (Boolean) -> Unit = {},
+    onSetHapticsOutcome: (Boolean) -> Unit = {},
+    onSetHapticsSharedTime: (Boolean) -> Unit = {},
+    onSetHapticsSync: (Boolean) -> Unit = {},
     onSetBlurEnabled: (Boolean) -> Unit,
     onSetNotificationsEnabled: (Boolean) -> Unit,
     onSetBreakRemindersEnabled: (Boolean) -> Unit,
@@ -212,6 +220,7 @@ fun SettingsScreen(
     onOpenUpdateUrl: (String) -> Unit = {},
     onOpenReleasesPage: () -> Unit = {},
     onBack: (() -> Unit)? = null,
+    dataManagementSlot: (@Composable () -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val tokens = LocalGlassTokens.current
@@ -632,17 +641,27 @@ fun SettingsScreen(
                                         checked = prefs.reduceMotion,
                                         onCheckedChange = onSetReduceMotion
                                     )
-                                    FocusToggleRow(
-                                        title = if (isFa) "بازخورد لرزشی (Haptic)" else "Haptic feedback",
-                                        subtitle = if (isFa) "لرزش ظریف هنگام لمس دکمه‌ها، تب‌ها و تایمر"
-                                        else "Subtle vibration on taps, tabs, and timer events",
-                                        checked = prefs.hapticsEnabled,
-                                        onCheckedChange = onSetHapticsEnabled
+                                    HapticSettingsCard(
+                                        settings = HapticSettings(
+                                            enabled = prefs.hapticsEnabled,
+                                            intensity = prefs.hapticIntensity,
+                                            interactiveEnabled = prefs.hapticsInteractive,
+                                            outcomeEnabled = prefs.hapticsOutcome,
+                                            sharedTimeEnabled = prefs.hapticsSharedTime,
+                                            syncEnabled = prefs.hapticsSync
+                                        ),
+                                        isFa = isFa,
+                                        onSetEnabled = onSetHapticsEnabled,
+                                        onSetIntensity = onSetHapticIntensity,
+                                        onSetInteractive = onSetHapticsInteractive,
+                                        onSetOutcome = onSetHapticsOutcome,
+                                        onSetSharedTime = onSetHapticsSharedTime,
+                                        onSetSync = onSetHapticsSync
                                     )
                                     FocusToggleRow(
-                                        title = if (isFa) "جلوه شیشه‌ای و بلور پویا" else "Glassmorphism & dynamic blur",
-                                        subtitle = if (isFa) "روی اندروید ۱۲+ و خارج از ذخیره باتری فعال است"
-                                        else "Active on Android 12+ outside Power Saver",
+                                        title = if (isFa) "سطوح شیشه‌ای تطبیقی" else "Adaptive tinted surfaces",
+                                        subtitle = if (isFa) "روی حالت‌های متعادل/کامل فعال است و روی حالت سبک یا ذخیره باتری ساده می‌شود"
+                                        else "Active on Balanced/Full tiers; flat solid on Lite or Power Saver",
                                         checked = prefs.blurEnabled,
                                         onCheckedChange = onSetBlurEnabled
                                     )
@@ -1344,6 +1363,9 @@ fun SettingsScreen(
                                     }
                                 }
                             }
+                        }
+                        if (dataManagementSlot != null) {
+                            item { dataManagementSlot() }
                         }
                     }
                 }

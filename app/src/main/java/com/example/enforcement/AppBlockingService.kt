@@ -163,7 +163,12 @@ class AppBlockingService : Service() {
                     if (isScreenOn) {
                         runCatching { runEnforcementTick(forceUsageRefresh = false) }
                             .onFailure { Log.w(TAG, "Enforcement tick failed", it) }
-                        delay(POLL_INTERVAL_MS)
+                        val interval = if (FocusAccessibilityService.isConnected.value) {
+                            POLL_INTERVAL_WITH_A11Y_MS
+                        } else {
+                            POLL_INTERVAL_MS
+                        }
+                        delay(interval)
                     } else {
                         delay(SCREEN_OFF_IDLE_MS)
                     }
@@ -575,8 +580,9 @@ class AppBlockingService : Service() {
         private const val ACTION_STOP = "com.example.focussync.STOP_MONITOR"
         private const val ACTION_REFRESH_NOW = "com.example.focussync.REFRESH_MONITOR"
         private const val POLL_INTERVAL_MS = 1_500L
+        private const val POLL_INTERVAL_WITH_A11Y_MS = 6_000L
         private const val SCREEN_OFF_IDLE_MS = 30_000L
-        private const val USAGE_SCAN_INTERVAL_MS = 20_000L
+        private const val USAGE_SCAN_INTERVAL_MS = 30_000L
         private const val WEEKLY_SCAN_INTERVAL_MS = 10 * 60_000L
         private const val SHIELD_DEBOUNCE_MS = 1_400L
 

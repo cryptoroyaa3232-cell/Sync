@@ -60,8 +60,10 @@ import com.example.data.model.GoalRecord
 import com.example.data.model.LocalAppUsageSummary
 import com.example.data.model.OverrideLog
 import com.example.data.model.SharedQuota
+import com.example.domain.CalendarAggregator
 import com.example.domain.FocusScoreCalculator
 import com.example.domain.FocusScoreTier
+import com.example.ui.components.UsageCalendarHeatmapCard
 import com.example.ui.components.FocusAppIcon
 import com.example.ui.components.FocusBarChart
 import com.example.ui.components.FocusCard
@@ -443,16 +445,20 @@ fun AnalyticsScreen(
                     icon = Icons.Rounded.BarChart
                 )
                 Spacer(modifier = Modifier.height(14.dp))
-                val values = when (selectedRange) {
-                    0 -> (0 until 8).map { i -> usageSummary.hourlyMinutes.drop(i * 3).take(3).sum() }
-                    1 -> weeklySeries
-                    else -> List(4) { i -> weeklySeries.sum() / (1 + (i % 2)) }
+                val values = remember(selectedRange, usageSummary.hourlyMinutes, weeklySeries) {
+                    when (selectedRange) {
+                        0 -> (0 until 8).map { i -> usageSummary.hourlyMinutes.drop(i * 3).take(3).sum() }
+                        1 -> weeklySeries
+                        else -> List(4) { i -> weeklySeries.sum() / (1 + (i % 2)) }
+                    }
                 }
-                val labels = when (selectedRange) {
-                    0 -> listOf("00", "03", "06", "09", "12", "15", "18", "21")
-                    1 -> if (isFa) listOf("۶ر", "۵ر", "۴ر", "۳ر", "۲ر", "دیروز", "امروز")
-                    else listOf("D-6", "D-5", "D-4", "D-3", "D-2", "Yest", "Today")
-                    else -> if (isFa) listOf("ه۱", "ه۲", "ه۳", "ه۴") else listOf("W1", "W2", "W3", "W4")
+                val labels = remember(selectedRange, isFa) {
+                    when (selectedRange) {
+                        0 -> listOf("00", "03", "06", "09", "12", "15", "18", "21")
+                        1 -> if (isFa) listOf("۶ر", "۵ر", "۴ر", "۳ر", "۲ر", "دیروز", "امروز")
+                        else listOf("D-6", "D-5", "D-4", "D-3", "D-2", "Yest", "Today")
+                        else -> if (isFa) listOf("ه۱", "ه۲", "ه۳", "ه۴") else listOf("W1", "W2", "W3", "W4")
+                    }
                 }
                 FocusBarChart(
                     values = values,
@@ -609,6 +615,36 @@ fun AnalyticsScreen(
                     }
                 }
             }
+        }
+
+        item(contentType = "usage_calendar_heatmap") {
+            val heatmapInputs = remember(usageSummary, quotas, overrideLogs, prefs.focusCompletedMinutesToday) {
+                val todayKey = CalendarAggregator.formatDateKey(System.currentTimeMillis())
+                val weekly = usageSummary.weeklyDailyMinutes.ifEmpty { List(7) { 0L } }
+                val sharedToday = quotas.sumOf { it.consumedMinutes }
+                buildList {
+                    for (i in weekly.indices) {
+                        val offsetDays = (weekly.lastIndex - i).toLong()
+                        val key = CalendarAggregator.formatDateKey(System.currentTimeMillis() - offsetDays * 86_400_000L)
+                        val isToday = key == todayKey
+                        add(
+                            CalendarAggregator.DayUsageInput(
+                                dateKey = key,
+                                totalDeviceMinutes = if (isToday) maxOf(weekly[i], usageSummary.totalMinutesToday) else weekly[i],
+                                sharedAccountMinutes = if (isToday) sharedToday else 0L,
+                                perAppMinutes = if (isToday) usageSummary.perAppMinutes else emptyMap(),
+                                launches = if (isToday) usageSummary.totalLaunchesToday else 0L,
+                                focusMinutes = if (isToday) prefs.focusCompletedMinutesToday else 0L,
+                                overrideCount = if (isToday) overrideLogs.size else 0
+                            )
+                        )
+                    }
+                }
+            }
+            UsageCalendarHeatmapCard(
+                dayInputs = heatmapInputs,
+                isFa = isFa
+            )
         }
 
         item { Spacer(modifier = Modifier.height(FocusSpacing.bottomBarClearance)) }

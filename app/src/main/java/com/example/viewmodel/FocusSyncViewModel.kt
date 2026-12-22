@@ -2001,6 +2001,36 @@ class FocusSyncViewModel(
         }
     }
 
+    fun setHapticIntensity(intensity: com.example.ui.haptics.HapticIntensity) {
+        viewModelScope.launch {
+            prefsStore.setHapticIntensity(intensity)
+        }
+    }
+
+    fun setHapticsInteractive(enabled: Boolean) {
+        viewModelScope.launch {
+            prefsStore.setHapticsInteractive(enabled)
+        }
+    }
+
+    fun setHapticsOutcome(enabled: Boolean) {
+        viewModelScope.launch {
+            prefsStore.setHapticsOutcome(enabled)
+        }
+    }
+
+    fun setHapticsSharedTime(enabled: Boolean) {
+        viewModelScope.launch {
+            prefsStore.setHapticsSharedTime(enabled)
+        }
+    }
+
+    fun setHapticsSync(enabled: Boolean) {
+        viewModelScope.launch {
+            prefsStore.setHapticsSync(enabled)
+        }
+    }
+
     fun setBlurEnabled(enabled: Boolean) {
         viewModelScope.launch {
             prefsStore.setBlurEnabled(enabled)

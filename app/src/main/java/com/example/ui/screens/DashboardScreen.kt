@@ -59,6 +59,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -134,7 +135,8 @@ fun DashboardScreen(
     breakAlertPolicy: AppPolicy? = null,
     isAnalyzingRecs: Boolean,
     isSyncing: Boolean,
-    focusSecondsLeft: Long,
+    focusSecondsFlow: kotlinx.coroutines.flow.StateFlow<Long>? = null,
+    focusSecondsLeft: Long = 0L,
     onGrantUsageAccess: () -> Unit,
     onForceSync: () -> Unit,
     onDismissBreakAlert: () -> Unit = {},
@@ -145,6 +147,8 @@ fun DashboardScreen(
     onOpenSettings: () -> Unit = {},
     onOpenAnalytics: () -> Unit = {},
     onOpenGeminiAssistant: () -> Unit = {},
+    onOpenTimeGovernance: () -> Unit = {},
+    onOpenRuleProfiles: () -> Unit = {},
     onSelectProfile: (FocusProfile) -> Unit = {},
     onToggleBedtime: (Boolean) -> Unit = {},
     onPreviewShield: (AppPolicy) -> Unit,
@@ -328,6 +332,18 @@ fun DashboardScreen(
                         color = tokens.warning
                     )
                 }
+                FocusStatusBadge(
+                    text = if (isFa) "درخواست زمان و تاریخچه" else "Time Requests",
+                    color = tokens.primary,
+                    onClick = onOpenTimeGovernance,
+                    modifier = Modifier.testTag("dashboard_time_governance_pill")
+                )
+                FocusStatusBadge(
+                    text = if (isFa) "پروفایل‌های قوانین" else "Rule Profiles",
+                    color = tokens.accent,
+                    onClick = onOpenRuleProfiles,
+                    modifier = Modifier.testTag("dashboard_rule_profiles_pill")
+                )
                 Surface(
                     shape = RoundedCornerShape(FocusRadius.pill),
                     color = tokens.primary.copy(alpha = 0.08f),
@@ -626,17 +642,20 @@ fun DashboardScreen(
                                 fontWeight = FontWeight.Bold,
                                 color = tokens.textPrimary
                             )
-                            Text(
-                                text = if (isRunning) {
-                                    val mins = focusSecondsLeft / 60L
-                                    val secs = focusSecondsLeft % 60L
-                                    "${activeFocus?.title.orEmpty()} • %02d:%02d".format(mins, secs)
-                                } else {
-                                    if (isFa) "شروع یک‌لمسی قفل برنامه‌ها و تمرکز" else strings.noActiveFocus
-                                },
-                                style = MaterialTheme.typography.bodySmall,
-                                color = tokens.textSecondary
-                            )
+                            if (isRunning) {
+                                ActiveFocusCountdownSubtitle(
+                                    title = activeFocus?.title.orEmpty(),
+                                    focusSecondsFlow = focusSecondsFlow,
+                                    fallbackSeconds = focusSecondsLeft,
+                                    color = tokens.textSecondary
+                                )
+                            } else {
+                                Text(
+                                    text = if (isFa) "شروع یک‌لمسی قفل برنامه‌ها و تمرکز" else strings.noActiveFocus,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = tokens.textSecondary
+                                )
+                            }
                         }
                         if (isRunning) {
                             FocusStatusBadge(text = strings.active, color = tokens.online)
@@ -663,7 +682,7 @@ fun DashboardScreen(
                                             interactionSource = chipInteraction,
                                             indication = androidx.compose.material3.ripple(bounded = true)
                                         ) {
-                                            haptics.success()
+                                            haptics.start()
                                             onQuickStartFocus(mins)
                                         }
                                         .testTag("quick_focus_${mins}_chip")
@@ -1158,3 +1177,26 @@ private fun HourlyPeakBarChart(
         }
     }
 }
+
+@Composable
+private fun ActiveFocusCountdownSubtitle(
+    title: String,
+    focusSecondsFlow: kotlinx.coroutines.flow.StateFlow<Long>?,
+    fallbackSeconds: Long,
+    color: Color
+) {
+    val seconds = if (focusSecondsFlow != null) {
+        val state by focusSecondsFlow.collectAsStateWithLifecycle()
+        state
+    } else {
+        fallbackSeconds
+    }
+    val mins = (seconds / 60L).coerceAtLeast(0L)
+    val secs = (seconds % 60L).coerceAtLeast(0L)
+    Text(
+        text = "$title • %02d:%02d".format(mins, secs),
+        style = MaterialTheme.typography.bodySmall,
+        color = color
+    )
+}
+

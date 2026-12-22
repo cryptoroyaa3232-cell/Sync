@@ -49,6 +49,8 @@ import androidx.compose.ui.unit.dp
 import com.example.data.model.AppLanguage
 import com.example.data.model.DeviceMode
 import com.example.ui.components.FocusSecondaryTopBar
+import com.example.ui.haptics.HapticEvent
+import com.example.ui.haptics.rememberHapticDispatcher
 import com.example.ui.theme.FocusRadius
 import com.example.ui.theme.LocalAppLanguage
 import com.example.ui.theme.LocalGlassTokens
@@ -78,6 +80,7 @@ fun DevicesHubScreen(
 ) {
     val tokens = LocalGlassTokens.current
     val isFa = LocalAppLanguage.current == AppLanguage.FA
+    val dispatchHaptic = rememberHapticDispatcher()
     val initialTab = remember(deviceMode) {
         if (deviceMode == DeviceMode.PERSONAL) DevicesHubTab.GOOGLE_CLOUD else DevicesHubTab.LOCAL_FAMILY
     }
@@ -109,7 +112,10 @@ fun DevicesHubScreen(
                     label = if (isFa) "حساب گوگل (جیمیل)" else "Google Account",
                     icon = Icons.Rounded.CloudDone,
                     selected = activeTab == DevicesHubTab.GOOGLE_CLOUD,
-                    onClick = { activeTab = DevicesHubTab.GOOGLE_CLOUD },
+                    onClick = {
+                        if (activeTab != DevicesHubTab.GOOGLE_CLOUD) dispatchHaptic(HapticEvent.SELECTION, null)
+                        activeTab = DevicesHubTab.GOOGLE_CLOUD
+                    },
                     tag = "devices_tab_cloud",
                     modifier = Modifier.weight(1f)
                 )
@@ -117,7 +123,10 @@ fun DevicesHubScreen(
                     label = if (isFa) "خانواده محلی" else "Local Family",
                     icon = Icons.Rounded.FamilyRestroom,
                     selected = activeTab == DevicesHubTab.LOCAL_FAMILY,
-                    onClick = { activeTab = DevicesHubTab.LOCAL_FAMILY },
+                    onClick = {
+                        if (activeTab != DevicesHubTab.LOCAL_FAMILY) dispatchHaptic(HapticEvent.SELECTION, null)
+                        activeTab = DevicesHubTab.LOCAL_FAMILY
+                    },
                     tag = "devices_tab_local_family",
                     modifier = Modifier.weight(1f)
                 )
@@ -187,7 +196,10 @@ fun DevicesHubScreen(
                                     )
                                     Spacer(Modifier.height(4.dp))
                                     Button(
-                                        onClick = onRequestSignIn,
+                                        onClick = {
+                                            dispatchHaptic(HapticEvent.MEDIUM_IMPACT, null)
+                                            onRequestSignIn()
+                                        },
                                         shape = CircleShape,
                                         colors = ButtonDefaults.buttonColors(containerColor = tokens.primary),
                                         modifier = Modifier

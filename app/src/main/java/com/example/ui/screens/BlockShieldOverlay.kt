@@ -81,6 +81,12 @@ fun BlockShieldDialog(
     val dateKey = ExtensionQuotaManager.currentDateKey(nowMs)
     val alreadyExtendedToday = quotaState.hasUsedToday(policy.packageId, dateKey)
 
+    androidx.compose.runtime.LaunchedEffect(policy.packageId, dateKey) {
+        haptics.timeExhausted(
+            dedupeKey = com.example.domain.TimeGovernanceEngine.buildExhaustedAlertKey(policy.packageId, dateKey)
+        )
+    }
+
     var showReason by remember { mutableStateOf(false) }
     var selectedTier by remember { mutableStateOf(ExtensionTier.MIN_5) }
     var reason by remember { mutableStateOf("") }

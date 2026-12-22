@@ -275,6 +275,93 @@ service cloud.firestore {
         isValidTimestamp(data.updatedAt);
     }
 
+    function isValidTimeRequest(data) {
+      return isValidString(data.householdId, 1, 128) &&
+        isValidString(data.requesterUid, 1, 128) &&
+        isValidString(data.requesterDeviceId, 1, 128) &&
+        isOptionalString(data, 'requesterDeviceName', 80) &&
+        data.requestedMinutes is int && data.requestedMinutes >= 1 && data.requestedMinutes <= 120 &&
+        isOptionalString(data, 'reason', 240) &&
+        data.status in ['PENDING', 'APPROVED', 'REJECTED', 'CANCELLED', 'EXPIRED'] &&
+        isOptionalString(data, 'targetPackageId', 150) &&
+        isOptionalString(data, 'targetAppLabel', 100) &&
+        data.createdAtEpochMs is int && data.createdAtEpochMs >= 0 &&
+        data.expiresAtEpochMs is int && data.expiresAtEpochMs > 0 &&
+        (!('decidedAtEpochMs' in data) || (data.decidedAtEpochMs is int && data.decidedAtEpochMs >= 0)) &&
+        isOptionalString(data, 'decidedByUid', 128) &&
+        isOptionalString(data, 'decidedByDeviceId', 128) &&
+        isOptionalString(data, 'decisionNote', 240) &&
+        isOptionalString(data, 'transactionId', 128) &&
+        isValidString(data.idempotencyKey, 1, 128) &&
+        isValidTimestamp(data.createdAt);
+    }
+
+    function isValidLedgerEvent(data) {
+      return isValidString(data.householdId, 1, 128) &&
+        data.eventType in [
+          'TIMER_STARTED', 'TIMER_PAUSED', 'TIMER_RESUMED', 'TIMER_COMPLETED',
+          'TIME_GRANTED', 'TIME_ADJUSTED', 'TIME_CORRECTION',
+          'REQUEST_CREATED', 'REQUEST_APPROVED', 'REQUEST_REJECTED', 'REQUEST_CANCELLED',
+          'DEVICE_JOINED', 'DEVICE_REMOVED', 'DEVICE_REVOKED',
+          'POLICY_CHANGED', 'PROFILE_APPLIED', 'OFFLINE_RECONCILED', 'BACKUP_RESTORED'
+        ] &&
+        isValidString(data.actorUid, 1, 128) &&
+        data.actorRole in ['PRIMARY', 'MANAGER', 'MEMBER'] &&
+        isOptionalString(data, 'actorDeviceId', 128) &&
+        isOptionalString(data, 'actorDeviceName', 80) &&
+        isOptionalString(data, 'targetDeviceId', 128) &&
+        data.previousBalanceMinutes is int && data.previousBalanceMinutes >= 0 &&
+        data.deltaMinutes is int && data.deltaMinutes >= -1440 && data.deltaMinutes <= 1440 &&
+        data.newBalanceMinutes is int && data.newBalanceMinutes >= 0 &&
+        isOptionalString(data, 'reason', 240) &&
+        isOptionalString(data, 'relatedRequestId', 128) &&
+        isOptionalString(data, 'relatedSessionId', 128) &&
+        isOptionalString(data, 'transactionId', 128) &&
+        data.eventEpochMs is int && data.eventEpochMs >= 0 &&
+        isOptionalString(data, 'correctionOfEventId', 128) &&
+        isValidTimestamp(data.serverTimestamp);
+    }
+
+    function isValidRuleProfile(data) {
+      return isValidString(data.householdId, 1, 128) &&
+        isValidString(data.name, 1, 80) &&
+        isOptionalString(data, 'description', 240) &&
+        isOptionalString(data, 'iconKey', 32) &&
+        isOptionalString(data, 'accentHex', 16) &&
+        data.isSystemPreset is bool &&
+        isOptionalString(data, 'ownerUid', 128) &&
+        data.version is int && data.version >= 1 && data.version <= 1000000 &&
+        data.enabled is bool &&
+        isValidString(data.policiesJson, 2, 16000) &&
+        isValidStringList(data.targetDeviceIds, 50) &&
+        isOptionalString(data, 'targetGroupId', 64) &&
+        isValidTimestamp(data.createdAt) &&
+        isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidDeviceHealth(data) {
+      return isValidString(data.householdId, 1, 128) &&
+        isOptionalString(data, 'appVersion', 24) &&
+        data.batteryPct is int && data.batteryPct >= -1 && data.batteryPct <= 100 &&
+        data.isCharging is bool &&
+        data.pendingQueueCount is int && data.pendingQueueCount >= 0 && data.pendingQueueCount <= 100000 &&
+        data.lastSyncEpochMs is int && data.lastSyncEpochMs >= 0 &&
+        isOptionalString(data, 'lastSyncError', 240) &&
+        data.usageAccess is bool &&
+        data.accessibility is bool &&
+        data.notifications is bool &&
+        data.overlay is bool &&
+        data.exactAlarms is bool &&
+        data.batteryUnrestricted is bool &&
+        data.dndAccess is bool &&
+        data.servicesRunning is bool &&
+        data.freshnessState in ['FRESH', 'AGING', 'STALE', 'NEVER'] &&
+        data.severity in ['HEALTHY', 'WARNING', 'CRITICAL', 'OFFLINE', 'REVOKED'] &&
+        isOptionalString(data, 'errorCode', 64) &&
+        isOptionalString(data, 'recommendedAction', 64) &&
+        isValidTimestamp(data.updatedAt);
+    }
+
     // ------------------------------------------------------------------
     // Short-lived single-use Pairing Tokens (NO list allowed — anti-brute-force)
     // ------------------------------------------------------------------
@@ -497,6 +584,73 @@ service cloud.firestore {
         allow update: if isHouseholdMember(householdId) && isValidId(recId) &&
           isValidRecommendation(incoming()) && incoming().createdAt == existing().createdAt;
         allow delete: if isHouseholdManager(householdId) && isValidId(recId);
+      }
+
+      // Extra Time Requests (member creates PENDING 1..120m; ONLY manager approves/rejects)
+      match /timeRequests/{requestId} {
+        allow list, get: if isHouseholdMember(householdId);
+        allow create: if isHouseholdMember(householdId) && isValidId(requestId) &&
+          isValidTimeRequest(incoming()) &&
+          incoming().householdId == householdId &&
+          incoming().requesterUid == request.auth.uid &&
+          incoming().status == 'PENDING';
+        allow update: if isHouseholdMember(householdId) && isValidId(requestId) &&
+          isValidTimeRequest(incoming()) &&
+          incoming().householdId == existing().householdId &&
+          incoming().requesterUid == existing().requesterUid &&
+          incoming().requestedMinutes == existing().requestedMinutes &&
+          incoming().idempotencyKey == existing().idempotencyKey &&
+          incoming().createdAt == existing().createdAt &&
+          existing().status == 'PENDING' &&
+          (
+            // Manager approves or rejects once (cannot modify immutable request payload)
+            (isHouseholdManager(householdId) &&
+              incoming().status in ['APPROVED', 'REJECTED', 'EXPIRED'] &&
+              incoming().decidedByUid == request.auth.uid &&
+              incoming().diff(existing()).affectedKeys().hasOnly(['status', 'decidedAtEpochMs', 'decidedByUid', 'decidedByDeviceId', 'decisionNote', 'transactionId', 'decidedAt'])) ||
+            // Requester can only cancel their own PENDING request
+            (existing().requesterUid == request.auth.uid &&
+              incoming().status == 'CANCELLED' &&
+              incoming().decidedByUid == request.auth.uid &&
+              incoming().diff(existing()).affectedKeys().hasOnly(['status', 'decidedAtEpochMs', 'decidedByUid', 'decidedAt']))
+          );
+        allow delete: if isHouseholdManager(householdId) && isValidId(requestId);
+      }
+
+      // Immutable Shared-Time Ledger (append-only; corrections must append a new event)
+      match /timeLedger/{eventId} {
+        allow list, get: if isHouseholdMember(householdId);
+        allow create: if isHouseholdMember(householdId) && isValidId(eventId) &&
+          isValidLedgerEvent(incoming()) &&
+          incoming().householdId == householdId &&
+          incoming().actorUid == request.auth.uid &&
+          (isHouseholdManager(householdId) || !(incoming().eventType in ['TIME_GRANTED', 'TIME_CORRECTION', 'REQUEST_APPROVED', 'REQUEST_REJECTED', 'DEVICE_REVOKED']));
+        allow update, delete: if false;
+      }
+
+      // Reusable Rule Profiles (versioned household profiles)
+      match /ruleProfiles/{profileId} {
+        allow list, get: if isHouseholdMember(householdId);
+        allow create: if isHouseholdMember(householdId) && isValidId(profileId) &&
+          isValidRuleProfile(incoming()) &&
+          incoming().householdId == householdId &&
+          incoming().isSystemPreset == false;
+        allow update: if isHouseholdMember(householdId) && isValidId(profileId) &&
+          isValidRuleProfile(incoming()) &&
+          incoming().householdId == existing().householdId &&
+          incoming().createdAt == existing().createdAt &&
+          (isHouseholdManager(householdId) || existing().ownerUid == request.auth.uid);
+        allow delete: if isHouseholdMember(householdId) && isValidId(profileId) &&
+          (isHouseholdManager(householdId) || existing().ownerUid == request.auth.uid);
+      }
+
+      // Device Health Center snapshots (minimal privacy-safe telemetry)
+      match /deviceHealth/{deviceId} {
+        allow list, get: if isHouseholdMember(householdId);
+        allow create, update: if isHouseholdMember(householdId) && isValidId(deviceId) &&
+          isValidDeviceHealth(incoming()) &&
+          incoming().householdId == householdId;
+        allow delete: if isHouseholdManager(householdId) && isValidId(deviceId);
       }
     }
 

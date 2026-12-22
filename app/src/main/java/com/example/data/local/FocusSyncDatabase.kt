@@ -376,6 +376,148 @@ interface SyncMetadataDao {
     suspend fun clearAll()
 }
 
+@Entity(tableName = "cached_time_requests")
+data class CachedTimeRequestEntity(
+    @PrimaryKey val requestId: String,
+    val householdId: String,
+    val requesterUid: String,
+    val requesterDeviceId: String,
+    val requesterDeviceName: String,
+    val requestedMinutes: Long,
+    val reason: String,
+    val status: String,
+    val targetPackageId: String,
+    val targetAppLabel: String,
+    val createdAtEpochMs: Long,
+    val expiresAtEpochMs: Long,
+    val decidedAtEpochMs: Long,
+    val decidedByUid: String,
+    val decidedByDeviceId: String,
+    val decisionNote: String,
+    val transactionId: String,
+    val idempotencyKey: String
+)
+
+@Entity(tableName = "cached_time_ledger")
+data class CachedTimeLedgerEntity(
+    @PrimaryKey val eventId: String,
+    val householdId: String,
+    val eventType: String,
+    val actorUid: String,
+    val actorRole: String,
+    val actorDeviceId: String,
+    val actorDeviceName: String,
+    val targetDeviceId: String,
+    val previousBalanceMinutes: Long,
+    val deltaMinutes: Long,
+    val newBalanceMinutes: Long,
+    val reason: String,
+    val relatedRequestId: String,
+    val relatedSessionId: String,
+    val transactionId: String,
+    val eventEpochMs: Long,
+    val correctionOfEventId: String
+)
+
+@Entity(tableName = "cached_rule_profiles")
+data class CachedRuleProfileEntity(
+    @PrimaryKey val profileId: String,
+    val householdId: String,
+    val name: String,
+    val description: String,
+    val iconKey: String,
+    val accentHex: String,
+    val isSystemPreset: Boolean,
+    val ownerUid: String,
+    val version: Long,
+    val enabled: Boolean,
+    val policiesJson: String,
+    val targetDeviceIdsCsv: String,
+    val targetGroupId: String,
+    val createdAtEpochMs: Long,
+    val updatedAtEpochMs: Long
+)
+
+@Entity(tableName = "health_alert_state")
+data class HealthAlertStateEntity(
+    @PrimaryKey val deviceId: String,
+    val lastAlertKey: String,
+    val lastAlertEpochMs: Long,
+    val lastSeverity: String
+)
+
+@Dao
+interface TimeRequestCacheDao {
+    @Query("SELECT * FROM cached_time_requests ORDER BY createdAtEpochMs DESC")
+    fun observeAll(): Flow<List<CachedTimeRequestEntity>>
+
+    @Query("SELECT * FROM cached_time_requests WHERE requestId = :id LIMIT 1")
+    suspend fun getById(id: String): CachedTimeRequestEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsert(item: CachedTimeRequestEntity)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertAll(items: List<CachedTimeRequestEntity>)
+
+    @Query("DELETE FROM cached_time_requests")
+    suspend fun clearAll()
+}
+
+@Dao
+interface TimeLedgerCacheDao {
+    @Query("SELECT * FROM cached_time_ledger ORDER BY eventEpochMs DESC LIMIT :limit")
+    fun observeRecent(limit: Int = 200): Flow<List<CachedTimeLedgerEntity>>
+
+    @Query("SELECT * FROM cached_time_ledger ORDER BY eventEpochMs DESC")
+    suspend fun getAll(): List<CachedTimeLedgerEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsert(item: CachedTimeLedgerEntity)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertAll(items: List<CachedTimeLedgerEntity>)
+
+    @Query("DELETE FROM cached_time_ledger")
+    suspend fun clearAll()
+}
+
+@Dao
+interface RuleProfileCacheDao {
+    @Query("SELECT * FROM cached_rule_profiles ORDER BY isSystemPreset DESC, name ASC")
+    fun observeAll(): Flow<List<CachedRuleProfileEntity>>
+
+    @Query("SELECT * FROM cached_rule_profiles WHERE profileId = :id LIMIT 1")
+    suspend fun getById(id: String): CachedRuleProfileEntity?
+
+    @Query("SELECT * FROM cached_rule_profiles")
+    suspend fun getAll(): List<CachedRuleProfileEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsert(item: CachedRuleProfileEntity)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertAll(items: List<CachedRuleProfileEntity>)
+
+    @Query("DELETE FROM cached_rule_profiles WHERE profileId = :id")
+    suspend fun deleteById(id: String)
+
+    @Query("DELETE FROM cached_rule_profiles")
+    suspend fun clearAll()
+}
+
+@Dao
+interface HealthAlertStateDao {
+    @Query("SELECT * FROM health_alert_state WHERE deviceId = :deviceId LIMIT 1")
+    suspend fun getByDevice(deviceId: String): HealthAlertStateEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsert(state: HealthAlertStateEntity)
+
+    @Query("DELETE FROM health_alert_state")
+    suspend fun clearAll()
+}
+
 @Database(
     entities = [
         CachedPolicyEntity::class,
@@ -385,9 +527,13 @@ interface SyncMetadataDao {
         CachedFocusSessionEntity::class,
         PendingOverrideEntity::class,
         LocalUsageSnapshotEntity::class,
-        SyncMetadataEntity::class
+        SyncMetadataEntity::class,
+        CachedTimeRequestEntity::class,
+        CachedTimeLedgerEntity::class,
+        CachedRuleProfileEntity::class,
+        HealthAlertStateEntity::class
     ],
-    version = 3,
+    version = 4,
     exportSchema = false
 )
 abstract class FocusSyncDatabase : RoomDatabase() {
@@ -399,6 +545,10 @@ abstract class FocusSyncDatabase : RoomDatabase() {
     abstract fun overrideDao(): PendingOverrideDao
     abstract fun usageSnapshotDao(): LocalUsageSnapshotDao
     abstract fun syncMetadataDao(): SyncMetadataDao
+    abstract fun timeRequestDao(): TimeRequestCacheDao
+    abstract fun timeLedgerDao(): TimeLedgerCacheDao
+    abstract fun ruleProfileDao(): RuleProfileCacheDao
+    abstract fun healthAlertStateDao(): HealthAlertStateDao
 
     companion object {
         val MIGRATION_1_2 = object : Migration(1, 2) {
@@ -496,6 +646,89 @@ abstract class FocusSyncDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_3_4 = object : Migration(3, 4) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS cached_time_requests (
+                        requestId TEXT NOT NULL PRIMARY KEY,
+                        householdId TEXT NOT NULL,
+                        requesterUid TEXT NOT NULL,
+                        requesterDeviceId TEXT NOT NULL,
+                        requesterDeviceName TEXT NOT NULL,
+                        requestedMinutes INTEGER NOT NULL,
+                        reason TEXT NOT NULL,
+                        status TEXT NOT NULL,
+                        targetPackageId TEXT NOT NULL,
+                        targetAppLabel TEXT NOT NULL,
+                        createdAtEpochMs INTEGER NOT NULL,
+                        expiresAtEpochMs INTEGER NOT NULL,
+                        decidedAtEpochMs INTEGER NOT NULL,
+                        decidedByUid TEXT NOT NULL,
+                        decidedByDeviceId TEXT NOT NULL,
+                        decisionNote TEXT NOT NULL,
+                        transactionId TEXT NOT NULL,
+                        idempotencyKey TEXT NOT NULL
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS cached_time_ledger (
+                        eventId TEXT NOT NULL PRIMARY KEY,
+                        householdId TEXT NOT NULL,
+                        eventType TEXT NOT NULL,
+                        actorUid TEXT NOT NULL,
+                        actorRole TEXT NOT NULL,
+                        actorDeviceId TEXT NOT NULL,
+                        actorDeviceName TEXT NOT NULL,
+                        targetDeviceId TEXT NOT NULL,
+                        previousBalanceMinutes INTEGER NOT NULL,
+                        deltaMinutes INTEGER NOT NULL,
+                        newBalanceMinutes INTEGER NOT NULL,
+                        reason TEXT NOT NULL,
+                        relatedRequestId TEXT NOT NULL,
+                        relatedSessionId TEXT NOT NULL,
+                        transactionId TEXT NOT NULL,
+                        eventEpochMs INTEGER NOT NULL,
+                        correctionOfEventId TEXT NOT NULL
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS cached_rule_profiles (
+                        profileId TEXT NOT NULL PRIMARY KEY,
+                        householdId TEXT NOT NULL,
+                        name TEXT NOT NULL,
+                        description TEXT NOT NULL,
+                        iconKey TEXT NOT NULL,
+                        accentHex TEXT NOT NULL,
+                        isSystemPreset INTEGER NOT NULL,
+                        ownerUid TEXT NOT NULL,
+                        version INTEGER NOT NULL,
+                        enabled INTEGER NOT NULL,
+                        policiesJson TEXT NOT NULL,
+                        targetDeviceIdsCsv TEXT NOT NULL,
+                        targetGroupId TEXT NOT NULL,
+                        createdAtEpochMs INTEGER NOT NULL,
+                        updatedAtEpochMs INTEGER NOT NULL
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS health_alert_state (
+                        deviceId TEXT NOT NULL PRIMARY KEY,
+                        lastAlertKey TEXT NOT NULL,
+                        lastAlertEpochMs INTEGER NOT NULL,
+                        lastSeverity TEXT NOT NULL
+                    )
+                    """.trimIndent()
+                )
+            }
+        }
+
         @Volatile
         private var INSTANCE: FocusSyncDatabase? = null
 
@@ -505,7 +738,7 @@ abstract class FocusSyncDatabase : RoomDatabase() {
                     context.applicationContext,
                     FocusSyncDatabase::class.java,
                     "focussync_offline.db"
-                ).addMigrations(MIGRATION_1_2, MIGRATION_2_3)
+                ).addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
                     .build()
                     .also { INSTANCE = it }
             }

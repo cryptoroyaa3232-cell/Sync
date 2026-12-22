@@ -56,8 +56,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.hapticfeedback.HapticFeedbackType
-import androidx.compose.ui.platform.LocalHapticFeedback
+import com.example.ui.haptics.HapticEvent
+import com.example.ui.haptics.rememberHapticDispatcher
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -86,7 +86,7 @@ fun AppSelectionView(
     modifier: Modifier = Modifier
 ) {
     val isFa = LocalAppLanguage.current == AppLanguage.FA
-    val haptics = LocalHapticFeedback.current
+    val dispatchHaptic = rememberHapticDispatcher()
 
     val selectedPackages = remember {
         mutableStateListOf<String>().apply { addAll(initialSelectedPackages) }
@@ -159,7 +159,7 @@ fun AppSelectionView(
                 modifier = Modifier
                     .clip(RoundedCornerShape(com.example.ui.theme.FocusRadius.sm))
                     .clickable {
-                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        dispatchHaptic(HapticEvent.SELECTION, null)
                         if (allSelected) {
                             selectedPackages.clear()
                             selectedCategories.clear()
@@ -277,21 +277,29 @@ fun AppSelectionView(
                                 contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
                                 horizontalArrangement = Arrangement.spacedBy(16.dp)
                             ) {
-                                items(selectedCategories.toList(), key = { "sel_cat_${it.name}" }) { cat ->
+                                items(
+                                    items = selectedCategories.toList(),
+                                    key = { "sel_cat_${it.name}" },
+                                    contentType = { "selected_cat" }
+                                ) { cat ->
                                     SelectedChipTile(
                                         label = if (isFa) cat.labelFa else cat.labelEn,
                                         onRemove = {
-                                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                            dispatchHaptic(HapticEvent.LIGHT_TAP, null)
                                             selectedCategories.remove(cat)
                                         },
                                         icon = { WellbeingCategoryIcon(category = cat, size = 44.dp) }
                                     )
                                 }
-                                items(selectedAppModels, key = { "sel_app_${it.packageId}" }) { app ->
+                                items(
+                                    items = selectedAppModels,
+                                    key = { "sel_app_${it.packageId}" },
+                                    contentType = { "selected_app" }
+                                ) { app ->
                                     SelectedChipTile(
                                         label = app.label,
                                         onRemove = {
-                                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                            dispatchHaptic(HapticEvent.LIGHT_TAP, null)
                                             selectedPackages.remove(app.packageId)
                                         },
                                         icon = { FocusAppIcon(packageId = app.packageId, label = app.label, size = 44.dp) }
@@ -362,7 +370,7 @@ fun AppSelectionView(
                                             .size(40.dp)
                                             .clip(CircleShape)
                                             .clickable {
-                                                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                dispatchHaptic(HapticEvent.SELECTION, null)
                                                 if (allCatSelected) {
                                                     selectedCategories.remove(category)
                                                     selectedPackages.removeAll(catPackageIds)
@@ -420,7 +428,7 @@ fun AppSelectionView(
                                                 modifier = Modifier
                                                     .fillMaxWidth()
                                                     .clickable {
-                                                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                        dispatchHaptic(HapticEvent.SELECTION, null)
                                                         if (category in selectedCategories) {
                                                             // Expand category into individual selections minus tapped app
                                                             selectedCategories.remove(category)

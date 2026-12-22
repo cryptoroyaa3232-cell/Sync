@@ -63,6 +63,9 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 import com.example.data.model.AppLanguage
 import com.example.data.model.CommandStatus
 import com.example.data.model.CommandType
@@ -136,15 +139,21 @@ fun DevicesScreen(
     var showJoinDialog by remember { mutableStateOf(false) }
     var showGroupDialog by remember { mutableStateOf(false) }
     var renameTarget by remember { mutableStateOf<DeviceRecord?>(null) }
+    var removeTarget by remember { mutableStateOf<DeviceRecord?>(null) }
     var appPickerTarget by remember { mutableStateOf<DeviceRecord?>(null) }
+    val dispatchHaptic = com.example.ui.haptics.rememberHapticDispatcher()
     var showThisDeviceConfig by remember { mutableStateOf(false) }
     var nowMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
 
-    // Refresh live online/offline presence clock every 30 seconds
-    LaunchedEffect(Unit) {
-        while (true) {
-            delay(30_000L)
+    // Refresh live online/offline presence clock every 30s ONLY while screen is STARTED
+    val lifecycleOwner = LocalLifecycleOwner.current
+    LaunchedEffect(lifecycleOwner) {
+        lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
             nowMs = System.currentTimeMillis()
+            while (true) {
+                delay(30_000L)
+                nowMs = System.currentTimeMillis()
+            }
         }
     }
 
@@ -390,7 +399,11 @@ fun DevicesScreen(
                     )
                 }
             } else {
-                items(filteredDevices, key = { it.id }) { dev ->
+                items(
+                    items = filteredDevices,
+                    key = { it.id },
+                    contentType = { "device_card" }
+                ) { dev ->
                     val presence = CrossDeviceEngine.computePresence(dev, nowMs)
                     val lastSeenMs = dev.lastSeenAt?.toDate()?.time ?: dev.lastSyncEpochMs
                     val lastSeenText = CrossDeviceEngine.formatRelativeLastSeen(lastSeenMs, nowMs, isFa)
@@ -527,6 +540,7 @@ fun DevicesScreen(
                                         color = if (dev.locked) tokens.online else tokens.danger,
                                         icon = if (dev.locked) Icons.Rounded.LockOpen else Icons.Rounded.Lock,
                                         onClick = {
+                                            dispatchHaptic(com.example.ui.haptics.HapticEvent.MEDIUM_IMPACT, null)
                                             onSendCommand(
                                                 dev.id,
                                                 if (dev.locked) CommandType.UNLOCK_DEVICE else CommandType.LOCK_DEVICE,
@@ -540,6 +554,7 @@ fun DevicesScreen(
                                     color = tokens.warning,
                                     icon = Icons.Rounded.Block,
                                     onClick = {
+                                        dispatchHaptic(com.example.ui.haptics.HapticEvent.SELECTION, null)
                                         onInspectDeviceApps(dev.id)
                                         appPickerTarget = dev
                                     }
@@ -549,14 +564,21 @@ fun DevicesScreen(
                                     color = tokens.primary,
                                     icon = Icons.Rounded.CenterFocusStrong,
                                     onClick = {
+                                        dispatchHaptic(com.example.ui.haptics.HapticEvent.START, null)
                                         onSendCommand(dev.id, CommandType.START_FOCUS, "25")
                                     }
                                 )
-                                IconButton(onClick = { renameTarget = dev }) {
+                                IconButton(onClick = {
+                                    dispatchHaptic(com.example.ui.haptics.HapticEvent.LIGHT_TAP, null)
+                                    renameTarget = dev
+                                }) {
                                     Icon(Icons.Rounded.Edit, contentDescription = strings.renameDevice, tint = tokens.textSecondary)
                                 }
                                 if (isManager && !isThisDevice) {
-                                    IconButton(onClick = { onRemoveDevice(dev.id) }) {
+                                    IconButton(onClick = {
+                                        dispatchHaptic(com.example.ui.haptics.HapticEvent.WARNING, null)
+                                        removeTarget = dev
+                                    }) {
                                         Icon(Icons.Rounded.Delete, contentDescription = strings.removeDevice, tint = tokens.danger)
                                     }
                                 }
@@ -823,14 +845,47 @@ fun DevicesScreen(
             confirmButton = {
                 Button(
                     onClick = {
-                        if (newName.isNotBlank()) onRenameDevice(target.id, newName)
-                        renameTarget = null
+                        if (newName.isNotBlank()) {
+                            dispatchHaptic(com.example.ui.haptics.HapticEvent.SUCCESS, null)
+                            onRenameDevice(target.id, newName)
+                            renameTarget = null
+                        } else {
+                            dispatchHaptic(com.example.ui.haptics.HapticEvent.ERROR, null)
+                        }
                     },
                     shape = RoundedCornerShape(FocusRadius.pill)
                 ) { Text(strings.save) }
             },
             dismissButton = {
                 TextButton(onClick = { renameTarget = null }) { Text(strings.cancel) }
+            }
+        )
+    }
+
+    removeTarget?.let { target ->
+        AlertDialog(
+            onDismissRequest = { removeTarget = null },
+            shape = RoundedCornerShape(FocusRadius.hero),
+            containerColor = MaterialTheme.colorScheme.surface,
+            title = { Text(if (isFa) "لغو دسترسی دستگاه" else "Remove & Revoke Device") },
+            text = {
+                Text(
+                    if (isFa) "آیا مطمئن هستید که می‌خواهید دسترسی «${target.deviceName}» را لغو و آن را از حساب جدا کنید؟"
+                    else "Are you sure you want to revoke \"${target.deviceName}\" and remove it from this household?"
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        dispatchHaptic(com.example.ui.haptics.HapticEvent.HEAVY_IMPACT, null)
+                        onRemoveDevice(target.id)
+                        removeTarget = null
+                    },
+                    shape = RoundedCornerShape(FocusRadius.pill)
+                ) { Text(if (isFa) "تأیید و لغو" else "Revoke") }
+            },
+            dismissButton = {
+                TextButton(onClick = { removeTarget = null }) { Text(strings.cancel) }
             }
         )
     }

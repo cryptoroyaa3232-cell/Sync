@@ -370,7 +370,11 @@ fun ActiveLimitsView(
                 contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                items(filteredRules, key = { it.id }) { rule ->
+                items(
+                    items = filteredRules,
+                    key = { it.id },
+                    contentType = { "active_limit_rule" }
+                ) { rule ->
                     ActiveLimitRuleCard(
                         rule = rule,
                         apps = installedApps,

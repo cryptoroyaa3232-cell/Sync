@@ -1,21 +1,44 @@
-# Add project specific ProGuard rules here.
-# You can control the set of applied configuration files using the
-# proguardFiles setting in build.gradle.
-#
-# For more details, see
-#   http://developer.android.com/guide/developing/tools/proguard.html
+# Preserve line numbers and annotations for diagnostics & reflection
+-keepattributes *Annotation*,Signature,InnerClasses,EnclosingMethod,SourceFile,LineNumberTable
 
-# If your project uses WebView with JS, uncomment the following
-# and specify the fully qualified class name to the JavaScript interface
-# class:
-#-keepclassmembers class fqcn.of.javascript.interface.for.webview {
-#   public *;
-#}
+# Keep @Keep annotated classes and members (Firestore data models, etc.)
+-keep @androidx.annotation.Keep class * { *; }
+-keepclassmembers class * {
+    @androidx.annotation.Keep *;
+}
 
-# Uncomment this to preserve the line number information for
-# debugging stack traces.
-#-keepattributes SourceFile,LineNumberTable
+# Keep Firestore models used with toObject() / serialization
+-keep @com.google.firebase.firestore.IgnoreExtraProperties class * { *; }
+-keep class com.example.data.model.** { *; }
 
-# If you keep the line number information, uncomment this to
-# hide the original source file name.
-#-renamesourcefileattribute SourceFile
+# Keep Room entities, DAOs, and generated database classes
+-keep class * extends androidx.room.RoomDatabase { *; }
+-keep @androidx.room.Entity class * { *; }
+-keep @androidx.room.Dao interface * { *; }
+-keep class com.example.data.local.** { *; }
+
+# Keep Android enforcement components (AccessibilityService, DeviceAdmin, BroadcastReceivers, Services)
+-keep public class com.example.enforcement.** extends android.app.Service { *; }
+-keep public class com.example.enforcement.** extends android.app.admin.DeviceAdminReceiver { *; }
+-keep public class com.example.enforcement.** extends android.content.BroadcastReceiver { *; }
+-keep public class com.example.enforcement.** extends android.accessibilityservice.AccessibilityService { *; }
+
+# Firebase & Google Play Services / Credential Manager
+-dontwarn com.google.firebase.**
+-dontwarn com.google.android.gms.**
+-keep class androidx.credentials.** { *; }
+
+# OkHttp
+-dontwarn okhttp3.**
+-dontwarn okio.**
+-dontwarn javax.annotation.**
+-dontwarn org.conscrypt.**
+-dontwarn org.openjsse.**
+-dontwarn org.bouncycastle.**
+
+# CameraX & ZXing QR scanner
+-keep class androidx.camera.** { *; }
+-keep class com.google.zxing.** { *; }
+
+# Coroutines
+-dontwarn kotlinx.coroutines.**

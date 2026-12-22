@@ -56,32 +56,33 @@ object FocusBlur {
 }
 
 object FocusMotion {
-    const val FAST_MS = 120
-    const val STANDARD_MS = 190
-    const val CAPSULE_MS = 180
-    const val EMPHASIZED_MS = 240
-    const val SHIMMER_MS = 1000
-    const val PRESS_SCALE = 0.975f
+    const val FAST_MS = 120          // 100-160ms touch & micro feedback
+    const val STANDARD_MS = 190      // 150-220ms state changes
+    const val CAPSULE_MS = 200       // 180-260ms nav transitions
+    const val EMPHASIZED_MS = 260    // 180-280ms cards & sections
+    const val MAJOR_MS = 340         // 300-400ms max major transitions
+    const val SHIMMER_MS = 1150
+    const val PRESS_SCALE = 0.97f
 
-    /** Crisp ease-out curve for quick opacity & color transitions at 120Hz. */
-    val liquidEase = CubicBezierEasing(0.20f, 0.95f, 0.30f, 1f)
+    /** Crisp ease-out curve for quick opacity & color transitions at 60-120Hz. */
+    val liquidEase = CubicBezierEasing(0.20f, 0.92f, 0.30f, 1f)
 
-    /** True high-stiffness spring tuned for zero-jank 120fps settling. */
+    /** High-stiffness critically-damped spring with zero excessive bounce. */
     fun <T> standardSpring(reduceMotion: Boolean): FiniteAnimationSpec<T> =
         if (reduceMotion) snap()
-        else spring(dampingRatio = 0.88f, stiffness = 700f)
+        else spring(dampingRatio = 0.88f, stiffness = 680f)
 
     fun <T> expressiveSpring(reduceMotion: Boolean): FiniteAnimationSpec<T> =
         if (reduceMotion) snap()
-        else spring(dampingRatio = 0.78f, stiffness = 560f)
+        else spring(dampingRatio = 0.82f, stiffness = 540f)
 
     fun <T> pressSpring(reduceMotion: Boolean): FiniteAnimationSpec<T> =
         if (reduceMotion) snap()
-        else spring(dampingRatio = 0.90f, stiffness = 1100f)
+        else spring(dampingRatio = 0.92f, stiffness = 1050f)
 
     fun <T> capsuleSlide(reduceMotion: Boolean): FiniteAnimationSpec<T> =
         if (reduceMotion) snap()
-        else spring(dampingRatio = 0.86f, stiffness = 760f)
+        else spring(dampingRatio = 0.88f, stiffness = 740f)
 
     fun <T> fastTween(reduceMotion: Boolean): FiniteAnimationSpec<T> =
         if (reduceMotion) snap()
@@ -94,4 +95,8 @@ object FocusMotion {
     fun <T> emphasizedTween(reduceMotion: Boolean): FiniteAnimationSpec<T> =
         if (reduceMotion) snap()
         else tween(durationMillis = EMPHASIZED_MS, easing = liquidEase)
+
+    fun <T> majorTween(reduceMotion: Boolean): FiniteAnimationSpec<T> =
+        if (reduceMotion) snap()
+        else tween(durationMillis = MAJOR_MS, easing = liquidEase)
 }

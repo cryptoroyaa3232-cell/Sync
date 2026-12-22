@@ -90,6 +90,13 @@ class UsageMonitor(private val context: Context) {
     private var cachedAppsTimestampMs: Long = 0L
     private val appCacheTtlMs = 10 * 60_000L // 10 minutes — avoids repeated PackageManager IPC scans
 
+    private val usageCacheLock = Any()
+    private var cachedSummary: LocalAppUsageSummary? = null
+    private var cachedSummaryTimestampMs: Long = 0L
+    private var cachedSummaryDayKey: Int = -1
+    private var cachedSummaryIncludesPrevWeek: Boolean = false
+    private val usageSummaryCacheTtlMs = 12_000L // 12 seconds — coalesces concurrent service/UI scans
+
     fun canScheduleExactAlarms(): Boolean {
         return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             try {
@@ -387,7 +394,10 @@ class UsageMonitor(private val context: Context) {
         }
     }
 
-    fun queryTodayUsageSummary(includePreviousWeek: Boolean = true): LocalAppUsageSummary {
+    fun queryTodayUsageSummary(
+        includePreviousWeek: Boolean = true,
+        forceRefresh: Boolean = false
+    ): LocalAppUsageSummary {
         val hasPerm = hasUsageStatsPermission()
         if (!hasPerm) {
             return LocalAppUsageSummary(
@@ -400,10 +410,25 @@ class UsageMonitor(private val context: Context) {
             )
         }
 
+        val nowElapsed = SystemClock.elapsedRealtime()
+        val nowCal = Calendar.getInstance()
+        val todayKey = nowCal.get(Calendar.YEAR) * 1000 + nowCal.get(Calendar.DAY_OF_YEAR)
+        if (!forceRefresh) {
+            synchronized(usageCacheLock) {
+                val cached = cachedSummary
+                val fresh = (nowElapsed - cachedSummaryTimestampMs) in 0L..usageSummaryCacheTtlMs
+                val coversRequest = !includePreviousWeek || cachedSummaryIncludesPrevWeek
+                if (cached != null && fresh && cachedSummaryDayKey == todayKey && coversRequest) {
+                    return cached
+                }
+            }
+        }
+
         return try {
             val usm = context.getSystemService(Context.USAGE_STATS_SERVICE) as UsageStatsManager
-            val now = System.currentTimeMillis()
+            val now = nowCal.timeInMillis
             val cal = Calendar.getInstance().apply {
+                timeInMillis = now
                 set(Calendar.HOUR_OF_DAY, 0)
                 set(Calendar.MINUTE, 0)
                 set(Calendar.SECOND, 0)
@@ -518,7 +543,7 @@ class UsageMonitor(private val context: Context) {
                 }
             }
 
-            LocalAppUsageSummary(
+            val summary = LocalAppUsageSummary(
                 totalMinutesToday = totalMinutes,
                 perAppMinutes = perAppMinutes,
                 perAppLaunches = perAppLaunches,
@@ -531,6 +556,13 @@ class UsageMonitor(private val context: Context) {
                 lastWeekTotalMinutes = lastWeekTotal,
                 nightUsageMinutes = nightUsageMinutes
             )
+            synchronized(usageCacheLock) {
+                cachedSummary = summary
+                cachedSummaryTimestampMs = SystemClock.elapsedRealtime()
+                cachedSummaryDayKey = todayKey
+                cachedSummaryIncludesPrevWeek = includePreviousWeek
+            }
+            summary
         } catch (_: Exception) {
             LocalAppUsageSummary(0L, emptyMap(), emptyMap(), List(24) { 0L }, List(7) { 0L }, true)
         }

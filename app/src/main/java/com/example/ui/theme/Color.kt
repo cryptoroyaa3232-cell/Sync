@@ -94,11 +94,8 @@ data class GlassTokens(
     val hoverBorder: Color,
     val trackColor: Color
 ) {
-    val primaryGradient: Brush
-        get() = Brush.linearGradient(colors = listOf(primary, accent))
-
-    val chartHighlightGradient: Brush
-        get() = Brush.verticalGradient(colors = listOf(primary, accent))
+    val primaryGradient: Brush = Brush.linearGradient(colors = listOf(primary, accent))
+    val chartHighlightGradient: Brush = Brush.verticalGradient(colors = listOf(primary, accent))
 }
 
 typealias FocusTokens = GlassTokens

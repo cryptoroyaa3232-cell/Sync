@@ -43,6 +43,11 @@ data class AppPreferences(
     val batteryProfile: BatteryProfile = BatteryProfile.ECO,
     val reduceMotion: Boolean = false,
     val hapticsEnabled: Boolean = true,
+    val hapticIntensity: com.example.ui.haptics.HapticIntensity = com.example.ui.haptics.HapticIntensity.BALANCED,
+    val hapticsInteractive: Boolean = true,
+    val hapticsOutcome: Boolean = true,
+    val hapticsSharedTime: Boolean = true,
+    val hapticsSync: Boolean = true,
     val motionTierPreference: com.example.ui.theme.MotionTierPreference = com.example.ui.theme.MotionTierPreference.AUTO,
     val blurEnabled: Boolean = true,
     val notificationsEnabled: Boolean = true,
@@ -84,6 +89,11 @@ class LocalPreferencesStore(private val context: Context) {
         val BATTERY_PROFILE = stringPreferencesKey("battery_profile")
         val REDUCE_MOTION = booleanPreferencesKey("reduce_motion")
         val HAPTICS_ENABLED = booleanPreferencesKey("haptics_enabled")
+        val HAPTIC_INTENSITY = stringPreferencesKey("haptic_intensity")
+        val HAPTICS_INTERACTIVE = booleanPreferencesKey("haptics_interactive")
+        val HAPTICS_OUTCOME = booleanPreferencesKey("haptics_outcome")
+        val HAPTICS_SHARED_TIME = booleanPreferencesKey("haptics_shared_time")
+        val HAPTICS_SYNC = booleanPreferencesKey("haptics_sync")
         val MOTION_TIER_PREF = stringPreferencesKey("motion_tier_pref")
         val BLUR_ENABLED = booleanPreferencesKey("blur_enabled")
         val NOTIFICATIONS_ENABLED = booleanPreferencesKey("notifications_enabled")
@@ -128,6 +138,11 @@ class LocalPreferencesStore(private val context: Context) {
             batteryProfile = BatteryProfile.fromRaw(prefs[Keys.BATTERY_PROFILE]),
             reduceMotion = prefs[Keys.REDUCE_MOTION] ?: false,
             hapticsEnabled = prefs[Keys.HAPTICS_ENABLED] ?: true,
+            hapticIntensity = com.example.ui.haptics.HapticIntensity.fromRaw(prefs[Keys.HAPTIC_INTENSITY]),
+            hapticsInteractive = prefs[Keys.HAPTICS_INTERACTIVE] ?: true,
+            hapticsOutcome = prefs[Keys.HAPTICS_OUTCOME] ?: true,
+            hapticsSharedTime = prefs[Keys.HAPTICS_SHARED_TIME] ?: true,
+            hapticsSync = prefs[Keys.HAPTICS_SYNC] ?: true,
             motionTierPreference = com.example.ui.theme.MotionTierPreference.fromRaw(prefs[Keys.MOTION_TIER_PREF]),
             blurEnabled = prefs[Keys.BLUR_ENABLED] ?: true,
             notificationsEnabled = prefs[Keys.NOTIFICATIONS_ENABLED] ?: true,
@@ -172,6 +187,13 @@ class LocalPreferencesStore(private val context: Context) {
 
     suspend fun setLanguage(language: AppLanguage) {
         context.focusSyncDataStore.edit { it[Keys.LANGUAGE] = language.name }
+        runCatching {
+            context.applicationContext
+                .getSharedPreferences(FAST_CACHE_PREFS, Context.MODE_PRIVATE)
+                .edit()
+                .putBoolean(FAST_KEY_IS_FA, language == AppLanguage.FA)
+                .apply()
+        }
     }
 
     suspend fun setThemeMode(themeMode: ThemeMode) {
@@ -192,6 +214,26 @@ class LocalPreferencesStore(private val context: Context) {
 
     suspend fun setHapticsEnabled(enabled: Boolean) {
         context.focusSyncDataStore.edit { it[Keys.HAPTICS_ENABLED] = enabled }
+    }
+
+    suspend fun setHapticIntensity(intensity: com.example.ui.haptics.HapticIntensity) {
+        context.focusSyncDataStore.edit { it[Keys.HAPTIC_INTENSITY] = intensity.name }
+    }
+
+    suspend fun setHapticsInteractive(enabled: Boolean) {
+        context.focusSyncDataStore.edit { it[Keys.HAPTICS_INTERACTIVE] = enabled }
+    }
+
+    suspend fun setHapticsOutcome(enabled: Boolean) {
+        context.focusSyncDataStore.edit { it[Keys.HAPTICS_OUTCOME] = enabled }
+    }
+
+    suspend fun setHapticsSharedTime(enabled: Boolean) {
+        context.focusSyncDataStore.edit { it[Keys.HAPTICS_SHARED_TIME] = enabled }
+    }
+
+    suspend fun setHapticsSync(enabled: Boolean) {
+        context.focusSyncDataStore.edit { it[Keys.HAPTICS_SYNC] = enabled }
     }
 
     suspend fun setMotionTierPreference(pref: com.example.ui.theme.MotionTierPreference) {
@@ -335,5 +377,18 @@ class LocalPreferencesStore(private val context: Context) {
             add(java.util.Calendar.DAY_OF_YEAR, -1)
         }
         return SimpleDateFormat("yyyy-MM-dd", Locale.US).format(cal.time)
+    }
+
+    companion object {
+        private const val FAST_CACHE_PREFS = "focus_fast_cache"
+        private const val FAST_KEY_IS_FA = "is_fa"
+
+        fun readCachedIsFa(context: Context): Boolean {
+            return runCatching {
+                context.applicationContext
+                    .getSharedPreferences(FAST_CACHE_PREFS, Context.MODE_PRIVATE)
+                    .getBoolean(FAST_KEY_IS_FA, true)
+            }.getOrDefault(true)
+        }
     }
 }

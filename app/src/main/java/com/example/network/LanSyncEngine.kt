@@ -24,6 +24,7 @@ import com.example.security.ParentPinManager
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -106,6 +107,7 @@ class LanSyncEngine(private val context: Context) {
     private var nsdRegistrationListener: NsdManager.RegistrationListener? = null
     private var nsdDiscoveryListener: NsdManager.DiscoveryListener? = null
     private var multicastLock: WifiManager.MulticastLock? = null
+    private var multicastReleaseJob: Job? = null
     private var networkCallback: ConnectivityManager.NetworkCallback? = null
     private var activeCallbackScope: CoroutineScope? = null
 
@@ -198,6 +200,12 @@ class LanSyncEngine(private val context: Context) {
                         setReferenceCounted(false)
                         acquire()
                     }
+                    // Release MulticastLock after a bounded burst so Wi-Fi can return to DTIM sleep
+                    multicastReleaseJob?.cancel()
+                    multicastReleaseJob = scope.launch(Dispatchers.IO) {
+                        delay(MULTICAST_BURST_MS)
+                        releaseMulticastLock()
+                    }
                 }
                 val mgr = (nsdManager ?: context.getSystemService(Context.NSD_SERVICE) as? NsdManager) ?: return@launch
                 nsdManager = mgr
@@ -234,10 +242,16 @@ class LanSyncEngine(private val context: Context) {
     }
 
     fun stopDiscovery() {
+        multicastReleaseJob?.cancel()
+        multicastReleaseJob = null
         runCatching {
             nsdDiscoveryListener?.let { nsdManager?.stopServiceDiscovery(it) }
         }
         nsdDiscoveryListener = null
+        releaseMulticastLock()
+    }
+
+    private fun releaseMulticastLock() {
         runCatching {
             if (multicastLock?.isHeld == true) multicastLock?.release()
         }
@@ -881,6 +895,7 @@ class LanSyncEngine(private val context: Context) {
 
     companion object {
         private const val TAG = "LanSyncEngine"
+        private const val MULTICAST_BURST_MS = 20_000L
         const val DEFAULT_PORT = 47831
         const val SERVICE_TYPE = "_focussync._tcp."
 

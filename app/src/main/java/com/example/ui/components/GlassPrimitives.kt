@@ -3,7 +3,6 @@ package com.example.ui.components
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
@@ -12,7 +11,6 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Column
@@ -22,31 +20,37 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.composed
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
-import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.compositeOver
+import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.example.ui.theme.FocusBackdropState
 import com.example.ui.theme.FocusBlur
 import com.example.ui.theme.FocusMotion
 import com.example.ui.theme.FocusRadius
+import com.example.ui.theme.GlassRenderingMode
 import com.example.ui.theme.GlassTier
 import com.example.ui.theme.GlassTokens
 import com.example.ui.theme.LocalBackdropState
 import com.example.ui.theme.LocalBlurEnabled
+import com.example.ui.theme.LocalGlassRenderingMode
 import com.example.ui.theme.LocalGlassTokens
+import com.example.ui.theme.LocalMotionTier
 import com.example.ui.theme.LocalReduceMotion
+import com.example.ui.theme.MotionTier
 
 /**
- * High-speed pass-through modifier (replaces offscreen GraphicsLayer recording that dropped FPS to ~20).
+ * Lightweight pass-through modifier avoiding expensive offscreen GraphicsLayer recording.
  */
 fun Modifier.backdropSource(
     backdropState: FocusBackdropState,
@@ -55,7 +59,8 @@ fun Modifier.backdropSource(
 ): Modifier = this
 
 /**
- * Disabled live GPU RenderEffect blur so 120Hz scrolling stays lock-steady with zero frame drops.
+ * Intentionally empty — Adaptive Tinted Surfaces replace heavy real-time RenderEffect blur
+ * to guarantee smooth 60/120Hz scrolling without GPU stall frames.
  */
 @Composable
 fun DynamicBlurBackdrop(
@@ -63,40 +68,34 @@ fun DynamicBlurBackdrop(
     modifier: Modifier = Modifier,
     enabled: Boolean = LocalBlurEnabled.current,
     backdropState: FocusBackdropState? = LocalBackdropState.current
-) {
-    // Intentionally empty for 120 FPS performance.
-}
+) = Unit
 
 /**
- * Lightweight zero-overhead press modifier (ripple provides instant 120 FPS feedback
- * without spawning dozens of animateFloatAsState / graphicsLayer coroutines per screen).
+ * Unified GPU-only tactile press scale modifier calibrated to FocusMotion and MotionTier.
  */
 fun Modifier.pressableScale(
     interactionSource: MutableInteractionSource,
     reduceMotion: Boolean,
     targetScale: Float = FocusMotion.PRESS_SCALE
-): Modifier = this
+): Modifier = if (reduceMotion) this else pressScaleFeedback(interactionSource, targetScale)
 
 /**
- * Solid high-contrast fill brush cached cheaply for 120 FPS rendering.
+ * Zero-gradient SolidColor fill brush for crisp high-contrast surfaces.
  */
 fun glassFillBrush(tokens: GlassTokens, tier: GlassTier): Brush {
     val solid = when (tier) {
-        GlassTier.NONE -> tokens.glassSurface
-        GlassTier.SUBTLE -> tokens.glassSurface
+        GlassTier.NONE, GlassTier.SUBTLE -> tokens.glassSurface
         GlassTier.MEDIUM -> tokens.tileSurface
         GlassTier.STRONG -> tokens.glassStrongFill
     }
-    return Brush.verticalGradient(listOf(solid, solid))
+    return SolidColor(solid)
 }
 
 /**
- * Crisp 1dp hairline border brush matching the Obsidian-Slate palette.
+ * Zero-gradient crisp hairline border brush.
  */
-fun specularBorderBrush(tokens: GlassTokens, accentBorderColor: Color? = null): Brush {
-    val color = accentBorderColor ?: tokens.glassBorder
-    return Brush.verticalGradient(listOf(color, color))
-}
+fun specularBorderBrush(tokens: GlassTokens, accentBorderColor: Color? = null): Brush =
+    SolidColor(accentBorderColor ?: tokens.glassBorder)
 
 /**
  * Lightweight flat background canvas (eliminates 3 full-screen radial gradient passes per frame).
@@ -116,7 +115,9 @@ fun GlassAmbientCanvas(
 }
 
 /**
- * Fast 120 FPS layered card surface: flat solid fill, crisp 1dp hairline border, zero blur/shadow overdraw.
+ * Adaptive layered card surface:
+ * - ADAPTIVE_TINT (FULL/BALANCED tiers): refined tinted glass fill + crisp highlight rim, zero blur stalls.
+ * - FLAT_SOLID (LITE/ReduceMotion/PowerSaver/Thermal): flat solid surface + simple hairline border.
  */
 @Composable
 fun GlassCardSurface(
@@ -132,13 +133,37 @@ fun GlassCardSurface(
 ) {
     val tokens = LocalGlassTokens.current
     val reduceMotion = LocalReduceMotion.current
-    val shape: Shape = RoundedCornerShape(cornerRadius)
-    val fillColor = when (tier) {
+    val renderingMode = LocalGlassRenderingMode.current
+    val shape: Shape = remember(cornerRadius) { RoundedCornerShape(cornerRadius) }
+
+    val baseFill = when (tier) {
         GlassTier.NONE, GlassTier.SUBTLE -> tokens.glassSurface
         GlassTier.MEDIUM -> tokens.tileSurface
         GlassTier.STRONG -> tokens.glassStrongFill
     }
-    val borderColor = accentBorderColor ?: tokens.glassBorder
+    val fillColor = remember(renderingMode, tokens, tier, baseFill) {
+        if (renderingMode == GlassRenderingMode.ADAPTIVE_TINT && tier != GlassTier.NONE) {
+            val tintAlpha = when (tier) {
+                GlassTier.SUBTLE -> if (tokens.isDark) 0.045f else 0.025f
+                GlassTier.MEDIUM -> if (tokens.isDark) 0.075f else 0.04f
+                GlassTier.STRONG -> if (tokens.isDark) 0.11f else 0.055f
+                GlassTier.NONE -> 0f
+            }
+            tokens.primary.copy(alpha = tintAlpha).compositeOver(baseFill)
+        } else {
+            baseFill
+        }
+    }
+    val borderColor = remember(renderingMode, tokens, accentBorderColor, tier) {
+        when {
+            accentBorderColor != null -> accentBorderColor
+            renderingMode == GlassRenderingMode.ADAPTIVE_TINT && tier != GlassTier.NONE -> {
+                val rimAlpha = if (tokens.isDark) 0.20f else 0.14f
+                tokens.glassHighlight.copy(alpha = rimAlpha).compositeOver(tokens.glassBorder)
+            }
+            else -> tokens.glassBorder
+        }
+    }
 
     val baseMod = if (onClick != null) {
         val interactionSource = remember { MutableInteractionSource() }
@@ -167,7 +192,8 @@ fun GlassCardSurface(
 }
 
 /**
- * Animated slate shimmer placeholder for loading states, automatically static under Reduce Motion.
+ * Animated slate shimmer placeholder using drawWithCache + translation (zero per-frame Brush alloc).
+ * Automatically static under Reduce Motion or MotionTier.LITE.
  */
 @Composable
 fun GlassShimmerBox(
@@ -176,11 +202,12 @@ fun GlassShimmerBox(
 ) {
     val tokens = LocalGlassTokens.current
     val reduceMotion = LocalReduceMotion.current
+    val tier = LocalMotionTier.current
     val base = if (tokens.isDark) Color(0xFF1C2330) else Color(0xFFE5EAF0)
     val highlight = if (tokens.isDark) Color(0xFF283244) else Color(0xFFF3F6FA)
-    val shape = RoundedCornerShape(cornerRadius)
+    val shape = remember(cornerRadius) { RoundedCornerShape(cornerRadius) }
 
-    if (reduceMotion) {
+    if (reduceMotion || tier == MotionTier.LITE) {
         Box(
             modifier = modifier
                 .clip(shape)
@@ -190,9 +217,9 @@ fun GlassShimmerBox(
     }
 
     val transition = rememberInfiniteTransition(label = "glass_shimmer")
-    val offsetX by transition.animateFloat(
-        initialValue = -300f,
-        targetValue = 900f,
+    val progressState = transition.animateFloat(
+        initialValue = -0.6f,
+        targetValue = 1.6f,
         animationSpec = infiniteRepeatable(
             animation = tween(durationMillis = FocusMotion.SHIMMER_MS, easing = LinearEasing),
             repeatMode = RepeatMode.Restart
@@ -203,12 +230,21 @@ fun GlassShimmerBox(
     Box(
         modifier = modifier
             .clip(shape)
-            .background(
-                brush = Brush.linearGradient(
-                    colors = listOf(base, highlight, base),
-                    start = Offset(offsetX - 240f, 0f),
-                    end = Offset(offsetX + 240f, 180f)
+            .drawWithCache {
+                val w = size.width.coerceAtLeast(1f)
+                val band = w * 0.7f
+                val brush = Brush.linearGradient(
+                    colors = listOf(Color.Transparent, highlight, Color.Transparent),
+                    start = Offset.Zero,
+                    end = Offset(band, size.height * 0.35f)
                 )
-            )
+                onDrawBehind {
+                    drawRect(base)
+                    val tx = (progressState.value - 0.35f) * w
+                    withTransform({ translate(left = tx, top = 0f) }) {
+                        drawRect(brush = brush, topLeft = Offset.Zero, size = Size(band, size.height))
+                    }
+                }
+            }
     )
 }

@@ -207,6 +207,49 @@ object CrossDeviceEngine {
     }
 
     /**
+     * Represents a contiguous active usage window `[startMs, endMs)` on a single device.
+     */
+    data class UsageIntervalMs(
+        val startMs: Long,
+        val endMs: Long
+    )
+
+    /**
+     * Computes the exact union of active usage intervals across any number of devices so
+     * simultaneous multi-device usage is NEVER double-deducted (1 real elapsed minute = 1 minute).
+     */
+    fun mergeActiveIntervalsMs(intervals: List<UsageIntervalMs>): List<UsageIntervalMs> {
+        val valid = intervals
+            .filter { it.endMs > it.startMs }
+            .sortedBy { it.startMs }
+        if (valid.isEmpty()) return emptyList()
+        val merged = ArrayList<UsageIntervalMs>(valid.size)
+        var currentStart = valid[0].startMs
+        var currentEnd = valid[0].endMs
+        for (i in 1 until valid.size) {
+            val next = valid[i]
+            if (next.startMs <= currentEnd) {
+                if (next.endMs > currentEnd) currentEnd = next.endMs
+            } else {
+                merged.add(UsageIntervalMs(currentStart, currentEnd))
+                currentStart = next.startMs
+                currentEnd = next.endMs
+            }
+        }
+        merged.add(UsageIntervalMs(currentStart, currentEnd))
+        return merged
+    }
+
+    /**
+     * Total deduplicated shared-quota consumption in whole minutes across all devices.
+     */
+    fun deduplicatedSharedMinutes(intervals: List<UsageIntervalMs>): Long {
+        val merged = mergeActiveIntervalsMs(intervals)
+        val totalMs = merged.sumOf { (it.endMs - it.startMs).coerceAtLeast(0L) }
+        return totalMs / 60_000L
+    }
+
+    /**
      * Deterministic Hybrid-Logical-Clock conflict resolver for bidirectional cross-device sync:
      * 1) Higher logical version wins
      * 2) On equal version, newer client timestamp wins

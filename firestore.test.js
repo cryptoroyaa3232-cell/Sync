@@ -289,3 +289,127 @@ test("Focus session terminal state lock prevents modifying completed session", a
       })
   );
 });
+
+test("Governance rules enforce timeRequests cap, manager-only approval, and append-only ledger", async () => {
+  const manager = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const member = testEnv.authenticatedContext(BOB_UID).firestore();
+  const past = new Date(Date.now() - 5000);
+  const hhId = "hh_gov_1";
+
+  await assertSucceeds(
+    manager.collection("households").doc(hhId).set({
+      name: "Family",
+      ownerUid: ALICE_UID,
+      memberUids: [ALICE_UID, BOB_UID],
+      managerUids: [ALICE_UID],
+      createdAt: past,
+      updatedAt: past,
+    })
+  );
+
+  // Member can create valid PENDING request (<= 120m)
+  const reqRef = member.collection("households").doc(hhId).collection("timeRequests").doc("tr_1");
+  await assertSucceeds(
+    reqRef.set({
+      householdId: hhId,
+      requesterUid: BOB_UID,
+      requesterDeviceId: "dev_bob",
+      requesterDeviceName: "Kid Phone",
+      requestedMinutes: 30,
+      reason: "Homework",
+      status: "PENDING",
+      targetPackageId: "",
+      targetAppLabel: "",
+      createdAtEpochMs: Date.now() - 4000,
+      expiresAtEpochMs: Date.now() + 3600000,
+      idempotencyKey: "idem_1",
+      createdAt: past,
+    })
+  );
+
+  // Over-cap (> 120m) denied
+  await assertFails(
+    member.collection("households").doc(hhId).collection("timeRequests").doc("tr_over").set({
+      householdId: hhId,
+      requesterUid: BOB_UID,
+      requesterDeviceId: "dev_bob",
+      requestedMinutes: 121,
+      status: "PENDING",
+      createdAtEpochMs: Date.now() - 4000,
+      expiresAtEpochMs: Date.now() + 3600000,
+      idempotencyKey: "idem_over",
+      createdAt: past,
+    })
+  );
+
+  // Member cannot self-approve
+  await assertFails(
+    reqRef.update({
+      status: "APPROVED",
+      decidedByUid: BOB_UID,
+      decidedAtEpochMs: Date.now() - 1000,
+      decidedAt: past,
+    })
+  );
+
+  // Manager approves once
+  await assertSucceeds(
+    manager.collection("households").doc(hhId).collection("timeRequests").doc("tr_1").update({
+      status: "APPROVED",
+      decidedByUid: ALICE_UID,
+      decidedByDeviceId: "dev_alice",
+      decisionNote: "OK",
+      transactionId: "tx_1",
+      decidedAtEpochMs: Date.now() - 1000,
+      decidedAt: past,
+    })
+  );
+
+  // Append-only ledger: manager creates, nobody can edit/delete, member cannot spoof approval
+  const ledgerRef = manager.collection("households").doc(hhId).collection("timeLedger").doc("led_1");
+  await assertSucceeds(
+    ledgerRef.set({
+      householdId: hhId,
+      eventType: "REQUEST_APPROVED",
+      actorUid: ALICE_UID,
+      actorRole: "MANAGER",
+      previousBalanceMinutes: 60,
+      deltaMinutes: 30,
+      newBalanceMinutes: 90,
+      reason: "OK",
+      eventEpochMs: Date.now() - 1000,
+      serverTimestamp: past,
+    })
+  );
+  await assertFails(ledgerRef.update({ deltaMinutes: 999 }));
+  await assertFails(ledgerRef.delete());
+  await assertFails(
+    member.collection("households").doc(hhId).collection("timeLedger").doc("led_spoof").set({
+      householdId: hhId,
+      eventType: "REQUEST_APPROVED",
+      actorUid: BOB_UID,
+      actorRole: "MEMBER",
+      previousBalanceMinutes: 60,
+      deltaMinutes: 30,
+      newBalanceMinutes: 90,
+      eventEpochMs: Date.now() - 1000,
+      serverTimestamp: past,
+    })
+  );
+
+  // Cannot create spoofed system preset profile
+  await assertFails(
+    member.collection("households").doc(hhId).collection("ruleProfiles").doc("rp_bad").set({
+      householdId: hhId,
+      name: "Spoof",
+      isSystemPreset: true,
+      version: 1,
+      enabled: true,
+      policiesJson: "[]",
+      targetDeviceIds: [],
+      createdAt: past,
+      updatedAt: past,
+    })
+  );
+});
+

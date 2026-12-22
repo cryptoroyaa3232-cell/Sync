@@ -130,6 +130,20 @@ fun FocusScreen(
         }
     }
 
+    var prevActiveSessionId by remember { mutableStateOf<String?>(null) }
+    androidx.compose.runtime.LaunchedEffect(activeSession?.id, completedSessions) {
+        val prevId = prevActiveSessionId
+        prevActiveSessionId = activeSession?.id
+        if (prevId != null && activeSession?.id != prevId) {
+            val finished = completedSessions.firstOrNull {
+                it.id == prevId && it.status == FocusSessionStatus.COMPLETED.name
+            }
+            if (finished != null) {
+                haptics.complete(dedupeKey = "focus_complete_${finished.id}")
+            }
+        }
+    }
+
     var focusMode by remember { mutableStateOf(FocusModeType.POMODORO) }
     var selectedDuration by remember { mutableLongStateOf(25L) }
     var sessionTitle by remember { mutableStateOf("") }
@@ -434,7 +448,7 @@ fun FocusScreen(
 
                         Button(
                             onClick = {
-                                haptics.success()
+                                haptics.start()
                                 val blocked = policies.filter { it.enabled }.map { it.packageId }
                                 val devIds = if (crossDevice) devices.map { it.id } else emptyList()
                                 val defaultLabel = if (isFa) focusMode.labelFa else focusMode.labelEn
@@ -471,7 +485,7 @@ fun FocusScreen(
                         ) {
                             Button(
                                 onClick = {
-                                    haptics.tap()
+                                    if (isPaused) haptics.resume() else haptics.pause()
                                     onUpdateSessionStatus(
                                         activeSession,
                                         if (isPaused) FocusSessionStatus.ACTIVE else FocusSessionStatus.PAUSED
@@ -503,7 +517,7 @@ fun FocusScreen(
                             }
                             OutlinedButton(
                                 onClick = {
-                                    haptics.tap()
+                                    if (activeSession.strictMode) haptics.warning() else haptics.impact()
                                     if (activeSession.strictMode) showStrictEndDialog = true
                                     else onUpdateSessionStatus(activeSession, FocusSessionStatus.CANCELLED)
                                 },

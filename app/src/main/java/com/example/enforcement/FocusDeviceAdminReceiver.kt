@@ -6,9 +6,6 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import com.example.data.local.LocalPreferencesStore
-import com.example.data.model.AppLanguage
-import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.runBlocking
 
 /**
  * Lightweight Device Admin receiver that prevents quick accidental or unauthorized uninstallation
@@ -18,9 +15,7 @@ import kotlinx.coroutines.runBlocking
 class FocusDeviceAdminReceiver : DeviceAdminReceiver() {
 
     override fun onDisableRequested(context: Context, intent: Intent): CharSequence {
-        val isFa = runCatching {
-            runBlocking { LocalPreferencesStore(context).preferencesFlow.first().language == AppLanguage.FA }
-        }.getOrDefault(true)
+        val isFa = LocalPreferencesStore.readCachedIsFa(context)
         return if (isFa) {
             "غیرفعال کردن محافظ حذف باعث می‌شود امکان حذف سریع برنامه Focus وجود داشته باشد."
         } else {

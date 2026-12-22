@@ -57,9 +57,7 @@ import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
@@ -118,7 +116,7 @@ fun OneUiWheelPicker(
     testTagPrefix: String = "wheel"
 ) {
     val tokens = LocalGlassTokens.current
-    val haptics = LocalHapticFeedback.current
+    val haptics = rememberFocusHaptics()
     val density = LocalDensity.current
     val scope = rememberCoroutineScope()
 
@@ -154,7 +152,7 @@ fun OneUiWheelPicker(
             .collect { centeredIdx ->
                 val newVal = safeValues[centeredIdx]
                 if (newVal != selectedValue) {
-                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    haptics.tick()
                     onValueSelected(newVal)
                 }
             }
@@ -281,7 +279,7 @@ fun OneUiDurationPickerSheet(
     val tokens = LocalGlassTokens.current
     val strings = LocalAppStrings.current
     val isFa = LocalAppLanguage.current == AppLanguage.FA
-    val haptics = LocalHapticFeedback.current
+    val haptics = rememberFocusHaptics()
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val sheetBg = MaterialTheme.colorScheme.surfaceContainerLow
 
@@ -410,7 +408,7 @@ fun OneUiDurationPickerSheet(
                     }
                     Surface(
                         onClick = {
-                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            haptics.tick()
                             hours = (preset / 60L).toInt().coerceIn(0, 12)
                             minutes = (preset % 60L).toInt().coerceIn(0, 59)
                         },
@@ -436,7 +434,7 @@ fun OneUiDurationPickerSheet(
 
                 Surface(
                     onClick = {
-                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        haptics.tick()
                         fineStep = !fineStep
                         if (!fineStep) minutes = (minutes / 5) * 5
                     },
@@ -494,7 +492,7 @@ fun OneUiTimeRangeSheet(
     val strings = LocalAppStrings.current
     val isFa = LocalAppLanguage.current == AppLanguage.FA
     val reduceMotion = LocalReduceMotion.current
-    val haptics = LocalHapticFeedback.current
+    val haptics = rememberFocusHaptics()
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val sheetBg = MaterialTheme.colorScheme.surfaceContainerLow
 
@@ -563,7 +561,7 @@ fun OneUiTimeRangeSheet(
                     minutesOfDay = startMin,
                     selected = editingStart,
                     onClick = {
-                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        haptics.tick()
                         editingStart = true
                     },
                     tag = "range_select_start",
@@ -574,7 +572,7 @@ fun OneUiTimeRangeSheet(
                     minutesOfDay = endMin,
                     selected = !editingStart,
                     onClick = {
-                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        haptics.tick()
                         editingStart = false
                     },
                     tag = "range_select_end",
@@ -677,7 +675,7 @@ fun OneUiTimeRangeSheet(
                         val active = startMin == preset.startMin && endMin == preset.endMin
                         Surface(
                             onClick = {
-                                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                haptics.tick()
                                 startMin = preset.startMin
                                 endMin = preset.endMin
                             },
@@ -730,7 +728,7 @@ fun OneUiTimeRangeSheet(
                                 .size(48.dp)
                                 .clip(CircleShape)
                                 .clickable {
-                                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    haptics.tick()
                                     val next = daysMask xor bit
                                     if (next != 0) daysMask = next
                                 }

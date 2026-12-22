@@ -146,7 +146,11 @@ class OfflineModeRobolectricTest {
         sqlite.close()
 
         val roomDb = Room.databaseBuilder(context, FocusSyncDatabase::class.java, dbName)
-            .addMigrations(FocusSyncDatabase.MIGRATION_1_2)
+            .addMigrations(
+                FocusSyncDatabase.MIGRATION_1_2,
+                FocusSyncDatabase.MIGRATION_2_3,
+                FocusSyncDatabase.MIGRATION_3_4
+            )
             .allowMainThreadQueries()
             .build()
 
@@ -517,5 +521,70 @@ class OfflineModeRobolectricTest {
         assertTrue(offlineRes.isBlocked)
         assertEquals(BlockReason.DAILY_LIMIT, offlineRes.reason)
         assertEquals(0L, offlineRes.remainingMinutes)
+    }
+
+    @Test
+    fun migration3To4_preservesExistingRowsAndAddsGovernanceTables(): Unit = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val dbName = "test_migration_v3_v4.db"
+        context.deleteDatabase(dbName)
+        val dbFile = context.getDatabasePath(dbName)
+        dbFile.parentFile?.mkdirs()
+
+        val sqlite = SQLiteDatabase.openOrCreateDatabase(dbFile, null)
+        sqlite.execSQL(
+            """
+            CREATE TABLE cached_policies (
+                policyId TEXT NOT NULL PRIMARY KEY, packageId TEXT NOT NULL, appLabel TEXT NOT NULL,
+                category TEXT NOT NULL, listType TEXT NOT NULL, dailyLimitMinutes INTEGER NOT NULL,
+                weeklyLimitMinutes INTEGER NOT NULL, sharedQuota INTEGER NOT NULL,
+                maxLaunchesPerDay INTEGER NOT NULL, minCooldownMinutes INTEGER NOT NULL,
+                breakIntervalMinutes INTEGER NOT NULL, breakDurationMinutes INTEGER NOT NULL,
+                scheduleStartMin INTEGER NOT NULL, scheduleEndMin INTEGER NOT NULL,
+                scheduleDaysMask INTEGER NOT NULL, holidayExempt INTEGER NOT NULL,
+                strictLocked INTEGER NOT NULL, enabled INTEGER NOT NULL, version INTEGER NOT NULL,
+                updatedAtEpochMs INTEGER NOT NULL, syncStatus TEXT NOT NULL, localModifiedAtMs INTEGER NOT NULL,
+                targetDeviceIdsCsv TEXT NOT NULL, targetGroupId TEXT NOT NULL,
+                updatedByDeviceId TEXT NOT NULL, mutationId TEXT NOT NULL,
+                isDeleted INTEGER NOT NULL, clientUpdatedAtEpochMs INTEGER NOT NULL
+            )
+            """.trimIndent()
+        )
+        sqlite.execSQL(
+            """
+            INSERT INTO cached_policies VALUES (
+                'pol_v3', 'com.instagram.android', 'Instagram', 'SOCIAL', 'LIMITED',
+                30, 210, 1, 5, 5, 20, 5, 0, 1439, 127, 0, 0, 1, 4, 1700000000000,
+                'SYNCED', 0, '', '', 'dev_1', 'mut_1', 0, 1700000000000
+            )
+            """.trimIndent()
+        )
+        sqlite.execSQL("CREATE TABLE cached_quotas (quotaKey TEXT NOT NULL PRIMARY KEY, dateKey TEXT NOT NULL, packageId TEXT NOT NULL, consumedMinutes INTEGER NOT NULL, reservedMinutes INTEGER NOT NULL, consumedLaunches INTEGER NOT NULL, updatedAtEpochMs INTEGER NOT NULL, reservedExpiryEpochMs INTEGER NOT NULL, localConsumedMinutes INTEGER NOT NULL, deviceId TEXT NOT NULL)")
+        sqlite.execSQL("CREATE TABLE pending_usage_events (idempotencyKey TEXT NOT NULL PRIMARY KEY, sessionId TEXT NOT NULL, deviceId TEXT NOT NULL, packageId TEXT NOT NULL, dateKey TEXT NOT NULL, durationSeconds INTEGER NOT NULL, monotonicElapsedMs INTEGER NOT NULL, launchCount INTEGER NOT NULL, hourOfDay INTEGER NOT NULL, createdAtEpochMs INTEGER NOT NULL)")
+        sqlite.execSQL("CREATE TABLE local_tamper_events (localId INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, eventType TEXT NOT NULL, deviceId TEXT NOT NULL, detail TEXT NOT NULL, severity TEXT NOT NULL, createdAtEpochMs INTEGER NOT NULL, synced INTEGER NOT NULL)")
+        sqlite.execSQL("CREATE TABLE cached_focus_sessions (sessionId TEXT NOT NULL PRIMARY KEY, title TEXT NOT NULL, durationMinutes INTEGER NOT NULL, remainingSeconds INTEGER NOT NULL, status TEXT NOT NULL, blockedPackagesCsv TEXT NOT NULL, allowedEssentialsCsv TEXT NOT NULL, strictMode INTEGER NOT NULL, crossDevice INTEGER NOT NULL, participatingDeviceIdsCsv TEXT NOT NULL, startedAtEpochMs INTEGER NOT NULL, endsAtEpochMs INTEGER NOT NULL, pendingSync INTEGER NOT NULL, updatedAtEpochMs INTEGER NOT NULL)")
+        sqlite.execSQL("CREATE TABLE pending_override_logs (localId INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, packageId TEXT NOT NULL, durationMinutes INTEGER NOT NULL, reason TEXT NOT NULL, deviceId TEXT NOT NULL, createdAtEpochMs INTEGER NOT NULL, synced INTEGER NOT NULL)")
+        sqlite.execSQL("CREATE TABLE local_usage_snapshots (dateKey TEXT NOT NULL PRIMARY KEY, totalMinutes INTEGER NOT NULL, perAppMinutesJson TEXT NOT NULL, hourlyMinutesCsv TEXT NOT NULL, breakAdherencePct INTEGER NOT NULL, updatedAtEpochMs INTEGER NOT NULL)")
+        sqlite.execSQL("CREATE TABLE sync_metadata (key TEXT NOT NULL PRIMARY KEY, lastSuccessfulSyncEpochMs INTEGER NOT NULL, lastSyncError TEXT, lastPolicyVersion INTEGER NOT NULL)")
+        sqlite.version = 3
+        sqlite.close()
+
+        val roomDb = Room.databaseBuilder(context, FocusSyncDatabase::class.java, dbName)
+            .addMigrations(FocusSyncDatabase.MIGRATION_3_4)
+            .allowMainThreadQueries()
+            .build()
+
+        assertEquals("Instagram", roomDb.policyDao().getById("pol_v3")?.appLabel)
+        assertEquals(0, roomDb.timeRequestDao().observeAll().first().size)
+        assertEquals(0, roomDb.timeLedgerDao().getAll().size)
+        assertEquals(0, roomDb.ruleProfileDao().getAll().size)
+
+        roomDb.healthAlertStateDao().upsert(
+            com.example.data.local.HealthAlertStateEntity("dev_1", "k1", 100L, "WARNING")
+        )
+        assertEquals("k1", roomDb.healthAlertStateDao().getByDevice("dev_1")?.lastAlertKey)
+
+        roomDb.close()
+        context.deleteDatabase(dbName)
     }
 }

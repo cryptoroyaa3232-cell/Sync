@@ -372,11 +372,19 @@ fun ScreenTimeGoalArc(
         animationSpec = FocusMotion.emphasizedTween(reduceMotion),
         label = "goal_arc_progress"
     )
-    val activeBrush = when {
-        arcColor != null -> Brush.horizontalGradient(listOf(arcColor, arcColor))
-        clamped >= 1f -> Brush.horizontalGradient(listOf(tokens.danger, tokens.warning))
-        clamped >= 0.85f -> Brush.horizontalGradient(listOf(tokens.warning, tokens.accent))
-        else -> Brush.horizontalGradient(listOf(tokens.primary, tokens.accent))
+    val tierBucket = when {
+        arcColor != null -> -1
+        clamped >= 1f -> 2
+        clamped >= 0.85f -> 1
+        else -> 0
+    }
+    val activeBrush = remember(arcColor, tierBucket, tokens) {
+        when (tierBucket) {
+            -1 -> androidx.compose.ui.graphics.SolidColor(arcColor!!)
+            2 -> Brush.horizontalGradient(listOf(tokens.danger, tokens.warning))
+            1 -> Brush.horizontalGradient(listOf(tokens.warning, tokens.accent))
+            else -> Brush.horizontalGradient(listOf(tokens.primary, tokens.accent))
+        }
     }
 
     Canvas(modifier = modifier) {

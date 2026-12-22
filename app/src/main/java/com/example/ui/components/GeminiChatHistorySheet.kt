@@ -30,6 +30,7 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -97,13 +98,20 @@ fun GeminiChatHistorySheet(
                     modifier = Modifier.padding(vertical = 20.dp)
                 )
             } else {
+                val sortedSessions = remember(sessions) {
+                    sessions.sortedByDescending { it.updatedAtMs }
+                }
                 LazyColumn(
                     modifier = Modifier
                         .fillMaxWidth()
                         .heightIn(max = 380.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    items(sessions.sortedByDescending { it.updatedAtMs }, key = { it.id }) { session ->
+                    items(
+                        items = sortedSessions,
+                        key = { it.id },
+                        contentType = { "chat_session_row" }
+                    ) { session ->
                         val active = session.id == activeSessionId
                         Surface(
                             shape = RoundedCornerShape(FocusRadius.md),
