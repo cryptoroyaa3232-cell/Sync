@@ -92,7 +92,15 @@ tailrec fun Context?.findActivity(): Activity? = when (this) {
 }
 
 private fun resolveWebClientId(context: Context): String = runCatching {
-    context.getString(R.string.default_web_client_id)
+    // Google Services generates this resource only when a valid google-services.json
+    // containing a Web OAuth client is present. Resolve it dynamically so the app
+    // can still compile in offline/unconfigured builds without removing Google Sign-In.
+    val resourceId = context.resources.getIdentifier(
+        "default_web_client_id",
+        "string",
+        context.packageName
+    )
+    if (resourceId == 0) "" else context.getString(resourceId)
 }.getOrDefault("")
 
 fun attemptAutoSignIn(
