@@ -466,6 +466,25 @@ test("Governance rules enforce timeRequests cap, manager-only approval, and appe
     updatedAt: past,
   }));
 
+  // Shared extension quotas and active grants are manager-owned.
+  const extensionStateRef = manager.collection("households").doc(hhId)
+    .collection("extensionState").doc("current");
+  const validExtensionState = {
+    weekKey: "2026-W52",
+    weeklyLimits: { MIN_5: 5, MIN_10: 3, MIN_30: 2, HOUR_1: 1, UNLIMITED_TODAY: 1 },
+    lastEditedEpochMs: Date.now(),
+    usedThisWeek: {},
+    activeExtensionsJson: "[]",
+    oneTimeUsedJson: "{}",
+    updatedAt: past,
+  };
+  await assertSucceeds(extensionStateRef.set(validExtensionState));
+  await assertFails(member.collection("households").doc(hhId)
+    .collection("extensionState").doc("current").update({
+      weeklyLimits: { MIN_5: 50 },
+      updatedAt: past,
+    }));
+
   // Member can create valid PENDING request (<= 120m)
   const reqRef = member.collection("households").doc(hhId).collection("timeRequests").doc("tr_1");
   await assertSucceeds(
