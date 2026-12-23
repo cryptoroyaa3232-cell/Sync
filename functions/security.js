@@ -30,16 +30,19 @@ function safeHexEqual(left, right) {
 function nextRateLimitState(previous, nowMs, maxAttempts, windowMs) {
   const previousStart = Number(previous?.windowStartedAtMs);
   const previousCount = Number(previous?.attempts);
-  const windowIsActive =
+  const hasValidAnchor =
     Number.isFinite(previousStart) &&
     previousStart > 0 &&
-    nowMs >= previousStart &&
-    nowMs - previousStart < windowMs;
+    Number.isSafeInteger(previousCount);
+  // A backwards server-clock adjustment must not reset an active abuse window.
+  // Keep the previous anchor and attempt count until wall time catches up.
+  const clockRolledBack = hasValidAnchor && nowMs < previousStart;
+  const windowIsActive =
+    hasValidAnchor &&
+    (clockRolledBack || nowMs - previousStart < windowMs);
 
   const windowStartedAtMs = windowIsActive ? previousStart : nowMs;
-  const attempts = windowIsActive && Number.isSafeInteger(previousCount)
-    ? Math.max(0, previousCount)
-    : 0;
+  const attempts = windowIsActive ? Math.max(0, previousCount) : 0;
 
   if (attempts >= maxAttempts) {
     return {
