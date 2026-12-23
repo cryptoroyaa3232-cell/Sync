@@ -2,6 +2,7 @@ package com.example.data.local
 
 import android.content.Context
 import androidx.datastore.core.DataStore
+import androidx.datastore.preferences.core.MutablePreferences
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
@@ -17,8 +18,13 @@ import com.example.data.model.TamperEvent
 import com.example.data.model.TamperEventType
 import com.example.data.model.TamperSeverity
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import com.example.security.LocalSecretCipher
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -159,9 +165,51 @@ class LocalLanStore(private val context: Context) {
         val ENFORCE_SHARED_LOCKS_ON_SELF = booleanPreferencesKey("enforce_shared_locks_on_self")
     }
 
-    val configFlow: Flow<LocalFamilyConfig> = context.lanAndAiDataStore.data.map { p ->
-        val legacySingleKey = p[Keys.GEMINI_API_KEY].orEmpty()
-        val decodedPool = decodeGeminiKeys(p[Keys.GEMINI_KEYS_JSON].orEmpty())
+    @Volatile
+    private var secretsMigrated = false
+    private val secretMigrationMutex = Mutex()
+
+    private fun readSecret(preferences: Preferences, key: Preferences.Key<String>): String =
+        LocalSecretCipher.decryptIfEncrypted(preferences[key].orEmpty(), key.name)
+
+    private fun MutablePreferences.writeSecret(key: Preferences.Key<String>, value: String) {
+        this[key] = LocalSecretCipher.encryptIfNeeded(value, key.name)
+    }
+
+    private fun MutablePreferences.encryptLegacySecret(key: Preferences.Key<String>) {
+        val stored = this[key].orEmpty()
+        if (stored.isNotBlank() && !LocalSecretCipher.isEncrypted(stored)) {
+            this[key] = LocalSecretCipher.encryptIfNeeded(stored, key.name)
+        }
+    }
+
+    private suspend fun ensureSensitivePreferencesEncrypted() {
+        if (secretsMigrated) return
+        secretMigrationMutex.withLock {
+            if (!secretsMigrated) {
+                context.lanAndAiDataStore.edit { preferences ->
+                    preferences.encryptLegacySecret(Keys.PARENT_PIN_HASH)
+                    preferences.encryptLegacySecret(Keys.PARENT_PIN_SALT)
+                    preferences.encryptLegacySecret(Keys.LAN_SHARED_SECRET)
+                    preferences.encryptLegacySecret(Keys.ACTIVE_PAIR_CODE)
+                    preferences.encryptLegacySecret(Keys.GEMINI_API_KEY)
+                    preferences.encryptLegacySecret(Keys.GEMINI_KEYS_JSON)
+                }
+                secretsMigrated = true
+            }
+        }
+    }
+
+    private suspend fun <T> editPreferences(
+        transform: suspend (MutablePreferences) -> T
+    ): T {
+        ensureSensitivePreferencesEncrypted()
+        return context.lanAndAiDataStore.edit(transform)
+    }
+
+    val configFlow: Flow<LocalFamilyConfig> = flow {\n        ensureSensitivePreferencesEncrypted()\n        emitAll(context.lanAndAiDataStore.data.map { p ->
+        val legacySingleKey = readSecret(p, Keys.GEMINI_API_KEY)
+        val decodedPool = decodeGeminiKeys(readSecret(p, Keys.GEMINI_KEYS_JSON))
         val effectivePool = when {
             decodedPool.isNotEmpty() -> decodedPool
             legacySingleKey.isNotBlank() -> listOf(
@@ -177,14 +225,14 @@ class LocalLanStore(private val context: Context) {
             setupCompleted = p[Keys.SETUP_COMPLETED] ?: false,
             familyName = p[Keys.FAMILY_NAME].orEmpty(),
             thisDeviceName = p[Keys.THIS_DEVICE_NAME].orEmpty(),
-            parentPinHash = p[Keys.PARENT_PIN_HASH].orEmpty(),
-            parentPinSalt = p[Keys.PARENT_PIN_SALT].orEmpty(),
+            parentPinHash = readSecret(p, Keys.PARENT_PIN_HASH),
+            parentPinSalt = readSecret(p, Keys.PARENT_PIN_SALT),
             pinFailedAttempts = p[Keys.PIN_FAILED_ATTEMPTS] ?: 0,
             pinLockoutUntilElapsedMs = p[Keys.PIN_LOCKOUT_UNTIL] ?: 0L,
-            lanSharedSecret = p[Keys.LAN_SHARED_SECRET].orEmpty(),
+            lanSharedSecret = readSecret(p, Keys.LAN_SHARED_SECRET),
             lanParentHost = p[Keys.LAN_PARENT_HOST].orEmpty(),
             lanParentPort = p[Keys.LAN_PARENT_PORT] ?: 47831,
-            activePairCode = p[Keys.ACTIVE_PAIR_CODE].orEmpty(),
+            activePairCode = readSecret(p, Keys.ACTIVE_PAIR_CODE),
             activePairCodeExpiresMs = p[Keys.ACTIVE_PAIR_EXPIRES] ?: 0L,
             commandSeqCounter = p[Keys.COMMAND_SEQ_COUNTER] ?: 0L,
             lastExecutedSeq = p[Keys.LAST_EXECUTED_SEQ] ?: 0L,
@@ -202,6 +250,7 @@ class LocalLanStore(private val context: Context) {
             pendingStrictUnlocks = decodeLongMap(p[Keys.PENDING_STRICT_UNLOCKS_JSON].orEmpty()),
             enforceSharedLocksOnSelf = p[Keys.ENFORCE_SHARED_LOCKS_ON_SELF] ?: true
         )
+        })
     }
 
     suspend fun getSnapshot(): LocalFamilyConfig = configFlow.first()
@@ -213,7 +262,7 @@ class LocalLanStore(private val context: Context) {
         pinHash: String = "",
         pinSalt: String = ""
     ) {
-        context.lanAndAiDataStore.edit { p ->
+        editPreferences { p ->
             p[Keys.DEVICE_MODE] = mode.name
             p[Keys.SETUP_COMPLETED] = true
             p[Keys.FAMILY_NAME] = familyName.trim().take(60)
@@ -228,14 +277,14 @@ class LocalLanStore(private val context: Context) {
     }
 
     suspend fun setDeviceMode(mode: DeviceMode) {
-        context.lanAndAiDataStore.edit { p ->
+        editPreferences { p ->
             p[Keys.DEVICE_MODE] = mode.name
             p[Keys.SETUP_COMPLETED] = true
         }
     }
 
     suspend fun setParentPin(pinHash: String, pinSalt: String) {
-        context.lanAndAiDataStore.edit { p ->
+        editPreferences { p ->
             p[Keys.PARENT_PIN_HASH] = pinHash
             p[Keys.PARENT_PIN_SALT] = pinSalt
             p[Keys.PIN_FAILED_ATTEMPTS] = 0
@@ -244,38 +293,38 @@ class LocalLanStore(private val context: Context) {
     }
 
     suspend fun recordPinAttemptResult(failedAttempts: Int, lockoutUntilElapsedMs: Long) {
-        context.lanAndAiDataStore.edit { p ->
+        editPreferences { p ->
             p[Keys.PIN_FAILED_ATTEMPTS] = failedAttempts
             p[Keys.PIN_LOCKOUT_UNTIL] = lockoutUntilElapsedMs
         }
     }
 
     suspend fun setAppLockEnabled(enabled: Boolean) {
-        context.lanAndAiDataStore.edit { p ->
+        editPreferences { p ->
             p[Keys.APP_LOCK_ENABLED] = enabled
         }
     }
 
     suspend fun setBiometricEnabled(enabled: Boolean) {
-        context.lanAndAiDataStore.edit { p ->
+        editPreferences { p ->
             p[Keys.BIOMETRIC_ENABLED] = enabled
         }
     }
 
     suspend fun setStrictDelayEnabled(enabled: Boolean) {
-        context.lanAndAiDataStore.edit { p ->
+        editPreferences { p ->
             p[Keys.STRICT_DELAY_ENABLED] = enabled
         }
     }
 
     suspend fun setEnforceSharedLocksOnSelf(enabled: Boolean) {
-        context.lanAndAiDataStore.edit { p ->
+        editPreferences { p ->
             p[Keys.ENFORCE_SHARED_LOCKS_ON_SELF] = enabled
         }
     }
 
     suspend fun setPendingStrictUnlock(key: String, unlockAtElapsedMs: Long) {
-        context.lanAndAiDataStore.edit { p ->
+        editPreferences { p ->
             val map = decodeLongMap(p[Keys.PENDING_STRICT_UNLOCKS_JSON].orEmpty()).toMutableMap()
             map[key] = unlockAtElapsedMs
             p[Keys.PENDING_STRICT_UNLOCKS_JSON] = encodeLongMap(map)
@@ -283,7 +332,7 @@ class LocalLanStore(private val context: Context) {
     }
 
     suspend fun clearPendingStrictUnlock(key: String) {
-        context.lanAndAiDataStore.edit { p ->
+        editPreferences { p ->
             val map = decodeLongMap(p[Keys.PENDING_STRICT_UNLOCKS_JSON].orEmpty()).toMutableMap()
             map.remove(key)
             p[Keys.PENDING_STRICT_UNLOCKS_JSON] = encodeLongMap(map)
@@ -291,7 +340,7 @@ class LocalLanStore(private val context: Context) {
     }
 
     suspend fun savePairingOffer(code: String, secretHex: String, expiresAtMs: Long) {
-        context.lanAndAiDataStore.edit { p ->
+        editPreferences { p ->
             p[Keys.ACTIVE_PAIR_CODE] = code
             p[Keys.LAN_SHARED_SECRET] = secretHex
             p[Keys.ACTIVE_PAIR_EXPIRES] = expiresAtMs
@@ -299,7 +348,7 @@ class LocalLanStore(private val context: Context) {
     }
 
     suspend fun clearPairingOffer() {
-        context.lanAndAiDataStore.edit { p ->
+        editPreferences { p ->
             p[Keys.ACTIVE_PAIR_CODE] = ""
             p[Keys.ACTIVE_PAIR_EXPIRES] = 0L
         }
@@ -312,7 +361,7 @@ class LocalLanStore(private val context: Context) {
         familyName: String,
         deviceName: String
     ) {
-        context.lanAndAiDataStore.edit { p ->
+        editPreferences { p ->
             p[Keys.DEVICE_MODE] = DeviceMode.CHILD.name
             p[Keys.SETUP_COMPLETED] = true
             p[Keys.LAN_PARENT_HOST] = parentHost.trim()
@@ -325,7 +374,7 @@ class LocalLanStore(private val context: Context) {
     }
 
     suspend fun unpairChild() {
-        context.lanAndAiDataStore.edit { p ->
+        editPreferences { p ->
             p[Keys.LAN_PARENT_HOST] = ""
             p[Keys.LAN_SHARED_SECRET] = ""
             p[Keys.LAST_EXECUTED_SEQ] = 0L
@@ -334,7 +383,7 @@ class LocalLanStore(private val context: Context) {
 
     suspend fun nextCommandSeq(): Long {
         var next = 1L
-        context.lanAndAiDataStore.edit { p ->
+        editPreferences { p ->
             next = (p[Keys.COMMAND_SEQ_COUNTER] ?: 0L) + 1L
             p[Keys.COMMAND_SEQ_COUNTER] = next
         }
@@ -342,7 +391,7 @@ class LocalLanStore(private val context: Context) {
     }
 
     suspend fun updateLastExecutedSeq(seq: Long) {
-        context.lanAndAiDataStore.edit { p ->
+        editPreferences { p ->
             if (seq > (p[Keys.LAST_EXECUTED_SEQ] ?: 0L)) {
                 p[Keys.LAST_EXECUTED_SEQ] = seq
             }
@@ -352,10 +401,10 @@ class LocalLanStore(private val context: Context) {
     suspend fun setGeminiConfig(apiKey: String, model: String = "gemini-2.5-flash") {
         val cleanKey = com.example.ai.GeminiAgentController.sanitizeApiKey(apiKey)
         val cleanModel = com.example.ai.GeminiAgentController.normalizeModel(model)
-        context.lanAndAiDataStore.edit { p ->
+        editPreferences { p ->
             p[Keys.GEMINI_MODEL] = cleanModel
             if (cleanKey.isNotBlank()) {
-                val pool = decodeGeminiKeys(p[Keys.GEMINI_KEYS_JSON].orEmpty()).toMutableList()
+                val pool = decodeGeminiKeys(readSecret(p, Keys.GEMINI_KEYS_JSON)).toMutableList()
                 val existingIdx = pool.indexOfFirst { it.apiKey == cleanKey }
                 if (existingIdx >= 0) {
                     pool[existingIdx] = pool[existingIdx].copy(status = "READY", cooldownUntilMs = 0L, lastError = "")
@@ -373,9 +422,9 @@ class LocalLanStore(private val context: Context) {
     suspend fun addGeminiKey(apiKey: String, label: String = "") {
         val cleanKey = com.example.ai.GeminiAgentController.sanitizeApiKey(apiKey)
         if (cleanKey.isBlank()) return
-        context.lanAndAiDataStore.edit { p ->
-            val legacy = p[Keys.GEMINI_API_KEY].orEmpty()
-            val pool = decodeGeminiKeys(p[Keys.GEMINI_KEYS_JSON].orEmpty()).toMutableList()
+        editPreferences { p ->
+            val legacy = readSecret(p, Keys.GEMINI_API_KEY)
+            val pool = decodeGeminiKeys(readSecret(p, Keys.GEMINI_KEYS_JSON)).toMutableList()
             if (pool.isEmpty() && legacy.isNotBlank()) {
                 pool.add(GeminiKeyEntry(id = "k_primary", label = "Key 1", apiKey = legacy))
             }
@@ -403,9 +452,9 @@ class LocalLanStore(private val context: Context) {
     }
 
     suspend fun removeGeminiKey(keyId: String) {
-        context.lanAndAiDataStore.edit { p ->
-            val legacy = p[Keys.GEMINI_API_KEY].orEmpty()
-            val currentPool = decodeGeminiKeys(p[Keys.GEMINI_KEYS_JSON].orEmpty()).ifEmpty {
+        editPreferences { p ->
+            val legacy = readSecret(p, Keys.GEMINI_API_KEY)
+            val currentPool = decodeGeminiKeys(readSecret(p, Keys.GEMINI_KEYS_JSON)).ifEmpty {
                 if (legacy.isNotBlank()) listOf(GeminiKeyEntry(id = "k_primary", label = "Key 1", apiKey = legacy)) else emptyList()
             }
             val next = currentPool.filterNot { it.id == keyId }
@@ -417,8 +466,8 @@ class LocalLanStore(private val context: Context) {
     }
 
     suspend fun setActiveGeminiKey(keyIdOrApiKey: String) {
-        context.lanAndAiDataStore.edit { p ->
-            val pool = decodeGeminiKeys(p[Keys.GEMINI_KEYS_JSON].orEmpty())
+        editPreferences { p ->
+            val pool = decodeGeminiKeys(readSecret(p, Keys.GEMINI_KEYS_JSON))
             val idx = pool.indexOfFirst { it.id == keyIdOrApiKey || it.apiKey == keyIdOrApiKey }
             if (idx >= 0) {
                 val updated = pool.toMutableList()
@@ -432,8 +481,8 @@ class LocalLanStore(private val context: Context) {
 
     suspend fun markGeminiKeyStatus(apiKey: String, status: String, cooldownUntilMs: Long = 0L, lastError: String = "") {
         val clean = com.example.ai.GeminiAgentController.sanitizeApiKey(apiKey)
-        context.lanAndAiDataStore.edit { p ->
-            val pool = decodeGeminiKeys(p[Keys.GEMINI_KEYS_JSON].orEmpty()).toMutableList()
+        editPreferences { p ->
+            val pool = decodeGeminiKeys(readSecret(p, Keys.GEMINI_KEYS_JSON)).toMutableList()
             val idx = pool.indexOfFirst { it.apiKey == clean }
             if (idx >= 0) {
                 pool[idx] = pool[idx].copy(
@@ -447,7 +496,7 @@ class LocalLanStore(private val context: Context) {
     }
 
     suspend fun clearGeminiKey() {
-        context.lanAndAiDataStore.edit { p ->
+        editPreferences { p ->
             p[Keys.GEMINI_API_KEY] = ""
             p[Keys.GEMINI_KEYS_JSON] = "[]"
             p[Keys.GEMINI_ACTIVE_KEY_INDEX] = 0
@@ -455,7 +504,7 @@ class LocalLanStore(private val context: Context) {
     }
 
     suspend fun upsertManagedDevice(device: DeviceRecord) {
-        context.lanAndAiDataStore.edit { p ->
+        editPreferences { p ->
             val current = decodeDevices(p[Keys.MANAGED_DEVICES_JSON].orEmpty()).toMutableList()
             val idx = current.indexOfFirst { it.id == device.id }
             if (idx >= 0) current[idx] = device else current.add(0, device)
@@ -464,14 +513,14 @@ class LocalLanStore(private val context: Context) {
     }
 
     suspend fun removeManagedDevice(deviceId: String) {
-        context.lanAndAiDataStore.edit { p ->
+        editPreferences { p ->
             val current = decodeDevices(p[Keys.MANAGED_DEVICES_JSON].orEmpty()).filterNot { it.id == deviceId }
             p[Keys.MANAGED_DEVICES_JSON] = encodeDevices(current)
         }
     }
 
     suspend fun appendTamperEvent(event: TamperEvent) {
-        context.lanAndAiDataStore.edit { p ->
+        editPreferences { p ->
             val current = decodeTamperEvents(p[Keys.TAMPER_EVENTS_JSON].orEmpty()).toMutableList()
             current.add(0, event)
             p[Keys.TAMPER_EVENTS_JSON] = encodeTamperEvents(current.take(50))
@@ -479,13 +528,13 @@ class LocalLanStore(private val context: Context) {
     }
 
     suspend fun clearTamperEvents() {
-        context.lanAndAiDataStore.edit { p ->
+        editPreferences { p ->
             p[Keys.TAMPER_EVENTS_JSON] = "[]"
         }
     }
 
     suspend fun setLastLanSyncEpochMs(epochMs: Long) {
-        context.lanAndAiDataStore.edit { p ->
+        editPreferences { p ->
             p[Keys.LAST_LAN_SYNC_MS] = epochMs
         }
     }
