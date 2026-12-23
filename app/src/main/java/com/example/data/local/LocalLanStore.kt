@@ -173,7 +173,7 @@ class LocalLanStore(private val context: Context) {
         LocalSecretCipher.decryptIfEncrypted(preferences[key].orEmpty(), key.name)
 
     private fun MutablePreferences.writeSecret(key: Preferences.Key<String>, value: String) {
-        this[key] = LocalSecretCipher.encryptIfNeeded(value, key.name)
+        this[key] = LocalSecretCipher.encrypt(value, key.name)
     }
 
     private fun MutablePreferences.encryptLegacySecret(key: Preferences.Key<String>) {
