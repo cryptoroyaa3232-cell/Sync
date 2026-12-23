@@ -171,17 +171,19 @@ class UsageMonitor(private val context: Context) {
     }
 
     fun openBatteryOptimizationSettings() {
-        val requestDirect = Intent(
-            Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+        // Keep this user-directed: Play policy restricts direct exemption requests.
+        // Opening the system list lets users decide whether to exempt Sync themselves.
+        val listIntent = Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        val appDetailsFallback = Intent(
+            Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
             Uri.parse("package:${context.packageName}")
         ).apply {
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
-        val listFallback = Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS).apply {
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        }
-        runCatching { context.startActivity(requestDirect) }
-            .onFailure { runCatching { context.startActivity(listFallback) } }
+        runCatching { context.startActivity(listIntent) }
+            .onFailure { runCatching { context.startActivity(appDetailsFallback) } }
     }
 
     fun openExactAlarmSettings() {
