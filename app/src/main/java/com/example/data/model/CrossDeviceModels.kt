@@ -24,8 +24,8 @@ data class HouseholdRecord(
 )
 
 /**
- * Short-lived single-use 6-digit pairing token (TTL: 5 minutes).
- * Never listable in Firestore rules — only fetchable by exact code match.
+ * Client-side invitation receipt returned by the trusted callable backend.
+ * The raw secret stays in memory for QR/manual transfer and is never persisted by the client.
  */
 @Keep
 @IgnoreExtraProperties
@@ -90,7 +90,7 @@ object CrossDeviceEngine {
 
     fun buildPairingQrUri(code: String, secret: String): String {
         val cleanCode = code.filter { it.isDigit() }.take(6)
-        val cleanSecret = secret.filter { it.isLetterOrDigit() }.take(32)
+        val cleanSecret = secret.filter { it.isLetterOrDigit() }.take(64)
         return "focussync://pair?code=$cleanCode&secret=$cleanSecret"
     }
 
@@ -116,11 +116,18 @@ object CrossDeviceEngine {
             return null
         }
 
-        // Plain 6-digit manual code (allow spaces or dashes like "123 456" or "123-456")
-        val digits = trimmed.filter { it.isDigit() }
-        if (digits.length == 6) {
-            return ParsedPairingInput(code = digits, secret = null)
+        // Manual format: six-digit code + separator + 256-bit hexadecimal secret.
+        val manual = Regex("^([0-9]{6})[:.\\-\\s]+([a-fA-F0-9]{64})$").matchEntire(trimmed)
+        if (manual != null) {
+            return ParsedPairingInput(
+                code = manual.groupValues[1],
+                secret = manual.groupValues[2].lowercase()
+            )
         }
+
+        // Legacy code-only input is parsed but rejected by redemption because it has no proof.
+        val digits = trimmed.filter { it.isDigit() }
+        if (digits.length == 6) return ParsedPairingInput(code = digits, secret = null)
         return null
     }
 
