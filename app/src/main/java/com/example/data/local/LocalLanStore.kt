@@ -22,6 +22,8 @@ import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -138,6 +140,8 @@ class LocalLanStore(
     private val context: Context,
     private val secretCipher: ExternalTokenCipher = ExternalTokenCipher()
 ) {
+    private val secretMigrationMutex = Mutex()
+    private var secretMigrationCompleted = false
     private object Keys {
         val DEVICE_MODE = stringPreferencesKey("device_mode")
         val SETUP_COMPLETED = booleanPreferencesKey("setup_completed")
@@ -213,28 +217,32 @@ class LocalLanStore(
      * DataStore edits are atomic, and failed Keystore operations never fall back to plaintext.
      */
     private suspend fun migrateLegacySecrets() {
-        context.lanAndAiDataStore.edit { prefs ->
-            listOf(Keys.GEMINI_API_KEY, Keys.LAN_SHARED_SECRET, Keys.ACTIVE_PAIR_CODE).forEach { key ->
-                val stored = prefs[key].orEmpty()
-                if (stored.isNotBlank() && !stored.startsWith(ENC_PREFIX)) {
-                    prefs[key] = encryptSecret(stored)
-                }
-            }
-
-            val rawPool = prefs[Keys.GEMINI_KEYS_JSON].orEmpty()
-            if (rawPool.isNotBlank()) {
-                val source = JSONArray(rawPool)
-                val migrated = JSONArray()
-                for (index in 0 until source.length()) {
-                    val entry = source.optJSONObject(index) ?: continue
-                    val storedKey = entry.optString("apiKey")
-                    if (storedKey.isNotBlank() && !storedKey.startsWith(ENC_PREFIX)) {
-                        entry.put("apiKey", encryptSecret(storedKey))
+        secretMigrationMutex.withLock {
+            if (secretMigrationCompleted) return@withLock
+            context.lanAndAiDataStore.edit { prefs ->
+                listOf(Keys.GEMINI_API_KEY, Keys.LAN_SHARED_SECRET, Keys.ACTIVE_PAIR_CODE).forEach { key ->
+                    val stored = prefs[key].orEmpty()
+                    if (stored.isNotBlank() && !stored.startsWith(ENC_PREFIX)) {
+                        prefs[key] = encryptSecret(stored)
                     }
-                    migrated.put(entry)
                 }
-                prefs[Keys.GEMINI_KEYS_JSON] = migrated.toString()
+
+                val rawPool = prefs[Keys.GEMINI_KEYS_JSON].orEmpty()
+                if (rawPool.isNotBlank()) {
+                    val source = JSONArray(rawPool)
+                    val migrated = JSONArray()
+                    for (index in 0 until source.length()) {
+                        val entry = source.optJSONObject(index) ?: continue
+                        val storedKey = entry.optString("apiKey")
+                        if (storedKey.isNotBlank() && !storedKey.startsWith(ENC_PREFIX)) {
+                            entry.put("apiKey", encryptSecret(storedKey))
+                        }
+                        migrated.put(entry)
+                    }
+                    prefs[Keys.GEMINI_KEYS_JSON] = migrated.toString()
+                }
             }
+            secretMigrationCompleted = true
         }
     }
 
