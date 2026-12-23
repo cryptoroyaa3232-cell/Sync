@@ -33,3 +33,9 @@ firebase-adminsdk*.json
 # Local environment files (keep the documented example)
 .env.*
 !.env.example
+
+# Firebase Functions and emulator local state
+functions/node_modules/
+functions/.env*
+functions/.runtimeconfig.json
+.firebase/
