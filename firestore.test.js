@@ -379,6 +379,12 @@ test("Governance rules enforce timeRequests cap, manager-only approval, and appe
     targetDeviceId: "dev_bob",
     commandType: "BLOCK_APP",
   }));
+  await assertFails(commands.doc("cmd_member_group_spoof").set({
+    ...commandBase,
+    targetDeviceId: "dev_bob",
+    commandType: "BLOCK_APP",
+    targetGroupId: "family_all_devices",
+  }));
 
   // Usage events must be attributed to an active device owned by the caller.
   const householdEvents = manager.collection("households").doc(hhId).collection("usageEvents");
@@ -401,6 +407,33 @@ test("Governance rules enforce timeRequests cap, manager-only approval, and appe
     deviceId: "dev_bob",
   }));
 
+  // Members may create quotas only for their own active device.
+  const ownQuotaRef = manager.collection("households").doc(hhId)
+    .collection("sharedQuotas").doc("2026-12-23_com.example.self");
+  await assertSucceeds(ownQuotaRef.set({
+    dateKey: "2026-12-23",
+    packageId: "com.example.self",
+    consumedMinutes: 30,
+    consumedLaunches: 0,
+    deviceUsageMap: { dev_bob: 30 },
+    writerDeviceId: "dev_bob",
+    createdAt: past,
+    updatedAt: past,
+  }));
+  await assertFails(manager.collection("households").doc(hhId)
+    .collection("sharedQuotas").doc("2026-12-23_com.example.spoof").set({
+      dateKey: "2026-12-23",
+      packageId: "com.example.spoof",
+      consumedMinutes: 30,
+      consumedLaunches: 0,
+      deviceUsageMap: { dev_alice: 30 },
+      writerDeviceId: "dev_alice",
+      createdAt: past,
+      updatedAt: past,
+    }).then(() => {
+      throw new Error("A manager context should be able to write another member's device quota.");
+    }));
+  
   // Shared quota writes may only change the writing device's own map entry.
   const quotaRef = manager.collection("households").doc(hhId)
     .collection("sharedQuotas").doc("2026-12-23_com.example.video");
