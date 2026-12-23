@@ -249,6 +249,188 @@ exports.revokeHouseholdPairingToken = onCall(
   }
 );
 
+function getTimePartsInZone(now, timeZone) {
+  const formatter = new Intl.DateTimeFormat("en-US", {
+    timeZone,
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+    second: "2-digit",
+    hourCycle: "h23",
+  });
+  const result = {};
+  for (const part of formatter.formatToParts(now)) {
+    if (part.type !== "literal") result[part.type] = Number(part.value);
+  }
+  return result;
+}
+
+function zonedDateTimeToEpoch(parts, timeZone) {
+  const targetWall = Date.UTC(
+    parts.year,
+    parts.month - 1,
+    parts.day,
+    parts.hour || 0,
+    parts.minute || 0,
+    parts.second || 0,
+    parts.millisecond || 0
+  );
+  let guess = targetWall;
+  for (let attempt = 0; attempt < 4; attempt += 1) {
+    const actual = getTimePartsInZone(new Date(guess), timeZone);
+    const actualWall = Date.UTC(
+      actual.year,
+      actual.month - 1,
+      actual.day,
+      actual.hour,
+      actual.minute,
+      actual.second,
+      parts.millisecond || 0
+    );
+    const delta = targetWall - actualWall;
+    if (delta === 0) break;
+    guess += delta;
+  }
+  return guess;
+}
+
+function getCalendarKeys(now, timeZone) {
+  const local = getTimePartsInZone(now, timeZone);
+  const dateKey = [
+    String(local.year).padStart(4, "0"),
+    String(local.month).padStart(2, "0"),
+    String(local.day).padStart(2, "0"),
+  ].join("-");
+  const dayMs = 24 * 60 * 60 * 1000;
+  const localDay = Date.UTC(local.year, local.month - 1, local.day);
+  const jan1 = Date.UTC(local.year, 0, 1);
+  // Kotlin Calendar firstDayOfWeek=SATURDAY, minimalDaysInFirstWeek=1.
+  const daysBackToSaturday = (new Date(jan1).getUTCDay() + 1) % 7;
+  const firstWeekSaturday = jan1 - daysBackToSaturday * dayMs;
+  const weekNumber = Math.floor((localDay - firstWeekSaturday) / (7 * dayMs)) + 1;
+  const weekKey = `${String(local.year).padStart(4, "0")}-W${String(weekNumber).padStart(2, "0")}`;
+  const endOfDayEpochMs = zonedDateTimeToEpoch({
+    year: local.year,
+    month: local.month,
+    day: local.day + 1,
+    hour: 0,
+    minute: 0,
+    second: 0,
+    millisecond: 0,
+  }, timeZone) - 1;
+  return { dateKey, weekKey, endOfDayEpochMs };
+}
+
+exports.grantHouseholdExtension = onCall(
+  {
+    region: REGION,
+    enforceAppCheck: true,
+    timeoutSeconds: 20,
+    memory: "256MiB",
+  },
+  async (request) => {
+    const uid = requireUid(request);
+    const householdId = readBoundedString(request.data?.householdId, 1, 128);
+    const deviceId = readBoundedString(request.data?.deviceId, 1, 128);
+    const packageId = readBoundedString(request.data?.packageId, 1, 150);
+    const tier = request.data?.tier;
+    const reason = typeof request.data?.reason === "string"
+      ? request.data.reason.trim().slice(0, 200)
+      : "";
+    const requestedTimeZone = readBoundedString(request.data?.timeZone, 1, 80) || "UTC";
+
+    if (
+      !householdId ||
+      !safeDocumentId(householdId) ||
+      !deviceId ||
+      !safeDocumentId(deviceId) ||
+      !packageId ||
+      !/^[a-zA-Z0-9_.]+$/.test(packageId)
+    ) {
+      throw new HttpsError("invalid-argument", "Invalid extension request.");
+    }
+
+    let timeZone = requestedTimeZone;
+    try {
+      new Intl.DateTimeFormat("en-US", { timeZone }).format(new Date());
+    } catch {
+      timeZone = "UTC";
+    }
+    const now = new Date();
+    const { dateKey, weekKey, endOfDayEpochMs } = getCalendarKeys(now, timeZone);
+    const householdRef = db.collection(HOUSEHOLD_COLLECTION).doc(householdId);
+    const deviceRef = householdRef.collection("devices").doc(deviceId);
+    const stateRef = householdRef.collection("extensionState").doc("current");
+
+    let grant;
+    await db.runTransaction(async (transaction) => {
+      const [householdSnapshot, deviceSnapshot, stateSnapshot] = await Promise.all([
+        transaction.get(householdRef),
+        transaction.get(deviceRef),
+        transaction.get(stateRef),
+      ]);
+      if (!householdSnapshot.exists || !Array.isArray(householdSnapshot.get("memberUids")) ||
+          !householdSnapshot.get("memberUids").includes(uid)) {
+        throw new HttpsError("permission-denied", "Household membership is required.");
+      }
+      if (
+        !deviceSnapshot.exists ||
+        deviceSnapshot.get("ownerUid") !== uid ||
+        deviceSnapshot.get("status") === "REVOKED" ||
+        deviceSnapshot.get("revoked") === true
+      ) {
+        throw new HttpsError("permission-denied", "The active device must belong to the caller.");
+      }
+
+      try {
+        grant = buildExtensionGrant({
+          existingState: stateSnapshot.exists ? stateSnapshot.data() : {},
+          packageId,
+          tier,
+          reason,
+          nowMs: now.getTime(),
+          dateKey,
+          weekKey,
+          endOfDayEpochMs,
+        });
+      } catch (error) {
+        const message = String(error?.message || "INVALID_EXTENSION_REQUEST");
+        if (message === "WEEKLY_QUOTA_EXHAUSTED" || message === "ALREADY_USED_TODAY") {
+          throw new HttpsError("failed-precondition", message);
+        }
+        throw new HttpsError("invalid-argument", message);
+      }
+
+      transaction.set(stateRef, {
+        weekKey: grant.weekKey,
+        weeklyLimits: grant.weeklyLimits,
+        lastEditedEpochMs: grant.lastEditedEpochMs,
+        usedThisWeek: grant.usedThisWeek,
+        activeExtensionsJson: grant.activeExtensionsJson,
+        oneTimeUsedJson: grant.oneTimeUsedJson,
+        updatedAt: FieldValue.serverTimestamp(),
+      });
+    });
+
+    logger.info("Household extension granted", {
+      householdId,
+      deviceId,
+      actorUid: uid,
+      packageId,
+      tier,
+      expiresAtEpochMs: grant.extension.expiresAtEpochMs,
+    });
+
+    return {
+      success: true,
+      extension: grant.extension,
+      weekKey: grant.weekKey,
+    };
+  }
+);
+
 exports.redeemHouseholdPairingToken = onCall(
   {
     region: REGION,
