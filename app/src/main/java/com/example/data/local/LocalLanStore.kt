@@ -207,7 +207,9 @@ class LocalLanStore(private val context: Context) {
         return context.lanAndAiDataStore.edit(transform)
     }
 
-    val configFlow: Flow<LocalFamilyConfig> = flow {\n        ensureSensitivePreferencesEncrypted()\n        emitAll(context.lanAndAiDataStore.data.map { p ->
+    val configFlow: Flow<LocalFamilyConfig> = flow {
+        ensureSensitivePreferencesEncrypted()
+        emitAll(context.lanAndAiDataStore.data.map { p ->
         val legacySingleKey = readSecret(p, Keys.GEMINI_API_KEY)
         val decodedPool = decodeGeminiKeys(readSecret(p, Keys.GEMINI_KEYS_JSON))
         val effectivePool = when {
