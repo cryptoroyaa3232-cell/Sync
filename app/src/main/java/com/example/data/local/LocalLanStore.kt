@@ -17,6 +17,8 @@ import com.example.data.model.TamperEvent
 import com.example.data.model.TamperEventType
 import com.example.data.model.TamperSeverity
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.emitAll
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import org.json.JSONArray
@@ -173,16 +175,22 @@ class LocalLanStore(private val context: Context) {
         val clean = raw.trim()
         if (clean.isEmpty()) return ""
         if (clean.startsWith(ENC_PREFIX)) return clean
-        return secretCipher.encrypt(clean).getOrNull()?.let { enc ->
-            if (enc.ciphertextB64.isNotBlank() && enc.ivB64.isNotBlank()) {
-                "$ENC_PREFIX${enc.ivB64}:${enc.ciphertextB64}"
-            } else ""
-        } ?: clean
+        val encrypted = secretCipher.encrypt(clean).getOrElse { error ->
+            throw IllegalStateException("Local Keystore encryption failed; secret was not persisted.", error)
+        }
+        check(encrypted.ciphertextB64.isNotBlank() && encrypted.ivB64.isNotBlank()) {
+            "Local Keystore returned an empty encrypted secret."
+        }
+        return "$ENC_PREFIX${encrypted.ivB64}:${encrypted.ciphertextB64}"
     }
 
     private fun decryptSecret(stored: String?): String {
         if (stored.isNullOrBlank()) return ""
-        if (!stored.startsWith(ENC_PREFIX)) return stored
+        if (!stored.startsWith(ENC_PREFIX)) {
+            // Never consume a legacy plaintext secret. Migration encrypts it first.
+            hasSecretDecryptFailure = true
+            return ""
+        }
         val body = stored.removePrefix(ENC_PREFIX)
         val sep = body.indexOf(':')
         if (sep <= 0 || sep >= body.lastIndex) return ""
@@ -197,7 +205,47 @@ class LocalLanStore(private val context: Context) {
         return decoded
     }
 
-    val configFlow: Flow<LocalFamilyConfig> = context.lanAndAiDataStore.data.map { p ->
+    /**
+     * Migrates previously stored plaintext secrets before exposing configuration.
+     * DataStore edits are atomic, and failed Keystore operations never fall back to plaintext.
+     */
+    private suspend fun migrateLegacySecrets() {
+        context.lanAndAiDataStore.edit { prefs ->
+            listOf(Keys.GEMINI_API_KEY, Keys.LAN_SHARED_SECRET, Keys.ACTIVE_PAIR_CODE).forEach { key ->
+                val stored = prefs[key].orEmpty()
+                if (stored.isNotBlank() && !stored.startsWith(ENC_PREFIX)) {
+                    prefs[key] = encryptSecret(stored)
+                }
+            }
+
+            val rawPool = prefs[Keys.GEMINI_KEYS_JSON].orEmpty()
+            if (rawPool.isNotBlank()) {
+                val source = JSONArray(rawPool)
+                val migrated = JSONArray()
+                for (index in 0 until source.length()) {
+                    val entry = source.optJSONObject(index) ?: continue
+                    val storedKey = entry.optString("apiKey")
+                    if (storedKey.isNotBlank() && !storedKey.startsWith(ENC_PREFIX)) {
+                        entry.put("apiKey", encryptSecret(storedKey))
+                    }
+                    migrated.put(entry)
+                }
+                prefs[Keys.GEMINI_KEYS_JSON] = migrated.toString()
+            }
+        }
+    }
+
+    val configFlow: Flow<LocalFamilyConfig> = flow {
+        runCatching { migrateLegacySecrets() }
+            .onFailure { error ->
+                hasSecretDecryptFailure = true
+                android.util.Log.e(
+                    "LocalLanStore",
+                    "Local secrets could not be migrated to Keystore encryption; plaintext values will not be used.",
+                    error
+                )
+            }
+        emitAll(context.lanAndAiDataStore.data.map { p ->
         val legacySingleKey = decryptSecret(p[Keys.GEMINI_API_KEY])
         val decodedPool = decodeGeminiKeys(p[Keys.GEMINI_KEYS_JSON].orEmpty())
         val effectivePool = when {
@@ -240,6 +288,7 @@ class LocalLanStore(private val context: Context) {
             pendingStrictUnlocks = decodeLongMap(p[Keys.PENDING_STRICT_UNLOCKS_JSON].orEmpty()),
             enforceSharedLocksOnSelf = p[Keys.ENFORCE_SHARED_LOCKS_ON_SELF] ?: true
         )
+    })
     }
 
     suspend fun getSnapshot(): LocalFamilyConfig = configFlow.first()
