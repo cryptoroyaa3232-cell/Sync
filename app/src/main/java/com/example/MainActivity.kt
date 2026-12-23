@@ -118,7 +118,6 @@ import com.example.ui.theme.FocusRadius
 import com.example.ui.theme.LocalGlassTokens
 import com.example.ui.screens.AnalyticsScreen
 import com.example.ui.screens.AuthScreen
-import com.example.ui.screens.attemptAutoSignIn
 import com.example.ui.screens.BlockShieldDialog
 import com.example.ui.screens.DashboardScreen
 import com.example.ui.screens.DevicesHubScreen
@@ -302,7 +301,6 @@ private fun FocusSyncAppRoot() {
 
     var currentUser by remember { mutableStateOf(firebaseAuth?.currentUser) }
     var showExplicitSignIn by rememberSaveable { mutableStateOf(false) }
-    var autoSignInChecked by rememberSaveable { mutableStateOf(firebaseAuth?.currentUser != null || !firebaseReady) }
 
     DisposableEffect(firebaseAuth) {
         if (firebaseAuth == null) return@DisposableEffect onDispose {}
@@ -310,43 +308,14 @@ private fun FocusSyncAppRoot() {
             currentUser = auth.currentUser
             if (auth.currentUser != null) {
                 showExplicitSignIn = false
-                autoSignInChecked = true
             }
         }
         firebaseAuth.addAuthStateListener(listener)
         onDispose { firebaseAuth.removeAuthStateListener(listener) }
     }
 
-    LaunchedEffect(prefsOrNull != null, firebaseAuth) {
-        if (prefsOrNull == null) return@LaunchedEffect
-        if (firebaseAuth == null) {
-            autoSignInChecked = true
-            return@LaunchedEffect
-        }
-        if (firebaseAuth.currentUser != null) {
-            autoSignInChecked = true
-            if (!prefs.onboardingDismissed) {
-                scope.launch { prefsStore.setOnboardingDismissed(true) }
-            }
-            return@LaunchedEffect
-        }
-        if (!autoSignInChecked) {
-            attemptAutoSignIn(
-                context = context,
-                credentialManager = credentialManager,
-                scope = scope,
-                onAuthSuccess = {
-                    currentUser = firebaseAuth.currentUser
-                    showExplicitSignIn = false
-                    autoSignInChecked = true
-                    scope.launch { prefsStore.setOnboardingDismissed(true) }
-                },
-                onUnauthenticated = {
-                    autoSignInChecked = true
-                }
-            )
-        }
-    }
+    // Firebase Auth restores an existing session itself. Do not launch Credential Manager
+    // during startup; the Google account picker is opened only after an explicit user tap.
 
     LaunchedEffect(prefsOrNull != null) {
         if (prefsOrNull != null) {
