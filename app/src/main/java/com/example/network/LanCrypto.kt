@@ -49,7 +49,7 @@ object LanCrypto {
         val clean = sharedSecretHex.trim()
         require(clean.isNotEmpty()) { "shared_secret_empty" }
         val md = MessageDigest.getInstance("SHA-256")
-        md.update("focus-lan-v2-session:".toByteArray(Charsets.UTF_8))
+        md.update("focus-lan-v3-session:".toByteArray(Charsets.UTF_8))
         md.update(clean.toByteArray(Charsets.UTF_8))
         return md.digest()
     }
