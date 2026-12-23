@@ -34,7 +34,6 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -70,7 +69,6 @@ import com.example.ui.theme.FocusRadius
 import com.example.ui.theme.LocalAppLanguage
 import com.example.ui.theme.LocalAppStrings
 import com.example.ui.theme.LocalGlassTokens
-import com.google.android.libraries.identity.googleid.GetGoogleIdOption
 import com.google.android.libraries.identity.googleid.GetSignInWithGoogleOption
 import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential
 import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential.Companion.TYPE_GOOGLE_ID_TOKEN_CREDENTIAL
@@ -102,57 +100,6 @@ private fun resolveWebClientId(context: Context): String = runCatching {
     )
     if (resourceId == 0) "" else context.getString(resourceId)
 }.getOrDefault("")
-
-fun attemptAutoSignIn(
-    context: Context,
-    credentialManager: CredentialManager,
-    scope: CoroutineScope,
-    onAuthSuccess: () -> Unit,
-    onUnauthenticated: () -> Unit
-) {
-    if (FirebaseApp.getApps(context).isEmpty()) {
-        onUnauthenticated()
-        return
-    }
-    if (Firebase.auth.currentUser != null) {
-        onAuthSuccess()
-        return
-    }
-    val activity = context.findActivity() ?: run {
-        onUnauthenticated()
-        return
-    }
-    val clientId = resolveWebClientId(context)
-    if (clientId.isBlank()) {
-        onUnauthenticated()
-        return
-    }
-    val googleIdOption = GetGoogleIdOption.Builder()
-        .setFilterByAuthorizedAccounts(true)
-        .setServerClientId(clientId)
-        .setAutoSelectEnabled(true)
-        .build()
-    val request = GetCredentialRequest.Builder()
-        .addCredentialOption(googleIdOption)
-        .build()
-
-    scope.launch {
-        try {
-            val cred = credentialManager.getCredential(activity, request).credential
-            if (cred is CustomCredential && cred.type == TYPE_GOOGLE_ID_TOKEN_CREDENTIAL) {
-                val token = GoogleIdTokenCredential.createFrom(cred.data).idToken
-                Firebase.auth.signInWithCredential(GoogleAuthProvider.getCredential(token, null)).await()
-                onAuthSuccess()
-            } else {
-                onUnauthenticated()
-            }
-        } catch (e: CancellationException) {
-            throw e
-        } catch (_: Exception) {
-            onUnauthenticated()
-        }
-    }
-}
 
 fun onGoogleSignInClicked(
     context: Context,
@@ -251,16 +198,6 @@ fun AuthScreen(
 
     var isLoading by remember { mutableStateOf(false) }
     var errorText by remember { mutableStateOf<String?>(null) }
-
-    LaunchedEffect(Unit) {
-        attemptAutoSignIn(
-            context = context,
-            credentialManager = credentialManager,
-            scope = scope,
-            onAuthSuccess = onAuthSuccess,
-            onUnauthenticated = {}
-        )
-    }
 
     val glowColor = tokens.ambientPrimary
 
@@ -392,8 +329,9 @@ fun AuthScreen(
                                         }
                                     },
                                     onAuthCancelled = {
+                                        // Closing the account chooser is a normal user action, not an auth failure.
                                         isLoading = false
-                                        errorText = strings.authCancelled
+                                        errorText = null
                                     }
                                 )
                             },

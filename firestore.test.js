@@ -36,6 +36,47 @@ beforeEach(async () => {
   if (testEnv) await testEnv.clearFirestore();
 });
 
+test("Expired and already-used pairing tokens cannot be read", async () => {
+  const now = Date.now();
+  await testEnv.withSecurityRulesDisabled(async (context) => {
+    const db = context.firestore();
+    const base = {
+      householdId: "hh_pairing_security",
+      householdName: "Security Test",
+      createdByUid: ALICE_UID,
+      defaultRole: "MEMBER",
+      tokenSecret: "0123456789abcdef01234567",
+      usedByUid: "",
+      usedByDeviceId: "",
+      createdAt: new Date(now - 1000),
+    };
+
+    await db.collection("pairingTokens").doc("123456").set({
+      ...base,
+      expiresAtEpochMs: now + 4 * 60 * 1000,
+      used: false,
+    });
+    await db.collection("pairingTokens").doc("654321").set({
+      ...base,
+      expiresAtEpochMs: now - 1000,
+      used: false,
+    });
+    await db.collection("pairingTokens").doc("777777").set({
+      ...base,
+      expiresAtEpochMs: now + 4 * 60 * 1000,
+      used: true,
+      usedByUid: BOB_UID,
+    });
+  });
+
+  const bob = testEnv.authenticatedContext(BOB_UID).firestore();
+  // Collision-checking a not-yet-created code must remain possible.
+  await assertSucceeds(bob.collection("pairingTokens").doc("111111").get());
+  await assertSucceeds(bob.collection("pairingTokens").doc("123456").get());
+  await assertFails(bob.collection("pairingTokens").doc("654321").get());
+  await assertFails(bob.collection("pairingTokens").doc("777777").get());
+});
+
 test("Unauthenticated user denied on all FocusSync collections", async () => {
   const unauth = testEnv.unauthenticatedContext().firestore();
   await assertFails(unauth.collection("users").doc(ALICE_UID).get());

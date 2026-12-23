@@ -90,7 +90,9 @@ service cloud.firestore {
         isValidString(data.createdByUid, 1, 128) &&
         data.defaultRole in ['MANAGER', 'MEMBER'] &&
         isValidString(data.tokenSecret, 8, 64) &&
-        data.expiresAtEpochMs is int && data.expiresAtEpochMs > 0 &&
+        data.expiresAtEpochMs is int &&
+        data.expiresAtEpochMs > request.time.toMillis() &&
+        data.expiresAtEpochMs <= request.time.toMillis() + 360000 &&
         data.used is bool &&
         isOptionalString(data, 'usedByUid', 128) &&
         isOptionalString(data, 'usedByDeviceId', 128) &&
@@ -366,7 +368,400 @@ service cloud.firestore {
     // Short-lived single-use Pairing Tokens (NO list allowed — anti-brute-force)
     // ------------------------------------------------------------------
     match /pairingTokens/{code} {
-      allow get: if isSignedIn() && code.matches('^[0-9]{6}$');
+      allow get: if isSignedIn() &&
+        code.matches('^[0-9]{6}$') &&
+        (
+          // A missing document may be checked by the creator for collision handling.
+          resource == null ||
+          // The creator may inspect their own token to avoid code collisions.
+          resource.data.createdByUid == request.auth.uid ||
+          // Other signed-in users can only read an active, unused short-lived token.
+          (resource.data.used == false &&
+            resource.data.expiresAtEpochMs is int &&
+            request.time.toMillis() <= resource.data.expiresAtEpochMs &&
+            resource.data.expiresAtEpochMs <= request.time.toMillis() + 360000)
+        );
+      allow list: if false;
+      allow create: if isSignedIn() &&
+        isValidPairingToken(incoming(), code) &&
+        incoming().createdByUid == request.auth.uid &&
+        incoming().used == false &&
+        isHouseholdManager(incoming().householdId);
+      allow update: if isSignedIn() &&
+        existing().used == false &&
+        incoming().used == true &&
+        incoming().usedByUid == request.auth.uid &&
+        incoming().householdId == existing().householdId &&
+        incoming().householdName == existing().householdName &&
+        incoming().createdByUid == existing().createdByUid &&
+        incoming().defaultRole == existing().defaultRole &&
+        incoming().tokenSecret == existing().tokenSecret &&
+        incoming().expiresAtEpochMs == existing().expiresAtEpochMs &&
+        incoming().createdAt == existing().createdAt &&
+        request.time.toMillis() <= existing().expiresAtEpochMs &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['used', 'usedByUid', 'usedByDeviceId']);
+      allow delete: if isSignedIn() &&
+        (existing().createdByUid == request.auth.uid || isHouseholdManager(existing().householdId));
+    }
+
+    // ------------------------------------------------------------------
+    // Shared Hub-and-Spoke Households (Same-account & Cross-account)
+    // ------------------------------------------------------------------
+    match /households/{householdId} {
+      allow list: if isSignedIn() && request.auth.uid in resource.data.memberUids;
+      allow get: if isSignedIn() && isValidId(householdId) &&
+        (resource == null || request.auth.uid in resource.data.memberUids);
+      allow create: if isSignedIn() && isValidId(householdId) &&
+        isValidHousehold(incoming()) &&
+        incoming().ownerUid == request.auth.uid &&
+        request.auth.uid in incoming().memberUids &&
+        request.auth.uid in incoming().managerUids;
+      allow update: if isSignedIn() && isValidId(householdId) &&
+        isValidHousehold(incoming()) &&
+        incoming().ownerUid == existing().ownerUid &&
+        incoming().createdAt == existing().createdAt &&
+        (
+          // Manager updating household name or removing/promoting members
+          (request.auth.uid in existing().managerUids &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['name', 'memberUids', 'managerUids', 'updatedAt'])) ||
+          // New member joining atomically via a valid, unexpired, single-use pairing token
+          (incoming().diff(existing()).affectedKeys().hasOnly(['memberUids', 'managerUids', 'lastJoinTokenCode', 'updatedAt']) &&
+            incoming().lastJoinTokenCode is string &&
+            incoming().lastJoinTokenCode.matches('^[0-9]{6}$') &&
+            exists(/databases/$(database)/documents/pairingTokens/$(incoming().lastJoinTokenCode)) &&
+            get(/databases/$(database)/documents/pairingTokens/$(incoming().lastJoinTokenCode)).data.used == false &&
+            getAfter(/databases/$(database)/documents/pairingTokens/$(incoming().lastJoinTokenCode)).data.used == true &&
+            getAfter(/databases/$(database)/documents/pairingTokens/$(incoming().lastJoinTokenCode)).data.usedByUid == request.auth.uid &&
+            getAfter(/databases/$(database)/documents/pairingTokens/$(incoming().lastJoinTokenCode)).data.householdId == householdId &&
+            incoming().memberUids.hasAll(existing().memberUids) &&
+            request.auth.uid in incoming().memberUids &&
+            incoming().memberUids.size() <= existing().memberUids.size() + 1 &&
+            (
+              (get(/databases/$(database)/documents/pairingTokens/$(incoming().lastJoinTokenCode)).data.defaultRole == 'MANAGER' &&
+                incoming().managerUids.hasAll(existing().managerUids) &&
+                request.auth.uid in incoming().managerUids &&
+                incoming().managerUids.size() <= existing().managerUids.size() + 1) ||
+              (incoming().managerUids == existing().managerUids)
+            ))
+        );
+      allow delete: if isSignedIn() && existing().ownerUid == request.auth.uid;
+
+      match /devices/{deviceId} {
+        allow list: if isHouseholdMember(householdId);
+        allow get: if isHouseholdMember(householdId) && isValidId(deviceId);
+        allow create: if isHouseholdMember(householdId) && isValidId(deviceId) &&
+          isValidDevice(incoming()) &&
+          incoming().ownerUid == request.auth.uid &&
+          (isHouseholdManager(householdId) || incoming().role == 'MEMBER');
+        allow update: if isHouseholdMember(householdId) && isValidId(deviceId) &&
+          isValidDevice(incoming()) &&
+          incoming().createdAt == existing().createdAt &&
+          (
+            // Manager has full administrative control
+            (isHouseholdManager(householdId) &&
+              incoming().diff(existing()).affectedKeys().hasOnly(['deviceName', 'model', 'appVersion', 'groupId', 'role', 'status', 'todayUsageMinutes', 'batteryPct', 'isCharging', 'policyVersion', 'pairingCode', 'locked', 'lockSourceRole', 'revoked', 'lastSyncEpochMs', 'lastExecutedCommandId', 'lastSeenAt', 'updatedAt'])) ||
+            // Member device owner can update telemetry/heartbeat, or apply lock state via valid command
+            (existing().get('ownerUid', '') == request.auth.uid &&
+              incoming().role == existing().role &&
+              incoming().get('revoked', false) == existing().get('revoked', false) &&
+              incoming().diff(existing()).affectedKeys().hasOnly(['deviceName', 'model', 'appVersion', 'todayUsageMinutes', 'batteryPct', 'isCharging', 'policyVersion', 'status', 'lastSyncEpochMs', 'lastSeenAt', 'locked', 'lockSourceRole', 'lastExecutedCommandId', 'updatedAt']) &&
+              (
+                (incoming().locked == existing().locked && incoming().get('lockSourceRole', '') == existing().get('lockSourceRole', '')) ||
+                incoming().locked == true ||
+                !(existing().get('lockSourceRole', '') in ['PRIMARY', 'MANAGER']) ||
+                (incoming().get('lastExecutedCommandId', '') is string &&
+                  incoming().get('lastExecutedCommandId', '').size() > 0 &&
+                  exists(/databases/$(database)/documents/households/$(householdId)/commands/$(incoming().get('lastExecutedCommandId', ''))) &&
+                  get(/databases/$(database)/documents/households/$(householdId)/commands/$(incoming().get('lastExecutedCommandId', ''))).data.commandType == 'UNLOCK_DEVICE' &&
+                  get(/databases/$(database)/documents/households/$(householdId)/commands/$(incoming().get('lastExecutedCommandId', ''))).data.issuerRole in ['PRIMARY', 'MANAGER'] &&
+                  get(/databases/$(database)/documents/households/$(householdId)/commands/$(incoming().get('lastExecutedCommandId', ''))).data.targetDeviceId == deviceId)
+              ))
+          );
+        allow delete: if isHouseholdManager(householdId) && isValidId(deviceId);
+
+        match /apps/{appDocId} {
+          allow list, get: if isHouseholdMember(householdId);
+          allow create, update: if isHouseholdMember(householdId) && isValidId(appDocId) &&
+            isValidSyncedDeviceApp(incoming()) &&
+            (isHouseholdManager(householdId) ||
+              get(/databases/$(database)/documents/households/$(householdId)/devices/$(deviceId)).data.ownerUid == request.auth.uid);
+          allow delete: if isHouseholdManager(householdId) ||
+            get(/databases/$(database)/documents/households/$(householdId)/devices/$(deviceId)).data.ownerUid == request.auth.uid;
+        }
+      }
+
+      match /deviceGroups/{groupId} {
+        allow list, get: if isHouseholdMember(householdId);
+        allow create: if isHouseholdManager(householdId) && isValidId(groupId) && isValidDeviceGroup(incoming());
+        allow update: if isHouseholdManager(householdId) && isValidId(groupId) &&
+          isValidDeviceGroup(incoming()) && incoming().createdAt == existing().createdAt;
+        allow delete: if isHouseholdManager(householdId) && isValidId(groupId);
+      }
+
+      match /policies/{policyId} {
+        allow list, get: if isHouseholdMember(householdId);
+        // Bidirectional smart sync: any household member can create or update non-strict policies.
+        // Managers retain exclusive ability to alter/disable/delete strictLocked policies.
+        allow create: if isHouseholdMember(householdId) && isValidId(policyId) &&
+          isValidAppPolicy(incoming()) &&
+          (isHouseholdManager(householdId) || incoming().strictLocked == false);
+        allow update: if isHouseholdMember(householdId) && isValidId(policyId) &&
+          isValidAppPolicy(incoming()) &&
+          incoming().createdAt == existing().createdAt &&
+          (isHouseholdManager(householdId) ||
+            (existing().strictLocked == false && incoming().strictLocked == false));
+        allow delete: if isHouseholdMember(householdId) && isValidId(policyId) &&
+          (isHouseholdManager(householdId) || existing().strictLocked == false);
+      }
+
+      match /policyAcks/{ackId} {
+        allow list, get: if isHouseholdMember(householdId);
+        allow create, update: if isHouseholdMember(householdId) && isValidId(ackId) && isValidPolicyAck(incoming());
+        allow delete: if isHouseholdManager(householdId) && isValidId(ackId);
+      }
+
+      match /sharedQuotas/{quotaId} {
+        allow list, get: if isHouseholdMember(householdId);
+        allow create: if isHouseholdMember(householdId) && isValidId(quotaId) && isValidSharedQuota(incoming());
+        allow update: if isHouseholdMember(householdId) && isValidId(quotaId) &&
+          isValidSharedQuota(incoming()) &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().dateKey == existing().dateKey &&
+          incoming().packageId == existing().packageId;
+        allow delete: if isHouseholdManager(householdId) && isValidId(quotaId);
+      }
+
+      match /usageEvents/{eventId} {
+        allow list, get: if isHouseholdMember(householdId);
+        allow create: if isHouseholdMember(householdId) && isValidId(eventId) && isValidUsageEvent(incoming());
+        allow update: if false;
+        allow delete: if isHouseholdManager(householdId) && isValidId(eventId);
+      }
+
+      match /commands/{commandId} {
+        allow list, get: if isHouseholdMember(householdId);
+        allow create: if isHouseholdMember(householdId) && isValidId(commandId) &&
+          isValidRemoteCommand(incoming()) &&
+          incoming().issuerUid == request.auth.uid &&
+          incoming().status == 'PENDING' &&
+          (isHouseholdManager(householdId) ||
+            incoming().commandType in ['SYNC_NOW', 'PING', 'BLOCK_APP', 'UNBLOCK_APP'] ||
+            (incoming().issuerRole == 'MEMBER' &&
+              get(/databases/$(database)/documents/households/$(householdId)/devices/$(incoming().targetDeviceId)).data.ownerUid == request.auth.uid));
+        allow update: if isHouseholdMember(householdId) && isValidId(commandId) &&
+          isValidRemoteCommand(incoming()) &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().signatureHash == existing().signatureHash &&
+          incoming().commandType == existing().commandType &&
+          incoming().payload == existing().payload &&
+          incoming().targetDeviceId == existing().targetDeviceId &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['status', 'failureReason', 'executedAtEpochMs', 'updatedAt']);
+        allow delete: if isHouseholdManager(householdId) && isValidId(commandId);
+      }
+
+      match /focusSessions/{sessionId} {
+        allow list, get: if isHouseholdMember(householdId);
+        allow create: if isHouseholdMember(householdId) && isValidId(sessionId) && isValidFocusSession(incoming());
+        allow update: if isHouseholdMember(householdId) && isValidId(sessionId) &&
+          isValidFocusSession(incoming()) &&
+          !(existing().status in ['COMPLETED', 'CANCELLED']) &&
+          incoming().createdAt == existing().createdAt &&
+          (isHouseholdManager(householdId) || !existing().strictMode);
+        allow delete: if isHouseholdManager(householdId) && isValidId(sessionId);
+      }
+
+      match /goals/{goalId} {
+        allow list, get: if isHouseholdMember(householdId);
+        allow create: if isHouseholdMember(householdId) && isValidId(goalId) && isValidGoal(incoming());
+        allow update: if isHouseholdMember(householdId) && isValidId(goalId) &&
+          isValidGoal(incoming()) && incoming().createdAt == existing().createdAt;
+        allow delete: if isHouseholdManager(householdId) && isValidId(goalId);
+      }
+
+      match /tamperEvents/{eventId} {
+        allow list, get: if isHouseholdMember(householdId);
+        allow create: if isHouseholdMember(householdId) && isValidId(eventId) && isValidTamperEvent(incoming());
+        allow update: if false;
+        allow delete: if isHouseholdManager(householdId) && isValidId(eventId);
+      }
+
+      match /overrideLogs/{logId} {
+        allow list, get: if isHouseholdMember(householdId);
+        allow create: if isHouseholdMember(householdId) && isValidId(logId) && isValidOverrideLog(incoming());
+        allow update: if false;
+        allow delete: if isHouseholdManager(householdId) && isValidId(logId);
+      }
+
+      match /recommendations/{recId} {
+        allow list, get: if isHouseholdMember(householdId);
+        allow create: if isHouseholdMember(householdId) && isValidId(recId) && isValidRecommendation(incoming());
+        allow update: if isHouseholdMember(householdId) && isValidId(recId) &&
+          isValidRecommendation(incoming()) && incoming().createdAt == existing().createdAt;
+        allow delete: if isHouseholdManager(householdId) && isValidId(recId);
+      }
+
+      // Extra Time Requests (member creates PENDING 1..120m; ONLY manager approves/rejects)
+      match /timeRequests/{requestId} {
+        allow list, get: if isHouseholdMember(householdId);
+        allow create: if isHouseholdMember(householdId) && isValidId(requestId) &&
+          isValidTimeRequest(incoming()) &&
+          incoming().householdId == householdId &&
+          incoming().requesterUid == request.auth.uid &&
+          incoming().status == 'PENDING';
+        allow update: if isHouseholdMember(householdId) && isValidId(requestId) &&
+          isValidTimeRequest(incoming()) &&
+          incoming().householdId == existing().householdId &&
+          incoming().requesterUid == existing().requesterUid &&
+          incoming().requestedMinutes == existing().requestedMinutes &&
+          incoming().idempotencyKey == existing().idempotencyKey &&
+          incoming().createdAt == existing().createdAt &&
+          existing().status == 'PENDING' &&
+          (
+            // Manager approves or rejects once (cannot modify immutable request payload)
+            (isHouseholdManager(householdId) &&
+              incoming().status in ['APPROVED', 'REJECTED', 'EXPIRED'] &&
+              incoming().decidedByUid == request.auth.uid &&
+              incoming().diff(existing()).affectedKeys().hasOnly(['status', 'decidedAtEpochMs', 'decidedByUid', 'decidedByDeviceId', 'decisionNote', 'transactionId', 'decidedAt'])) ||
+            // Requester can only cancel their own PENDING request
+            (existing().requesterUid == request.auth.uid &&
+              incoming().status == 'CANCELLED' &&
+              incoming().decidedByUid == request.auth.uid &&
+              incoming().diff(existing()).affectedKeys().hasOnly(['status', 'decidedAtEpochMs', 'decidedByUid', 'decidedAt']))
+          );
+        allow delete: if isHouseholdManager(householdId) && isValidId(requestId);
+      }
+
+      // Immutable Shared-Time Ledger (append-only; corrections must append a new event)
+      match /timeLedger/{eventId} {
+        allow list, get: if isHouseholdMember(householdId);
+        allow create: if isHouseholdMember(householdId) && isValidId(eventId) &&
+          isValidLedgerEvent(incoming()) &&
+          incoming().householdId == householdId &&
+          incoming().actorUid == request.auth.uid &&
+          (isHouseholdManager(householdId) || !(incoming().eventType in ['TIME_GRANTED', 'TIME_CORRECTION', 'REQUEST_APPROVED', 'REQUEST_REJECTED', 'DEVICE_REVOKED']));
+        allow update, delete: if false;
+      }
+
+      // Reusable Rule Profiles (versioned household profiles)
+      match /ruleProfiles/{profileId} {
+        allow list, get: if isHouseholdMember(householdId);
+        allow create: if isHouseholdMember(householdId) && isValidId(profileId) &&
+          isValidRuleProfile(incoming()) &&
+          incoming().householdId == householdId &&
+          incoming().isSystemPreset == false;
+        allow update: if isHouseholdMember(householdId) && isValidId(profileId) &&
+          isValidRuleProfile(incoming()) &&
+          incoming().householdId == existing().householdId &&
+          incoming().createdAt == existing().createdAt &&
+          (isHouseholdManager(householdId) || existing().ownerUid == request.auth.uid);
+        allow delete: if isHouseholdMember(householdId) && isValidId(profileId) &&
+          (isHouseholdManager(householdId) || existing().ownerUid == request.auth.uid);
+      }
+
+      // Device Health Center snapshots (minimal privacy-safe telemetry)
+      match /deviceHealth/{deviceId} {
+        allow list, get: if isHouseholdMember(householdId);
+        allow create, update: if isHouseholdMember(householdId) && isValidId(deviceId) &&
+          isValidDeviceHealth(incoming()) &&
+          incoming().householdId == householdId;
+        allow delete: if isHouseholdManager(householdId) && isValidId(deviceId);
+      }
+    }
+
+    // ------------------------------------------------------------------
+    // Legacy per-user profile & backward-compatibility migration paths
+    // ------------------------------------------------------------------
+    match /users/{userId} {
+      allow get: if isOwner(userId) && isValidId(userId);
+      allow create: if isOwner(userId) && isValidId(userId) &&
+        incoming().keys().hasAll(['userId', 'displayName', 'offlinePolicy', 'language', 'themeMode', 'createdAt', 'updatedAt']) &&
+        incoming().keys().hasOnly(['userId', 'displayName', 'email', 'activeHouseholdId', 'offlinePolicy', 'language', 'themeMode', 'reduceMotion', 'blurEnabled', 'createdAt', 'updatedAt']) &&
+        isValidUserProfile(incoming(), userId);
+      allow update: if isOwner(userId) && isValidId(userId) &&
+        isValidUserProfile(incoming(), userId) &&
+        incoming().userId == existing().userId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'email', 'activeHouseholdId', 'offlinePolicy', 'language', 'themeMode', 'reduceMotion', 'blurEnabled', 'updatedAt']);
+      allow delete: if isOwner(userId) && isValidId(userId);
+
+      match /devices/{deviceId} {
+        allow list, get, delete: if isOwner(userId) && isValidId(deviceId);
+        allow create: if isOwner(userId) && isValidId(deviceId) && isValidDevice(incoming());
+        allow update: if isOwner(userId) && isValidId(deviceId) && isValidDevice(incoming()) && incoming().createdAt == existing().createdAt;
+      }
+
+      match /deviceGroups/{groupId} {
+        allow list, get, delete: if isOwner(userId) && isValidId(groupId);
+        allow create: if isOwner(userId) && isValidId(groupId) && isValidDeviceGroup(incoming());
+        allow update: if isOwner(userId) && isValidId(groupId) && isValidDeviceGroup(incoming()) && incoming().createdAt == existing().createdAt;
+      }
+
+      match /policies/{policyId} {
+        allow list, get, delete: if isOwner(userId) && isValidId(policyId);
+        allow create: if isOwner(userId) && isValidId(policyId) && isValidAppPolicy(incoming());
+        allow update: if isOwner(userId) && isValidId(policyId) && isValidAppPolicy(incoming()) && incoming().createdAt == existing().createdAt;
+      }
+
+      match /sharedQuotas/{quotaId} {
+        allow list, get, delete: if isOwner(userId) && isValidId(quotaId);
+        allow create: if isOwner(userId) && isValidId(quotaId) && isValidSharedQuota(incoming());
+        allow update: if isOwner(userId) && isValidId(quotaId) && isValidSharedQuota(incoming()) && incoming().createdAt == existing().createdAt;
+      }
+
+      match /usageEvents/{eventId} {
+        allow list, get, delete: if isOwner(userId) && isValidId(eventId);
+        allow create: if isOwner(userId) && isValidId(eventId) && isValidUsageEvent(incoming());
+        allow update: if false;
+      }
+
+      match /commands/{commandId} {
+        allow list, get, delete: if isOwner(userId) && isValidId(commandId);
+        allow create: if isOwner(userId) && isValidId(commandId) && isValidRemoteCommand(incoming());
+        allow update: if isOwner(userId) && isValidId(commandId) && isValidRemoteCommand(incoming()) && incoming().createdAt == existing().createdAt;
+      }
+
+      match /focusSessions/{sessionId} {
+        allow list, get, delete: if isOwner(userId) && isValidId(sessionId);
+        allow create: if isOwner(userId) && isValidId(sessionId) && isValidFocusSession(incoming());
+        allow update: if isOwner(userId) && isValidId(sessionId) && isValidFocusSession(incoming()) && incoming().createdAt == existing().createdAt;
+      }
+
+      match /goals/{goalId} {
+        allow list, get, delete: if isOwner(userId) && isValidId(goalId);
+        allow create: if isOwner(userId) && isValidId(goalId) && isValidGoal(incoming());
+        allow update: if isOwner(userId) && isValidId(goalId) && isValidGoal(incoming()) && incoming().createdAt == existing().createdAt;
+      }
+
+      match /tamperEvents/{eventId} {
+        allow list, get, delete: if isOwner(userId) && isValidId(eventId);
+        allow create: if isOwner(userId) && isValidId(eventId) && isValidTamperEvent(incoming());
+        allow update: if false;
+      }
+
+      match /overrideLogs/{logId} {
+        allow list, get, delete: if isOwner(userId) && isValidId(logId);
+        allow create: if isOwner(userId) && isValidId(logId) && isValidOverrideLog(incoming());
+        allow update: if false;
+      }
+
+      match /recommendations/{recId} {
+        allow list, get, delete: if isOwner(userId) && isValidId(recId);
+        allow create: if isOwner(userId) && isValidId(recId) && isValidRecommendation(incoming());
+        allow update: if isOwner(userId) && isValidId(recId) && isValidRecommendation(incoming()) && incoming().createdAt == existing().createdAt;
+      }
+    }
+  }
+}
+) &&
+        (
+          // The creator may inspect their own token to avoid code collisions.
+          resource.data.createdByUid == request.auth.uid ||
+          // Other signed-in users can only read an active, unused short-lived token.
+          (resource.data.used == false &&
+            resource.data.expiresAtEpochMs is int &&
+            request.time.toMillis() <= resource.data.expiresAtEpochMs &&
+            resource.data.expiresAtEpochMs <= request.time.toMillis() + 300000)
+        );
       allow list: if false;
       allow create: if isSignedIn() &&
         isValidPairingToken(incoming(), code) &&

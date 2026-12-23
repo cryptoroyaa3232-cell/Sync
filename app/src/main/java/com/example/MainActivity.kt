@@ -118,7 +118,6 @@ import com.example.ui.theme.FocusRadius
 import com.example.ui.theme.LocalGlassTokens
 import com.example.ui.screens.AnalyticsScreen
 import com.example.ui.screens.AuthScreen
-import com.example.ui.screens.attemptAutoSignIn
 import com.example.ui.screens.BlockShieldDialog
 import com.example.ui.screens.DashboardScreen
 import com.example.ui.screens.DevicesHubScreen
@@ -188,8 +187,15 @@ class MainActivity : ComponentActivity() {
         if (incoming == null) return
         val action = incoming.action ?: return
         if (action != android.content.Intent.ACTION_SEND && action != android.content.Intent.ACTION_VIEW) return
+
+        val allowedMimeTypes = setOf("application/json", "text/csv", "text/plain")
+        val declaredMimeType = incoming.type?.substringBefore(';')?.trim()?.lowercase()
+        if (declaredMimeType != null && declaredMimeType !in allowedMimeTypes) return
+
         runCatching {
             val maxBytes = com.example.externaltime.ExternalTimeSyncEngine.MAX_PAYLOAD_BYTES
+            if (maxBytes <= 0) return@runCatching
+
             val rawText = when (action) {
                 android.content.Intent.ACTION_SEND -> {
                     val textExtra = incoming.getStringExtra(android.content.Intent.EXTRA_TEXT)
@@ -209,23 +215,39 @@ class MainActivity : ComponentActivity() {
                     incoming.data?.let { readLimitedUriText(it, maxBytes) }
                 }
                 else -> null
-            } ?: return
-            val label = incoming.data?.lastPathSegment?.substringAfterLast('/') ?: "shared_rules.json"
+            } ?: return@runCatching
+
+            if (rawText.isBlank() || rawText.length > maxBytes) return@runCatching
+            if (rawText.toByteArray(Charsets.UTF_8).size > maxBytes) return@runCatching
+
+            val label = sanitizeExternalPayloadLabel(incoming.data?.lastPathSegment)
             pendingExternalIntentPayload.value = label to rawText
         }
     }
 
     private fun readLimitedUriText(uri: android.net.Uri, maxBytes: Int): String? {
+        // Only consume content-provider URIs supplied through Android's share contract.
+        if (uri.scheme != android.content.ContentResolver.SCHEME_CONTENT || maxBytes <= 0) return null
         return contentResolver.openInputStream(uri)?.use { stream ->
-            val buf = ByteArray(maxBytes + 1)
+            val buffer = ByteArray(maxBytes + 1)
             var total = 0
-            while (total < buf.size) {
-                val read = stream.read(buf, total, buf.size - total)
+            while (total < buffer.size) {
+                val read = stream.read(buffer, total, buffer.size - total)
                 if (read <= 0) break
                 total += read
             }
-            buf.copyOf(total).toString(Charsets.UTF_8)
+            if (total > maxBytes) {
+                null
+            } else {
+                buffer.copyOf(total).toString(Charsets.UTF_8)
+            }
         }
+    }
+
+    private fun sanitizeExternalPayloadLabel(rawLabel: String?): String {
+        val candidate = rawLabel.orEmpty().substringAfterLast('/').take(100)
+        val safe = candidate.filter { it.isLetterOrDigit() || it in " ._-()" }.take(80)
+        return safe.ifBlank { "shared_rules.json" }
     }
 
     companion object {
@@ -266,7 +288,6 @@ private fun FocusSyncAppRoot() {
     val familyCfgOrNull by lanStore.configFlow.collectAsStateWithLifecycle(initialValue = null)
     val prefs = prefsOrNull ?: AppPreferences()
     val scope = rememberCoroutineScope()
-    val credentialManager = remember(context) { CredentialManager.create(context) }
     val updateManager = remember(context) { AppUpdateManager(context.applicationContext) }
     var showSplash by rememberSaveable { mutableStateOf(true) }
 
@@ -279,7 +300,6 @@ private fun FocusSyncAppRoot() {
 
     var currentUser by remember { mutableStateOf(firebaseAuth?.currentUser) }
     var showExplicitSignIn by rememberSaveable { mutableStateOf(false) }
-    var autoSignInChecked by rememberSaveable { mutableStateOf(firebaseAuth?.currentUser != null || !firebaseReady) }
 
     DisposableEffect(firebaseAuth) {
         if (firebaseAuth == null) return@DisposableEffect onDispose {}
@@ -287,43 +307,14 @@ private fun FocusSyncAppRoot() {
             currentUser = auth.currentUser
             if (auth.currentUser != null) {
                 showExplicitSignIn = false
-                autoSignInChecked = true
             }
         }
         firebaseAuth.addAuthStateListener(listener)
         onDispose { firebaseAuth.removeAuthStateListener(listener) }
     }
 
-    LaunchedEffect(prefsOrNull != null, firebaseAuth) {
-        if (prefsOrNull == null) return@LaunchedEffect
-        if (firebaseAuth == null) {
-            autoSignInChecked = true
-            return@LaunchedEffect
-        }
-        if (firebaseAuth.currentUser != null) {
-            autoSignInChecked = true
-            if (!prefs.onboardingDismissed) {
-                scope.launch { prefsStore.setOnboardingDismissed(true) }
-            }
-            return@LaunchedEffect
-        }
-        if (!autoSignInChecked) {
-            attemptAutoSignIn(
-                context = context,
-                credentialManager = credentialManager,
-                scope = scope,
-                onAuthSuccess = {
-                    currentUser = firebaseAuth.currentUser
-                    showExplicitSignIn = false
-                    autoSignInChecked = true
-                    scope.launch { prefsStore.setOnboardingDismissed(true) }
-                },
-                onUnauthenticated = {
-                    autoSignInChecked = true
-                }
-            )
-        }
-    }
+    // Firebase Auth restores an existing session itself. Do not launch Credential Manager
+    // during startup; the Google account picker is opened only after an explicit user tap.
 
     LaunchedEffect(prefsOrNull != null) {
         if (prefsOrNull != null) {
@@ -422,7 +413,9 @@ private fun FocusSyncAppRoot() {
                                     var hash = ""
                                     if (rawPin.isNotBlank() && ParentPinManager.isValidPinFormat(rawPin)) {
                                         salt = ParentPinManager.generateSaltHex()
-                                        hash = ParentPinManager.hashPin(rawPin, salt)
+                                        hash = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+                                            ParentPinManager.hashPin(rawPin, salt)
+                                        }
                                     }
                                     lanStore.completeOnboarding(mode, familyName, deviceName, hash, salt)
                                     prefsStore.setOnboardingDismissed(true)

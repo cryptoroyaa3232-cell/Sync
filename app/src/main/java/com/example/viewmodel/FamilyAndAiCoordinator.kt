@@ -34,6 +34,7 @@ import com.example.network.LanCommandPacket
 import com.example.network.LanSyncEngine
 import com.example.security.ParentPinManager
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -43,6 +44,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 private data class AiUndoSnapshot(
     val previousPrefs: AppPreferences,
@@ -350,9 +352,20 @@ class FamilyAndAiCoordinator(
         if (ParentPinManager.remainingLockoutSeconds(cfg.pinLockoutUntilElapsedMs, nowElapsed) > 0L) {
             return false
         }
-        val ok = ParentPinManager.verifyPin(enteredPin, cfg.parentPinSalt, cfg.parentPinHash)
+        val ok = withContext(Dispatchers.Default) {
+            ParentPinManager.verifyPin(enteredPin, cfg.parentPinSalt, cfg.parentPinHash)
+        }
         if (ok) {
-            lanStore.recordPinAttemptResult(0, 0L)
+            if (ParentPinManager.needsHashUpgrade(cfg.parentPinHash)) {
+                // Upgrade legacy SHA-256 PIN hashes only after the user proves the PIN.
+                val upgradedSalt = ParentPinManager.generateSaltHex()
+                val upgradedHash = withContext(Dispatchers.Default) {
+                    ParentPinManager.hashPin(enteredPin, upgradedSalt)
+                }
+                lanStore.setParentPin(upgradedHash, upgradedSalt)
+            } else {
+                lanStore.recordPinAttemptResult(0, 0L)
+            }
         } else {
             val fails = cfg.pinFailedAttempts + 1
             val lockUntil = ParentPinManager.computeLockoutUntilElapsed(fails, nowElapsed)
@@ -376,7 +389,7 @@ class FamilyAndAiCoordinator(
         scope.launch {
             if (!ParentPinManager.isValidPinFormat(newPin)) return@launch
             val salt = ParentPinManager.generateSaltHex()
-            val hash = ParentPinManager.hashPin(newPin, salt)
+            val hash = withContext(Dispatchers.Default) { ParentPinManager.hashPin(newPin, salt) }
             lanStore.setParentPin(hash, salt)
             val isFa = viewModel.preferences.value.language == AppLanguage.FA
             _statusBanner.value = if (isFa) "رمز والد با موفقیت ذخیره شد." else "Parent PIN updated."
