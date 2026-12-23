@@ -543,6 +543,9 @@ service cloud.firestore {
           incoming().deviceUsageMap[incoming().writerDeviceId] is int &&
           incoming().deviceUsageMap[incoming().writerDeviceId] >= 0 &&
           incoming().deviceUsageMap[incoming().writerDeviceId] <= 1440 &&
+          existing().deviceUsageMap.get(incoming().writerDeviceId, 0) is int &&
+          existing().deviceUsageMap.get(incoming().writerDeviceId, 0) >= 0 &&
+          existing().deviceUsageMap.get(incoming().writerDeviceId, 0) <= 1440 &&
           incoming().deviceUsageMap.keys().hasAll(existing().deviceUsageMap.keys()) &&
           incoming().deviceUsageMap.diff(existing().deviceUsageMap).affectedKeys().hasOnly([incoming().writerDeviceId]) &&
           incoming().consumedMinutes ==
@@ -573,6 +576,7 @@ service cloud.firestore {
             (
               incoming().issuerRole == 'MEMBER' &&
               incoming().commandType in ['SYNC_NOW', 'PING', 'BLOCK_APP', 'UNBLOCK_APP'] &&
+              (!('targetGroupId' in incoming()) || incoming().targetGroupId == '') &&
               ownsActiveDevice(householdId, incoming().targetDeviceId)
             )
           );
