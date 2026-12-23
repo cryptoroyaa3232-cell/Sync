@@ -32,8 +32,10 @@
         </intent>
     </queries>
 
+    <!-- Cleartext is currently required by the local-LAN HTTP transport. Do not remove until LAN transport is migrated to TLS; see SECURITY_PRE_RELEASE.md. -->
     <application
-        android:allowBackup="true"
+        android:name=".SyncApplication"
+        android:allowBackup="false"
         android:dataExtractionRules="@xml/data_extraction_rules"
         android:fullBackupContent="@xml/backup_rules"
         android:icon="@mipmap/ic_launcher"
