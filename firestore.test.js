@@ -307,6 +307,14 @@ test("Governance rules enforce timeRequests cap, manager-only approval, and appe
     })
   );
 
+  // Members cannot add themselves or other accounts to household membership.
+  await assertFails(
+    member.collection("households").doc(hhId).update({
+      memberUids: ["alice_123", "bob_456", "mallory_789"],
+      updatedAt: new Date(),
+    })
+  );
+
   // Member can create valid PENDING request (<= 120m)
   const reqRef = member.collection("households").doc(hhId).collection("timeRequests").doc("tr_1");
   await assertSucceeds(
