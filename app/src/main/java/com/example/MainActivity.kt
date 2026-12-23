@@ -288,7 +288,6 @@ private fun FocusSyncAppRoot() {
     val familyCfgOrNull by lanStore.configFlow.collectAsStateWithLifecycle(initialValue = null)
     val prefs = prefsOrNull ?: AppPreferences()
     val scope = rememberCoroutineScope()
-    val credentialManager = remember(context) { CredentialManager.create(context) }
     val updateManager = remember(context) { AppUpdateManager(context.applicationContext) }
     var showSplash by rememberSaveable { mutableStateOf(true) }
 
