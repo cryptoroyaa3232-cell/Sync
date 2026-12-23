@@ -436,13 +436,19 @@ service cloud.firestore {
         incoming().ownerUid == request.auth.uid &&
         request.auth.uid in incoming().memberUids &&
         request.auth.uid in incoming().managerUids;
-      // Membership and manager-role changes are server-side only. Managers may
-      // still rename the household or explicitly manage its current membership list.
+      // New membership and manager grants are server-only (callable invitation flow).
+      // A manager may rename the household or revoke/demote existing members, but cannot
+      // add arbitrary UIDs, promote another account, or remove the household owner.
       allow update: if isSignedIn() && isValidId(householdId) &&
         isValidHousehold(incoming()) &&
         incoming().ownerUid == existing().ownerUid &&
         incoming().createdAt == existing().createdAt &&
         request.auth.uid in existing().managerUids &&
+        existing().memberUids.hasAll(incoming().memberUids) &&
+        existing().managerUids.hasAll(incoming().managerUids) &&
+        incoming().memberUids.hasAll(incoming().managerUids) &&
+        existing().ownerUid in incoming().memberUids &&
+        existing().ownerUid in incoming().managerUids &&
         incoming().diff(existing()).affectedKeys().hasOnly(['name', 'memberUids', 'managerUids', 'updatedAt']);
       allow delete: if isSignedIn() && existing().ownerUid == request.auth.uid;
 
