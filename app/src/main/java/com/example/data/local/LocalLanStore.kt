@@ -16,6 +16,7 @@ import com.example.data.model.DeviceStatus
 import com.example.data.model.TamperEvent
 import com.example.data.model.TamperEventType
 import com.example.data.model.TamperSeverity
+import com.example.externaltime.ExternalTokenCipher
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.flow
@@ -133,7 +134,10 @@ data class LocalFamilyConfig(
  * LAN pairing secrets, replay-proof command sequence counters, paired child devices,
  * anti-tamper logs, and user-provided Gemini API key — ZERO Firebase dependency.
  */
-class LocalLanStore(private val context: Context) {
+class LocalLanStore(
+    private val context: Context,
+    private val secretCipher: ExternalTokenCipher = ExternalTokenCipher()
+) {
     private object Keys {
         val DEVICE_MODE = stringPreferencesKey("device_mode")
         val SETUP_COMPLETED = booleanPreferencesKey("setup_completed")
@@ -165,7 +169,6 @@ class LocalLanStore(private val context: Context) {
         val ENFORCE_SHARED_LOCKS_ON_SELF = booleanPreferencesKey("enforce_shared_locks_on_self")
     }
 
-    private val secretCipher = com.example.externaltime.ExternalTokenCipher()
 
     @Volatile
     var hasSecretDecryptFailure: Boolean = false
