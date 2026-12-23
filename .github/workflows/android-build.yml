@@ -42,19 +42,25 @@ jobs:
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v4
 
-      - name: Prepare debug keystore
+      - name: Restore stable debug keystore
+        env:
+          DEBUG_KEYSTORE_BASE64: ${{ secrets.DEBUG_KEYSTORE_BASE64 }}
         run: |
-          if [ ! -f debug.keystore ]; then
-            if [ -f debug.keystore.base64 ]; then
-              tr -d '[:space:]' < debug.keystore.base64 | base64 -d > debug.keystore
-            else
-              keytool -genkeypair -v -keystore debug.keystore \
-                -storepass android -alias androiddebugkey -keypass android \
-                -keyalg RSA -keysize 2048 -validity 10000 \
-                -dname "CN=Android Debug,O=Android,C=US"
-            fi
+          set -euo pipefail
+
+          if [ -z "${DEBUG_KEYSTORE_BASE64:-}" ]; then
+            echo "::error::Missing DEBUG_KEYSTORE_BASE64. Create one stable Android debug keystore and add its Base64 content as a GitHub Actions repository secret."
+            exit 1
           fi
-          keytool -list -keystore debug.keystore -storepass android > /dev/null
+
+          printf '%s' "$DEBUG_KEYSTORE_BASE64" | base64 --decode > debug.keystore
+          test -s debug.keystore
+
+          # Match the alias and password configured in app/build.gradle.kts.
+          keytool -list -keystore debug.keystore \
+            -storepass android -alias androiddebugkey > /dev/null
+
+          echo "::notice::Stable debug signing keystore restored successfully."
 
       - name: Check release signing secrets
         id: release_key
