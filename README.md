@@ -112,6 +112,8 @@ git push origin v2.0.0
 
 The workflow verifies the tag/version match, validates the signing key, builds both distribution formats, verifies the APK signature, calculates SHA-256 checksums, and creates a GitHub Release. It must not be used until the production Firebase and signing configuration has been reviewed.
 
+A publication draft is available at [docs/PRIVACY_POLICY_DRAFT.md](docs/PRIVACY_POLICY_DRAFT.md). It is deliberately marked as a draft: the publisher must fill in controller/contact details, retention and deletion periods, minors/consent handling, provider agreements, and the final data-safety declarations before it is published.
+
 ## Permissions and privacy
 
 Sync may request Usage Access, Accessibility Service, overlay, notification, exact-alarm, Do Not Disturb, foreground-service, and optional camera permissions. Each special permission must be explained in context and granted by the user in Android settings. The camera feature is optional and is declared as not required by the manifest.
