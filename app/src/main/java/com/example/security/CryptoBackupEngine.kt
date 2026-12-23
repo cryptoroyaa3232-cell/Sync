@@ -8,11 +8,11 @@ import com.example.data.model.BackupKdfMode
 import com.example.data.model.BackupRestoreMode
 import com.example.data.model.BackupSection
 import com.example.data.model.RuleProfile
+import com.example.network.LanCrypto
 import org.json.JSONArray
 import org.json.JSONObject
 import java.security.KeyStore
 import java.security.SecureRandom
-import java.util.Base64
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
@@ -211,13 +211,12 @@ object CryptoBackupEngine {
             cipher.updateAAD(buildEnvelopeAad(schema, kdfName, safeIterations, sectionNames))
             val ciphertext = cipher.doFinal(plaintext)
 
-            val enc = Base64.getEncoder()
             val envelope = BackupEnvelope(
                 schemaVersion = schema,
                 cryptoAlgorithm = "AES-256-GCM",
                 kdf = kdfName,
                 iterations = safeIterations,
-                saltB64 = enc.encodeToString(salt),
+                saltB64 = LanCrypto.base64Encode(salt),
                 ivB64 = enc.encodeToString(iv),
                 ciphertextB64 = enc.encodeToString(ciphertext),
                 exportedAtEpochMs = nowEpochMs,
@@ -240,7 +239,6 @@ object CryptoBackupEngine {
         val sanitized = redactSensitiveFields(rawPayload)
         val plaintext = sanitized.toString().toByteArray(Charsets.UTF_8)
         val (iv, ciphertext) = provider.wrapOrEncrypt(plaintext)
-        val enc = Base64.getEncoder()
         val envelope = BackupEnvelope(
             schemaVersion = BackupEnvelope.CURRENT_SCHEMA_VERSION,
             cryptoAlgorithm = "AES-256-GCM",
@@ -297,8 +295,7 @@ object CryptoBackupEngine {
     ): Result<DecryptedBackup> = runCatching {
         require(rawText.length <= (MAX_BACKUP_BYTES * 4L) / 3L + 8192L) { "Backup file too large" }
         val env = parseEnvelope(rawText).getOrThrow()
-        val dec = Base64.getDecoder()
-        val iv = dec.decode(env.ivB64)
+        val iv = LanCrypto.base64Decode(env.ivB64)
         require(iv.size == GCM_IV_BYTES) { "Invalid IV length" }
         val ciphertext = dec.decode(env.ciphertextB64)
         require(ciphertext.size >= GCM_TAG_BITS / 8 && ciphertext.size <= MAX_BACKUP_BYTES) { "Invalid ciphertext size" }
