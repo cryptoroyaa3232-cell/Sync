@@ -684,7 +684,12 @@ service cloud.firestore {
           isValidLedgerEvent(incoming()) &&
           incoming().householdId == householdId &&
           incoming().actorUid == request.auth.uid &&
-          (isHouseholdManager(householdId) || !(incoming().eventType in ['TIME_GRANTED', 'TIME_CORRECTION', 'REQUEST_APPROVED', 'REQUEST_REJECTED', 'DEVICE_REVOKED']));
+          (
+            (isHouseholdManager(householdId) && incoming().actorRole in ['PRIMARY', 'MANAGER']) ||
+            (!isHouseholdManager(householdId) &&
+              incoming().actorRole == 'MEMBER' &&
+              !(incoming().eventType in ['TIME_GRANTED', 'TIME_CORRECTION', 'REQUEST_APPROVED', 'REQUEST_REJECTED', 'DEVICE_REVOKED']))
+          );
         allow update, delete: if false;
       }
 
