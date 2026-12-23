@@ -994,8 +994,7 @@ fun DashboardScreen(
                     Spacer(modifier = Modifier.height(14.dp))
                     com.example.ui.components.DynamicDashboardChart(
                         chartType = com.example.domain.DashboardChartType.HOURLY_PEAK_BARS,
-                        modelForScenario = dynamicChartModelForScenario,
-                activeAutoScenarioId = autoScenarioSpec.id,
+                        model = dynamicChartModelForScenario(displayedSpec),
                         accent = tokens.primary,
                         isFa = isFa,
                         compact = false,
