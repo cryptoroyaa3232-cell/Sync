@@ -352,7 +352,7 @@ test("Governance rules enforce timeRequests cap, manager-only approval, and appe
 
   // A member cannot issue commands against another member or manager device,
   // and cannot forge a manager role. A member may use the allowed self-targeted actions.
-  const commands = manager.collection("households").doc(hhId).collection("commands");
+  const commands = member.collection("households").doc(hhId).collection("commands");
   const commandBase = {
     issuerUid: BOB_UID,
     issuerRole: "MEMBER",
@@ -387,7 +387,7 @@ test("Governance rules enforce timeRequests cap, manager-only approval, and appe
   }));
 
   // Usage events must be attributed to an active device owned by the caller.
-  const householdEvents = manager.collection("households").doc(hhId).collection("usageEvents");
+  const householdEvents = member.collection("households").doc(hhId).collection("usageEvents");
   const usageEventBase = {
     sessionId: "sess_bob_2026",
     idempotencyKey: "event_bob_1",
@@ -408,7 +408,7 @@ test("Governance rules enforce timeRequests cap, manager-only approval, and appe
   }));
 
   // Members may create quotas only for their own active device.
-  const ownQuotaRef = manager.collection("households").doc(hhId)
+  const ownQuotaRef = member.collection("households").doc(hhId)
     .collection("sharedQuotas").doc("2026-12-23_com.example.self");
   await assertSucceeds(ownQuotaRef.set({
     dateKey: "2026-12-23",
@@ -420,7 +420,7 @@ test("Governance rules enforce timeRequests cap, manager-only approval, and appe
     createdAt: past,
     updatedAt: past,
   }));
-  await assertFails(manager.collection("households").doc(hhId)
+  await assertFails(member.collection("households").doc(hhId)
     .collection("sharedQuotas").doc("2026-12-23_com.example.spoof").set({
       dateKey: "2026-12-23",
       packageId: "com.example.spoof",
@@ -430,12 +430,10 @@ test("Governance rules enforce timeRequests cap, manager-only approval, and appe
       writerDeviceId: "dev_alice",
       createdAt: past,
       updatedAt: past,
-    }).then(() => {
-      throw new Error("A manager context should be able to write another member's device quota.");
     }));
   
   // Shared quota writes may only change the writing device's own map entry.
-  const quotaRef = manager.collection("households").doc(hhId)
+  const quotaRef = member.collection("households").doc(hhId)
     .collection("sharedQuotas").doc("2026-12-23_com.example.video");
   await testEnv.withSecurityRulesDisabled(async (context) => {
     await context.firestore()
