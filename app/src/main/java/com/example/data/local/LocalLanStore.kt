@@ -270,8 +270,8 @@ class LocalLanStore(private val context: Context) {
             p[Keys.FAMILY_NAME] = familyName.trim().take(60)
             p[Keys.THIS_DEVICE_NAME] = deviceName.trim().take(60)
             if (pinHash.isNotBlank() && pinSalt.isNotBlank()) {
-                p[Keys.PARENT_PIN_HASH] = pinHash
-                p[Keys.PARENT_PIN_SALT] = pinSalt
+                p.writeSecret(Keys.PARENT_PIN_HASH, pinHash)
+                p.writeSecret(Keys.PARENT_PIN_SALT, pinSalt)
                 p[Keys.PIN_FAILED_ATTEMPTS] = 0
                 p[Keys.PIN_LOCKOUT_UNTIL] = 0L
             }
@@ -287,8 +287,8 @@ class LocalLanStore(private val context: Context) {
 
     suspend fun setParentPin(pinHash: String, pinSalt: String) {
         editPreferences { p ->
-            p[Keys.PARENT_PIN_HASH] = pinHash
-            p[Keys.PARENT_PIN_SALT] = pinSalt
+            p.writeSecret(Keys.PARENT_PIN_HASH, pinHash)
+            p.writeSecret(Keys.PARENT_PIN_SALT, pinSalt)
             p[Keys.PIN_FAILED_ATTEMPTS] = 0
             p[Keys.PIN_LOCKOUT_UNTIL] = 0L
         }
@@ -343,15 +343,15 @@ class LocalLanStore(private val context: Context) {
 
     suspend fun savePairingOffer(code: String, secretHex: String, expiresAtMs: Long) {
         editPreferences { p ->
-            p[Keys.ACTIVE_PAIR_CODE] = code
-            p[Keys.LAN_SHARED_SECRET] = secretHex
+            p.writeSecret(Keys.ACTIVE_PAIR_CODE, code)
+            p.writeSecret(Keys.LAN_SHARED_SECRET, secretHex)
             p[Keys.ACTIVE_PAIR_EXPIRES] = expiresAtMs
         }
     }
 
     suspend fun clearPairingOffer() {
         editPreferences { p ->
-            p[Keys.ACTIVE_PAIR_CODE] = ""
+            p.writeSecret(Keys.ACTIVE_PAIR_CODE, "")
             p[Keys.ACTIVE_PAIR_EXPIRES] = 0L
         }
     }
@@ -368,7 +368,7 @@ class LocalLanStore(private val context: Context) {
             p[Keys.SETUP_COMPLETED] = true
             p[Keys.LAN_PARENT_HOST] = parentHost.trim()
             p[Keys.LAN_PARENT_PORT] = parentPort.coerceIn(1024, 65535)
-            p[Keys.LAN_SHARED_SECRET] = sharedSecret
+            p.writeSecret(Keys.LAN_SHARED_SECRET, sharedSecret)
             p[Keys.FAMILY_NAME] = familyName.trim().take(60)
             p[Keys.THIS_DEVICE_NAME] = deviceName.trim().take(60)
             p[Keys.LAST_EXECUTED_SEQ] = 0L
@@ -378,7 +378,7 @@ class LocalLanStore(private val context: Context) {
     suspend fun unpairChild() {
         editPreferences { p ->
             p[Keys.LAN_PARENT_HOST] = ""
-            p[Keys.LAN_SHARED_SECRET] = ""
+            p.writeSecret(Keys.LAN_SHARED_SECRET, "")
             p[Keys.LAST_EXECUTED_SEQ] = 0L
         }
     }
@@ -415,8 +415,8 @@ class LocalLanStore(private val context: Context) {
                     pool.add(GeminiKeyEntry(label = "Key ${pool.size + 1}", apiKey = cleanKey))
                     p[Keys.GEMINI_ACTIVE_KEY_INDEX] = pool.lastIndex
                 }
-                p[Keys.GEMINI_KEYS_JSON] = encodeGeminiKeys(pool)
-                p[Keys.GEMINI_API_KEY] = cleanKey
+                p.writeSecret(Keys.GEMINI_KEYS_JSON, encodeGeminiKeys(pool))
+                p.writeSecret(Keys.GEMINI_API_KEY, cleanKey)
             }
         }
     }
@@ -446,10 +446,10 @@ class LocalLanStore(private val context: Context) {
                     )
                 )
             }
-            p[Keys.GEMINI_KEYS_JSON] = encodeGeminiKeys(pool)
+            p.writeSecret(Keys.GEMINI_KEYS_JSON, encodeGeminiKeys(pool))
             val activeIdx = (p[Keys.GEMINI_ACTIVE_KEY_INDEX] ?: 0).coerceIn(0, pool.lastIndex)
             p[Keys.GEMINI_ACTIVE_KEY_INDEX] = activeIdx
-            p[Keys.GEMINI_API_KEY] = pool[activeIdx].apiKey
+            p.writeSecret(Keys.GEMINI_API_KEY, pool[activeIdx].apiKey)
         }
     }
 
@@ -460,10 +460,10 @@ class LocalLanStore(private val context: Context) {
                 if (legacy.isNotBlank()) listOf(GeminiKeyEntry(id = "k_primary", label = "Key 1", apiKey = legacy)) else emptyList()
             }
             val next = currentPool.filterNot { it.id == keyId }
-            p[Keys.GEMINI_KEYS_JSON] = encodeGeminiKeys(next)
+            p.writeSecret(Keys.GEMINI_KEYS_JSON, encodeGeminiKeys(next))
             val nextIdx = (p[Keys.GEMINI_ACTIVE_KEY_INDEX] ?: 0).coerceIn(0, (next.size - 1).coerceAtLeast(0))
             p[Keys.GEMINI_ACTIVE_KEY_INDEX] = nextIdx
-            p[Keys.GEMINI_API_KEY] = next.getOrNull(nextIdx)?.apiKey.orEmpty()
+            p.writeSecret(Keys.GEMINI_API_KEY, next.getOrNull(nextIdx)?.apiKey.orEmpty())
         }
     }
 
@@ -474,9 +474,9 @@ class LocalLanStore(private val context: Context) {
             if (idx >= 0) {
                 val updated = pool.toMutableList()
                 updated[idx] = updated[idx].copy(status = "READY", cooldownUntilMs = 0L, lastError = "")
-                p[Keys.GEMINI_KEYS_JSON] = encodeGeminiKeys(updated)
+                p.writeSecret(Keys.GEMINI_KEYS_JSON, encodeGeminiKeys(updated))
                 p[Keys.GEMINI_ACTIVE_KEY_INDEX] = idx
-                p[Keys.GEMINI_API_KEY] = updated[idx].apiKey
+                p.writeSecret(Keys.GEMINI_API_KEY, updated[idx].apiKey)
             }
         }
     }
@@ -492,15 +492,15 @@ class LocalLanStore(private val context: Context) {
                     cooldownUntilMs = cooldownUntilMs,
                     lastError = lastError.take(120)
                 )
-                p[Keys.GEMINI_KEYS_JSON] = encodeGeminiKeys(pool)
+                p.writeSecret(Keys.GEMINI_KEYS_JSON, encodeGeminiKeys(pool))
             }
         }
     }
 
     suspend fun clearGeminiKey() {
         editPreferences { p ->
-            p[Keys.GEMINI_API_KEY] = ""
-            p[Keys.GEMINI_KEYS_JSON] = "[]"
+            p.writeSecret(Keys.GEMINI_API_KEY, "")
+            p.writeSecret(Keys.GEMINI_KEYS_JSON, "[]")
             p[Keys.GEMINI_ACTIVE_KEY_INDEX] = 0
         }
     }
