@@ -32,8 +32,8 @@ Review basis: Android Developers security guidance, Firebase App Check and Fires
    - URI imports must use `content://`; the display filename is sanitized before it is passed into UI state.
 
 5. **Firestore pairing-token lifetime**
-   - New pairing-token documents are constrained by Rules to a future expiry no more than five minutes after server request time.
-   - Non-creator reads are limited to active, unused tokens inside that short window. Creators can still inspect their own tokens for collision handling.
+   - New pairing-token documents are constrained by Rules to a future expiry no more than six minutes after server request time to tolerate up to one minute of client clock skew; the app's normal token TTL remains five minutes.
+   - Non-creator reads are limited to active, unused tokens inside that short window. Creators can still inspect their own tokens and check missing IDs for collision handling.
    - Emulator test cases were added for expired and used token reads.
 
 6. **Build pipeline**
