@@ -17,12 +17,12 @@ import javax.crypto.spec.SecretKeySpec
  * Compatible with Android minSdk 24+ and local JVM unit tests (no android.util.Base64 dependency).
  */
 object LanCrypto {
-    const val PROTOCOL_VERSION = 2
+    const val PROTOCOL_VERSION = 3
     const val MAX_BODY_BYTES = 131_072
     const val GCM_IV_BYTES = 12
     const val GCM_TAG_BITS = 128
     const val PAIR_SALT_BYTES = 16
-    private const val PBKDF2_ITERATIONS = 12_000
+    private const val PBKDF2_ITERATIONS = 600_000
     private const val KEY_BITS = 256
     private const val NONCE_BYTES = 12
     private const val NONCE_WINDOW_MS = 5 * 60_000L
