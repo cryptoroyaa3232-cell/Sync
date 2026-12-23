@@ -35,6 +35,23 @@ Phones are useful, but unplanned app switching and endless scrolling can take ti
 
 Sync is a tool—not a substitute for personal judgment or self-discipline. It provides usage visibility, boundaries, reminders, and connected-device workflows that users can configure around their own needs.
 
+## Screenshots
+
+<p align="center">
+  <img src="docs/assets/readme/home-dashboard.webp" width="300" alt="Sync home dashboard and local-device overview" />
+</p>
+<p align="center"><sub>Home dashboard and local-device overview</sub></p>
+
+<p align="center">
+  <img src="docs/assets/readme/weekly-usage-and-top-apps.webp" width="300" alt="Weekly usage chart and most-used apps" />
+</p>
+<p align="center"><sub>Weekly usage chart and top apps</sub></p>
+
+<p align="center">
+  <img src="docs/assets/readme/usage-calendar-fa-dark.webp" width="300" alt="Usage calendar in Persian with dark theme" />
+</p>
+<p align="center"><sub>Usage calendar · Persian interface · Dark theme</sub></p>
+
 ### At a glance
 
 | Need | What Sync provides |
