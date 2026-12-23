@@ -1,0 +1,87 @@
+name: Bug report
+description: Report a reproducible problem in Sync.
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Please do not include passwords, API keys, access tokens, pairing QR codes, user data, or private screenshots.
+        For suspected security vulnerabilities, do not use this public form. Follow SECURITY.md.
+  - type: input
+    id: version
+    attributes:
+      label: App version or commit
+      placeholder: "2.0.0 / commit SHA"
+    validations:
+      required: true
+  - type: input
+    id: android
+    attributes:
+      label: Android version
+      placeholder: "Android 15 / API 35"
+    validations:
+      required: true
+  - type: input
+    id: device
+    attributes:
+      label: Device model and manufacturer
+      placeholder: "Pixel / Samsung / Xiaomi ..."
+    validations:
+      required: true
+  - type: dropdown
+    id: area
+    attributes:
+      label: Affected area
+      options:
+        - App usage and limits
+        - Focus sessions
+        - Dashboard or analytics
+        - Household or devices
+        - LAN pairing or sync
+        - Firebase sync
+        - Gemini assistant
+        - Backup or restore
+        - Permissions or enforcement
+        - Widgets or Quick Settings
+        - Other
+    validations:
+      required: true
+  - type: textarea
+    id: reproduce
+    attributes:
+      label: Steps to reproduce
+      description: List the exact steps that lead to the issue.
+      placeholder: "1. Open...\n2. Tap...\n3. Observe..."
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected behavior
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: Actual behavior
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Sanitized logs or screenshots
+      description: Remove names, emails, tokens, API keys, package lists, and other private information before attaching.
+    validations:
+      required: false
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Pre-submission checks
+      options:
+        - label: I searched existing issues.
+          required: true
+        - label: I removed credentials and private data from this report.
+          required: true
+        - label: This is not a security vulnerability report.
+          required: true
