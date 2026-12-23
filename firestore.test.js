@@ -70,6 +70,8 @@ test("Expired and already-used pairing tokens cannot be read", async () => {
   });
 
   const bob = testEnv.authenticatedContext(BOB_UID).firestore();
+  // Collision-checking a not-yet-created code must remain possible.
+  await assertSucceeds(bob.collection("pairingTokens").doc("111111").get());
   await assertSucceeds(bob.collection("pairingTokens").doc("123456").get());
   await assertFails(bob.collection("pairingTokens").doc("654321").get());
   await assertFails(bob.collection("pairingTokens").doc("777777").get());
