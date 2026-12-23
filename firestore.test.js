@@ -325,7 +325,8 @@ test("Governance rules enforce timeRequests cap, manager-only approval, and appe
     createdAt: past,
     updatedAt: past,
   }));
-  await assertSucceeds(devicesRef.doc("dev_bob").set({
+  const memberDevicesRef = member.collection("households").doc(hhId).collection("devices");
+  await assertSucceeds(memberDevicesRef.doc("dev_bob").set({
     ownerUid: BOB_UID,
     deviceName: "Member Phone",
     model: "Android Test",
