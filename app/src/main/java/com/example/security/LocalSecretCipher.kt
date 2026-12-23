@@ -25,8 +25,8 @@ internal object LocalSecretCipher {
 
     fun isEncrypted(value: String): Boolean = value.startsWith(PREFIX)
 
-    fun encryptIfNeeded(value: String, purpose: String): String {
-        if (value.isEmpty() || isEncrypted(value)) return value
+    fun encrypt(value: String, purpose: String): String {
+        if (value.isEmpty()) return value
         require(purpose.isNotBlank()) { "Encryption purpose must not be blank" }
 
         val cipher = Cipher.getInstance(TRANSFORMATION)
@@ -39,6 +39,9 @@ internal object LocalSecretCipher {
 
         return PREFIX + Base64.encodeToString(iv + ciphertext, Base64.NO_WRAP)
     }
+
+    fun encryptIfNeeded(value: String, purpose: String): String =
+        if (value.isEmpty() || isEncrypted(value)) value else encrypt(value, purpose)
 
     fun decryptIfEncrypted(value: String, purpose: String): String {
         if (!isEncrypted(value)) return value
