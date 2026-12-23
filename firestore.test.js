@@ -179,6 +179,7 @@ test("Owner can manage profile, devices, policies, and shared quotas", async () 
         consumedMinutes: 35,
         consumedLaunches: 4,
         deviceUsageMap: { dev_1: 15, dev_2: 20 },
+        writerDeviceId: "dev_1",
         createdAt: past,
         updatedAt: past,
       })
@@ -307,6 +308,40 @@ test("Governance rules enforce timeRequests cap, manager-only approval, and appe
     })
   );
 
+  const devicesRef = manager.collection("households").doc(hhId).collection("devices");
+  await assertSucceeds(devicesRef.doc("dev_alice").set({
+    ownerUid: ALICE_UID,
+    deviceName: "Manager Phone",
+    model: "Android Test",
+    platform: "ANDROID",
+    appVersion: "2.0.0",
+    role: "MANAGER",
+    status: "ONLINE",
+    todayUsageMinutes: 0,
+    policyVersion: 1,
+    locked: false,
+    revoked: false,
+    lastSeenAt: past,
+    createdAt: past,
+    updatedAt: past,
+  }));
+  await assertSucceeds(devicesRef.doc("dev_bob").set({
+    ownerUid: BOB_UID,
+    deviceName: "Member Phone",
+    model: "Android Test",
+    platform: "ANDROID",
+    appVersion: "2.0.0",
+    role: "MEMBER",
+    status: "ONLINE",
+    todayUsageMinutes: 0,
+    policyVersion: 1,
+    locked: false,
+    revoked: false,
+    lastSeenAt: past,
+    createdAt: past,
+    updatedAt: past,
+  }));
+
   // Members cannot add themselves or other accounts to household membership.
   await assertFails(
     member.collection("households").doc(hhId).update({
@@ -314,6 +349,88 @@ test("Governance rules enforce timeRequests cap, manager-only approval, and appe
       updatedAt: new Date(),
     })
   );
+
+  // A member cannot issue commands against another member or manager device,
+  // and cannot forge a manager role. A member may use the allowed self-targeted actions.
+  const commands = manager.collection("households").doc(hhId).collection("commands");
+  const commandBase = {
+    issuerUid: BOB_UID,
+    issuerRole: "MEMBER",
+    targetDeviceId: "dev_alice",
+    commandType: "BLOCK_APP",
+    payload: "com.example.blocked",
+    policyVersion: 1,
+    status: "PENDING",
+    failureReason: "",
+    executedAtEpochMs: 0,
+    signatureHash: "a".repeat(64),
+    expiresAtEpochMs: Date.now() + 300000,
+    createdAt: past,
+    updatedAt: past,
+  };
+  await assertFails(commands.doc("cmd_cross_device").set(commandBase));
+  await assertFails(commands.doc("cmd_spoof_manager").set({
+    ...commandBase,
+    issuerRole: "MANAGER",
+    commandType: "LOCK_DEVICE",
+  }));
+  await assertSucceeds(commands.doc("cmd_self_block").set({
+    ...commandBase,
+    targetDeviceId: "dev_bob",
+    commandType: "BLOCK_APP",
+  }));
+
+  // Usage events must be attributed to an active device owned by the caller.
+  const householdEvents = manager.collection("households").doc(hhId).collection("usageEvents");
+  const usageEventBase = {
+    sessionId: "sess_bob_2026",
+    idempotencyKey: "event_bob_1",
+    deviceId: "dev_alice",
+    packageId: "com.example.video",
+    dateKey: "2026-12-23",
+    durationSeconds: 600,
+    monotonicElapsedMs: 600000,
+    launchCount: 1,
+    hourOfDay: 14,
+    createdAt: past,
+  };
+  await assertFails(householdEvents.doc("evt_spoof").set(usageEventBase));
+  await assertSucceeds(householdEvents.doc("evt_owned").set({
+    ...usageEventBase,
+    idempotencyKey: "event_bob_2",
+    deviceId: "dev_bob",
+  }));
+
+  // Shared quota writes may only change the writing device's own map entry.
+  const quotaRef = manager.collection("households").doc(hhId)
+    .collection("sharedQuotas").doc("2026-12-23_com.example.video");
+  await testEnv.withSecurityRulesDisabled(async (context) => {
+    await context.firestore()
+      .collection("households").doc(hhId)
+      .collection("sharedQuotas").doc("2026-12-23_com.example.video")
+      .set({
+        dateKey: "2026-12-23",
+        packageId: "com.example.video",
+        consumedMinutes: 70,
+        consumedLaunches: 0,
+        deviceUsageMap: { dev_alice: 20, dev_bob: 50 },
+        writerDeviceId: "dev_alice",
+        createdAt: past,
+        updatedAt: past,
+      });
+  });
+  await assertSucceeds(quotaRef.update({
+    consumedMinutes: 75,
+    deviceUsageMap: { dev_alice: 20, dev_bob: 55 },
+    writerDeviceId: "dev_bob",
+    updatedAt: past,
+  }));
+  await assertFails(quotaRef.update({
+    consumedMinutes: 575,
+    deviceUsageMap: { dev_alice: 520, dev_bob: 55 },
+    writerDeviceId: "dev_bob",
+    updatedAt: past,
+  }));
 
   // Member can create valid PENDING request (<= 120m)
   const reqRef = member.collection("households").doc(hhId).collection("timeRequests").doc("tr_1");
