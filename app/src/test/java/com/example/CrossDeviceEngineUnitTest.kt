@@ -22,11 +22,12 @@ class CrossDeviceEngineUnitTest {
 
     @Test
     fun pairingQrUri_roundTripsCodeAndSecret() {
-        val uri = CrossDeviceEngine.buildPairingQrUri("482913", "abcdef0123456789")
+        val secret = "abcdef0123456789".repeat(4)
+        val uri = CrossDeviceEngine.buildPairingQrUri("482913", secret)
         val parsed = CrossDeviceEngine.parsePairingInput(uri)
         assertNotNull(parsed)
         assertEquals("482913", parsed?.code)
-        assertEquals("abcdef0123456789", parsed?.secret)
+        assertEquals(secret, parsed?.secret)
     }
 
     @Test
@@ -46,6 +47,18 @@ class CrossDeviceEngineUnitTest {
     }
 
     @Test
+    fun pairingManualInput_requiresFull256BitSecret() {
+        val secret = "0123456789abcdef".repeat(4)
+        val parsed = CrossDeviceEngine.parsePairingInput("482913:$secret")
+        assertNotNull(parsed)
+        assertEquals("482913", parsed?.code)
+        assertEquals(secret, parsed?.secret)
+
+        assertNull(CrossDeviceEngine.parsePairingInput("482913:1234"))
+        assertNull(CrossDeviceEngine.parsePairingInput("482913:$secret-extra"))
+    }
+
+    @Test
     fun validateTokenRedemption_enforcesExpiryUsedAndSecret() {
         val now = 1_000_000L
         val validToken = PairingTokenRecord(
@@ -54,15 +67,15 @@ class CrossDeviceEngineUnitTest {
             householdName = "Home",
             createdByUid = "u1",
             defaultRole = DeviceRole.MEMBER.name,
-            tokenSecret = "sec_xyz_1234",
+            tokenSecret = "a".repeat(64),
             expiresAtEpochMs = now + 60_000L,
             used = false
         )
-        assertEquals(TokenValidationResult.VALID, CrossDeviceEngine.validateTokenRedemption(validToken, "sec_xyz_1234", now))
-        assertEquals(TokenValidationResult.VALID, CrossDeviceEngine.validateTokenRedemption(validToken, null, now))
-        assertEquals(TokenValidationResult.INVALID_SECRET, CrossDeviceEngine.validateTokenRedemption(validToken, "wrong", now))
-        assertEquals(TokenValidationResult.EXPIRED, CrossDeviceEngine.validateTokenRedemption(validToken, "sec_xyz_1234", now + 60_001L))
-        assertEquals(TokenValidationResult.ALREADY_USED, CrossDeviceEngine.validateTokenRedemption(validToken.copy(used = true), "sec_xyz_1234", now))
+        assertEquals(TokenValidationResult.VALID, CrossDeviceEngine.validateTokenRedemption(validToken, "a".repeat(64), now))
+        assertEquals(TokenValidationResult.INVALID_SECRET, CrossDeviceEngine.validateTokenRedemption(validToken, null, now))
+        assertEquals(TokenValidationResult.INVALID_SECRET, CrossDeviceEngine.validateTokenRedemption(validToken, "b".repeat(64), now))
+        assertEquals(TokenValidationResult.EXPIRED, CrossDeviceEngine.validateTokenRedemption(validToken, "a".repeat(64), now + 60_001L))
+        assertEquals(TokenValidationResult.ALREADY_USED, CrossDeviceEngine.validateTokenRedemption(validToken.copy(used = true), "a".repeat(64), now))
     }
 
     @Test
