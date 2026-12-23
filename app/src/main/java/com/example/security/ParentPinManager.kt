@@ -44,7 +44,7 @@ object ParentPinManager {
         val salt = saltHex.hexToBytes()
         require(salt.size >= 16) { "PIN salt must contain at least 128 bits" }
         val derived = derivePinHash(pin, salt, PIN_PBKDF2_ITERATIONS)
-        return "\${PIN_HASH_SCHEME}\$\${PIN_PBKDF2_ITERATIONS}\$\${derived}"
+        return "${PIN_HASH_SCHEME}\$${PIN_PBKDF2_ITERATIONS}\$${derived}"
     }
 
     /**
@@ -55,7 +55,7 @@ object ParentPinManager {
         if (pin.isBlank() || saltHex.isBlank() || expectedHash.isBlank()) return false
 
         return runCatching {
-            if (expectedHash.startsWith("\${PIN_HASH_SCHEME}\$")) {
+            if (expectedHash.startsWith("${PIN_HASH_SCHEME}\$")) {
                 val parts = expectedHash.split('$')
                 if (parts.size != 3 || parts[0] != PIN_HASH_SCHEME) return false
                 val iterations = parts[1].toIntOrNull() ?: return false
@@ -69,7 +69,7 @@ object ParentPinManager {
             } else {
                 // Legacy format used SHA-256(saltHex + ":" + PIN). Keep it only
                 // for verifying already-configured PINs; new hashes never use it.
-                val input = "$saltHex:\${pin.trim()}".toByteArray(Charsets.UTF_8)
+                val input = "$saltHex:${pin.trim()}".toByteArray(Charsets.UTF_8)
                 val digest = MessageDigest.getInstance("SHA-256").digest(input).toHex()
                 constantTimeEquals(digest, expectedHash)
             }
