@@ -2,7 +2,7 @@
 
 Sync is a native Android digital-wellbeing and focus application built with Kotlin and Jetpack Compose. It combines local-first usage enforcement with optional Firebase-backed account and cross-device features.
 
-> **Release status:** Pre-release. The repository has a release-preparation draft PR. Android CI has previously passed debug build, Unit/Robolectric tests, and Lint; the new Firebase security-test job also passed once, and is being re-run after subsequent rule/test hardening. No signed release artifact has been produced because the expected GitHub Actions release-signing secrets were not all available in the CI run. See [the release checklist](docs/RELEASE_CHECKLIST.md).
+> **Release status:** Release candidate, not yet approved for public production. On 23 December 2026, CI run #98 built the Debug APK and signed Release APK/AAB with the existing custom upload key, passed Unit/Robolectric tests and Firebase security tests, and passed Android Lint with 0 errors (112 warnings remain). Run #101 rechecks the latest membership rules, battery-policy adjustment, and cryptographic signature-verification step. Deployment, Firebase Console verification, privacy/store disclosures, and physical-device QA remain. See [the release checklist](docs/RELEASE_CHECKLIST.md).
 
 ## Capabilities
 
@@ -110,13 +110,13 @@ git tag v2.0.0
 git push origin v2.0.0
 ```
 
-The workflow verifies the tag/version match, validates the signing key, builds both distribution formats, verifies the APK signature, calculates SHA-256 checksums, and creates a GitHub Release. It must not be used until the production Firebase and signing configuration has been reviewed.
+The workflow verifies the tag/version match and that the tag is reachable from `main`, validates the existing upload key, runs tests and Lint, builds both distribution formats, verifies APK/AAB signatures, calculates SHA-256 checksums, and creates a GitHub Release. Do not trigger it until the Firebase deployment, production App Check, privacy/store disclosures, and device-level QA gates are complete.
 
 A publication draft is available at [docs/PRIVACY_POLICY_DRAFT.md](docs/PRIVACY_POLICY_DRAFT.md). It is deliberately marked as a draft: the publisher must fill in controller/contact details, retention and deletion periods, minors/consent handling, provider agreements, and the final data-safety declarations before it is published.
 
 ## Permissions and privacy
 
-Sync may request Usage Access, Accessibility Service, overlay, notification, exact-alarm, Do Not Disturb, foreground-service, and optional camera permissions. Each special permission must be explained in context and granted by the user in Android settings. The camera feature is optional and is declared as not required by the manifest.
+Sync may request Usage Access, Accessibility Service, overlay, notification, exact-alarm, Do Not Disturb, foreground-service, and optional camera permissions. It no longer requests the direct `REQUEST_IGNORE_BATTERY_OPTIMIZATIONS` exemption; the battery screen opens Android's settings list so the user can decide manually. Each special permission must be explained in context and granted by the user in Android settings. The camera feature is optional and is declared as not required by the manifest.
 
 The app's cloud data model includes account/profile data, connected devices, app-usage events and quotas, focus sessions, household requests, device-health state, and tamper/override logs. Before public distribution, publish a privacy policy that accurately describes collection, purpose, retention, deletion, sharing, and the optional Gemini integration. Complete the applicable Google Play Data safety declarations from the actual production data flows.
 
