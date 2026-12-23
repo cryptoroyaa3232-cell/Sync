@@ -353,7 +353,7 @@ fun DynamicDashboardHeroCard(
                         onClick = onPrimaryAction,
                         shape = RoundedCornerShape(FocusRadius.pill),
                         colors = ButtonDefaults.buttonColors(
-                            containerColor = accent,
+                            containerColor = targetAccent,
                             contentColor = MaterialTheme.colorScheme.onPrimary,
                         ),
                         contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
