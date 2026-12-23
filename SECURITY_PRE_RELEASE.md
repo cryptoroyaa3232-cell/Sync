@@ -9,7 +9,7 @@ Review basis: Android Developers security guidance, Firebase App Check and Fires
 ## Changes applied in this branch
 
 1. **Local secrets at rest**
-   - Parent PIN hash/salt, LAN shared secret, active pairing code, and Gemini API key material are now encrypted with AES-GCM before being persisted in Preferences DataStore.
+   - Parent PIN hash/salt, LAN shared secret, active pairing code, and Gemini API key material are now encrypted with AES-GCM before being persisted in Preferences DataStore. New Parent PIN hashes use PBKDF2-HMAC-SHA256 with 600,000 iterations; legacy SHA-256 PINs are verified once and upgraded after a successful unlock.
    - The AES key is generated and retained by Android Keystore; it is not written to the DataStore or source tree.
    - The preference name is authenticated as AES-GCM additional authenticated data so an encrypted value cannot be moved to another preference slot and still decrypt.
    - Existing plaintext values are migrated on first store access before the config flow exposes them; subsequent writes go through the same encrypted path.
@@ -25,6 +25,10 @@ Review basis: Android Developers security guidance, Firebase App Check and Fires
    - Debug builds install the App Check debug provider.
    - App Check is initialized in the Application class before app code uses Firebase.
    - The app's Gradle build now fails when `google-services.json` is missing instead of silently producing a Firebase-incomplete build.
+
+3a. **LAN pairing KDF**
+   - LAN pairing now derives its AES-256 key with PBKDF2-HMAC-SHA256 at 600,000 iterations (up from 12,000).
+   - LAN protocol version was bumped to v3 and its session-key domain separator changed. Both devices must install the same protocol version before LAN pairing; mixed v2/v3 devices are intentionally rejected.
 
 4. **External import boundary**
    - Shared/imported payloads are restricted to the supported JSON/CSV/plain-text MIME types.
@@ -64,6 +68,10 @@ The provider code is in the app, but enforcement is a Firebase project setting a
 2. In Firebase Console, register the Android app under **App Check → Apps → Play Integrity** using the SHA-256 fingerprint for the actual signing certificate. For Play releases, use the Play App Signing certificate fingerprint; for local debug, register only trusted debug tokens as appropriate.
 3. Ship a build that sends App Check tokens and inspect App Check metrics.
 4. Enable enforcement for Firestore only after legitimate traffic is confirmed and the debug/release signing paths are registered. App Check supplements; it does not replace Authentication or Firestore Rules.
+
+### P1 — Confirm PIN KDF latency on supported devices
+
+New PIN derivation and verification now use 600,000 PBKDF2-HMAC-SHA256 iterations and are dispatched away from the UI thread. Benchmark first unlock and failed unlock on the lowest supported Android devices, including sustained failure/lockout behavior. The implementation accepts the legacy SHA-256 format only for successful migration; new PINs never use the legacy fast hash.
 
 ### P1 — Verify the encrypted DataStore migration on real devices
 
