@@ -445,7 +445,9 @@ private fun FocusSyncAppRoot() {
                                     var hash = ""
                                     if (rawPin.isNotBlank() && ParentPinManager.isValidPinFormat(rawPin)) {
                                         salt = ParentPinManager.generateSaltHex()
-                                        hash = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {\n                                            ParentPinManager.hashPin(rawPin, salt)\n                                        }
+                                        hash = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+                                            ParentPinManager.hashPin(rawPin, salt)
+                                        }
                                     }
                                     lanStore.completeOnboarding(mode, familyName, deviceName, hash, salt)
                                     prefsStore.setOnboardingDismissed(true)
