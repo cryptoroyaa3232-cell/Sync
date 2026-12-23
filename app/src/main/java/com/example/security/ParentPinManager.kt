@@ -4,6 +4,8 @@ import android.os.SystemClock
 import java.security.MessageDigest
 import java.security.SecureRandom
 import javax.crypto.Mac
+import javax.crypto.SecretKeyFactory
+import javax.crypto.spec.PBEKeySpec
 import javax.crypto.spec.SecretKeySpec
 
 /**
@@ -15,6 +17,11 @@ object ParentPinManager {
     private const val MAX_FREE_ATTEMPTS = 5
     private const val BASE_LOCKOUT_MS = 60_000L // 1 minute
     private const val MAX_LOCKOUT_MS = 15L * 60_000L // 15 minutes
+    private const val PIN_HASH_SCHEME = "pbkdf2-sha256"
+    private const val PIN_PBKDF2_ITERATIONS = 600_000
+    private const val MIN_ACCEPTED_PBKDF2_ITERATIONS = 100_000
+    private const val MAX_ACCEPTED_PBKDF2_ITERATIONS = 1_000_000
+    private const val PIN_HASH_BITS = 256
     private val secureRandom = SecureRandom()
 
     fun generateSaltHex(bytes: Int = 16): String {
@@ -28,16 +35,73 @@ object ParentPinManager {
     fun generatePairingCode(): String =
         (100_000 + secureRandom.nextInt(900_000)).toString()
 
+    /**
+     * New PIN hashes use PBKDF2-HMAC-SHA256 with a per-PIN random salt.
+     * The iteration count is encoded into the hash so future upgrades are possible.
+     */
     fun hashPin(pin: String, saltHex: String): String {
-        val input = "$saltHex:${pin.trim()}".toByteArray(Charsets.UTF_8)
-        val digest = MessageDigest.getInstance("SHA-256").digest(input)
-        return digest.toHex()
+        require(pin.isNotBlank()) { "PIN must not be blank" }
+        val salt = saltHex.hexToBytes()
+        require(salt.size >= 16) { "PIN salt must contain at least 128 bits" }
+        val derived = derivePinHash(pin, salt, PIN_PBKDF2_ITERATIONS)
+        return "\${PIN_HASH_SCHEME}\$\${PIN_PBKDF2_ITERATIONS}\$\${derived}"
     }
 
+    /**
+     * Supports legacy single-round SHA-256 hashes for migration. On a successful
+     * legacy verification the caller should replace the hash with hashPin() output.
+     */
     fun verifyPin(pin: String, saltHex: String, expectedHash: String): Boolean {
         if (pin.isBlank() || saltHex.isBlank() || expectedHash.isBlank()) return false
-        val actual = hashPin(pin, saltHex)
-        return constantTimeEquals(actual, expectedHash)
+
+        return runCatching {
+            if (expectedHash.startsWith("\${PIN_HASH_SCHEME}\$")) {
+                val parts = expectedHash.split('$')
+                if (parts.size != 3 || parts[0] != PIN_HASH_SCHEME) return false
+                val iterations = parts[1].toIntOrNull() ?: return false
+                if (iterations !in MIN_ACCEPTED_PBKDF2_ITERATIONS..MAX_ACCEPTED_PBKDF2_ITERATIONS) {
+                    return false
+                }
+                val salt = saltHex.hexToBytes()
+                if (salt.size < 16) return false
+                val actual = derivePinHash(pin, salt, iterations)
+                constantTimeEquals(actual, parts[2])
+            } else {
+                // Legacy format used SHA-256(saltHex + ":" + PIN). Keep it only
+                // for verifying already-configured PINs; new hashes never use it.
+                val input = "$saltHex:\${pin.trim()}".toByteArray(Charsets.UTF_8)
+                val digest = MessageDigest.getInstance("SHA-256").digest(input).toHex()
+                constantTimeEquals(digest, expectedHash)
+            }
+        }.getOrDefault(false)
+    }
+
+    fun needsHashUpgrade(encodedHash: String): Boolean {
+        val parts = encodedHash.split('$')
+        if (parts.size != 3 || parts[0] != PIN_HASH_SCHEME) return true
+        val iterations = parts[1].toIntOrNull() ?: return true
+        return iterations < PIN_PBKDF2_ITERATIONS ||
+            iterations !in MIN_ACCEPTED_PBKDF2_ITERATIONS..MAX_ACCEPTED_PBKDF2_ITERATIONS
+    }
+
+    private fun derivePinHash(pin: String, salt: ByteArray, iterations: Int): String {
+        val spec = PBEKeySpec(pin.trim().toCharArray(), salt, iterations, PIN_HASH_BITS)
+        return try {
+            SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256")
+                .generateSecret(spec)
+                .encoded
+                .toHex()
+        } finally {
+            spec.clearPassword()
+        }
+    }
+
+    private fun String.hexToBytes(): ByteArray {
+        require(length >= 32 && length % 2 == 0) { "Invalid hex salt" }
+        return ByteArray(length / 2) { index ->
+            val start = index * 2
+            substring(start, start + 2).toInt(16).toByte()
+        }
     }
 
     fun isValidPinFormat(pin: String): Boolean =
