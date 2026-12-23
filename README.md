@@ -2,7 +2,7 @@
 
 Sync is a native Android digital-wellbeing and focus application built with Kotlin and Jetpack Compose. It combines local-first usage enforcement with optional Firebase-backed account and cross-device features.
 
-> **Release status:** Release candidate, not yet approved for public production. On 23 December 2026, CI run #98 built the Debug APK and signed Release APK/AAB with the existing custom upload key, passed Unit/Robolectric tests and Firebase security tests, and passed Android Lint with 0 errors (112 warnings remain). Run #101 rechecks the latest membership rules, battery-policy adjustment, and cryptographic signature-verification step. Deployment, Firebase Console verification, privacy/store disclosures, and physical-device QA remain. See [the release checklist](docs/RELEASE_CHECKLIST.md).
+> **Release status:** Release candidate, not yet approved for public production. On 23 December 2026, CI run #98 built the Debug APK and signed Release APK/AAB with the existing custom upload key, passed Unit/Robolectric tests and Firebase security tests, and passed Android Lint with 0 errors (112 warnings remain). Run #102 has passed its Firebase security-test job (11 server-side tests and 7 Firestore emulator tests); its Android job is still in the Debug APK build stage at the latest status check, so the latest signature-verification and Lint results remain pending. Deployment, Firebase Console verification, privacy/store disclosures, and physical-device QA remain. See [the release checklist](docs/RELEASE_CHECKLIST.md).
 
 ## Capabilities
 
