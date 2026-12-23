@@ -18,3 +18,18 @@ local.properties
 debug.keystore
 .android-preview/
 *-debug.log
+
+# Firebase client configuration and local credentials
+**/google-services.json
+*.jks
+*.keystore
+*.p12
+*.pfx
+key.properties
+secrets.properties
+service-account*.json
+firebase-adminsdk*.json
+
+# Local environment files (keep the documented example)
+.env.*
+!.env.example
