@@ -413,3 +413,45 @@ test("Governance rules enforce timeRequests cap, manager-only approval, and appe
   );
 });
 
+
+
+test("Pairing tokens and rate limits are server-only", async () => {
+  const alice = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const tokenRef = alice.collection("pairingTokens").doc("123456");
+
+  await assertFails(tokenRef.get());
+  await assertFails(alice.collection("pairingTokens").get());
+  await assertFails(tokenRef.set({
+    householdId: "hh_test",
+    householdName: "Test",
+    createdByUid: ALICE_UID,
+    defaultRole: "MEMBER",
+    secretHash: "a".repeat(64),
+    expiresAtEpochMs: Date.now() + 300000,
+    used: false,
+    createdAt: new Date(),
+  }));
+  await assertFails(
+    alice.collection("pairingRateLimits").doc("guess_counter").get()
+  );
+  await assertFails(
+    alice.collection("pairingRateLimits").doc("guess_counter").set({
+      attempts: 1,
+      windowStartedAtMs: Date.now(),
+    })
+  );
+
+  // Seed a token with emulator/admin privileges to verify clients cannot mutate or revoke it.
+  await testEnv.withSecurityRulesDisabled(async (context) => {
+    await context.firestore().collection("pairingTokens").doc("123456").set({
+      householdId: "hh_test",
+      createdByUid: ALICE_UID,
+      secretHash: "a".repeat(64),
+      expiresAtEpochMs: Date.now() + 300000,
+      used: false,
+    });
+  });
+
+  await assertFails(tokenRef.update({ used: true, usedByUid: ALICE_UID }));
+  await assertFails(tokenRef.delete());
+});
