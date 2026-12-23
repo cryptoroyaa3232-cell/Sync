@@ -1,20 +1,73 @@
-# Sync
+# Sync — Digital Wellbeing & Focus for Android
 
-Sync is a native Android digital-wellbeing and focus application built with Kotlin and Jetpack Compose. It combines local-first usage enforcement with optional Firebase-backed account and cross-device features.
+**Take back control of your time. Build healthier digital habits.**
 
-> **Release status:** Release candidate, not yet approved for public production. On 23 December 2026, CI run #98 built the Debug APK and signed Release APK/AAB with the existing custom upload key, passed Unit/Robolectric tests and Firebase security tests, and passed Android Lint with 0 errors (112 warnings remain). Run #102 has passed its Firebase security-test job (11 server-side tests and 7 Firestore emulator tests); its Android job is still in the Debug APK build stage at the latest status check, so the latest signature-verification and Lint results remain pending. Deployment, Firebase Console verification, privacy/store disclosures, and physical-device QA remain. See [the release checklist](docs/RELEASE_CHECKLIST.md).
+Sync is a native Android application designed to help people understand and manage how they use their devices. It brings app-usage awareness, configurable limits, focus sessions, and bedtime controls into one focused experience.
 
-## Capabilities
+Built with **Kotlin** and **Jetpack Compose**, Sync uses a local-first approach for core usage controls, while optional Firebase services provide account, household, and cross-device features.
 
-- App-usage monitoring, configurable limits, schedules, focus sessions, and bedtime controls.
-- Offline-first enforcement with a local Room database.
-- Optional account, household, and cross-device synchronization through Firebase Authentication and Cloud Firestore.
-- Local-network device pairing and synchronization.
-- Encrypted backup and device-protected secret storage.
-- Native Android widgets and a Quick Settings tile.
-- Persian and English UI support, with light and dark themes.
+**Languages:** [English](README.md) · [فارسی](README.fa.md)
 
-The app does not require a web view. Its Android UI is implemented with Jetpack Compose.
+---
+
+## Why Sync?
+
+Phones are useful, but endless notifications, unplanned scrolling, and habitual app opening can quietly take time away from study, work, rest, and the people around us.
+
+Sync is built to make digital habits more visible and easier to manage. Instead of being just another usage dashboard, it combines awareness with practical tools: set boundaries for selected apps, plan when limits apply, create focused periods, and configure bedtime controls.
+
+The goal is not to remove technology from everyday life. It is to help people use it intentionally.
+
+## Key features
+
+- **App-usage monitoring:** See app-usage activity and use it as a basis for more intentional habits.
+- **Configurable app limits:** Set usage quotas and schedules for the apps you want to manage.
+- **Focus sessions:** Create dedicated focus periods and manage distraction-related controls.
+- **Bedtime controls:** Configure controls that support a more deliberate nighttime routine.
+- **Local-first foundation:** Core usage-enforcement data is backed by a local Room database, so the app is not designed around cloud availability alone.
+- **Optional account and cross-device features:** Firebase Authentication and Cloud Firestore support connected accounts, household features, and synchronization when configured.
+- **Local-network pairing:** Pair and synchronize devices over a local network.
+- **Encrypted backup:** Use the app's encrypted backup functionality to protect backup data.
+- **Android system integration:** Includes native widgets and a Quick Settings tile.
+- **Designed for accessibility of use:** Persian and English interfaces, plus light and dark themes.
+- **Native Android experience:** The interface is built with Jetpack Compose; the app does not rely on an embedded WebView.
+
+## A local-first app with optional connected features
+
+Sync is designed around two complementary parts:
+
+1. **On-device experience:** Usage controls and local application data use Android-native components and a local Room database.
+2. **Connected experience:** When Firebase is configured, account, household, and cross-device features can use Firebase Authentication, Cloud Firestore, and server-side Cloud Functions.
+
+Cloud functionality is optional at the architecture level and requires the project owner or developer to configure the relevant Firebase services. The repository does not include a production Firebase configuration file or private credentials.
+
+## Privacy and security
+
+Privacy and security are important design considerations in Sync. The codebase includes measures such as local storage for core data, encrypted backup functionality, device-protected secret storage, restrictive Firestore rules, App Check integration points, and server-side handling for sensitive household invitation operations.
+
+A few important clarifications:
+
+- Sync needs certain Android special permissions to perform features such as app-usage monitoring and focus controls. Android displays these permissions through system settings, and users must grant them.
+- Optional cloud features process data through the Firebase project configured by the app operator.
+- The presence of security controls in source code does not, by itself, prove that a production Firebase project is configured or deployed correctly.
+- No application can honestly promise absolute security. Review the [security policy](SECURITY.md) and the [privacy-policy draft](docs/PRIVACY_POLICY_DRAFT.md) before deploying or distributing the app.
+- The privacy policy is still a draft and must be completed with the publisher's real contact details, data-retention practices, service-provider information, and applicable disclosures before public distribution.
+
+## Project status
+
+**Development preview — not yet announced as a production-ready public release.**
+
+This repository is public for source-code inspection and development. The release-preparation work is tracked in the [release checklist](docs/RELEASE_CHECKLIST.md). Firebase deployment, production App Check verification, final privacy and store disclosures, and physical-device quality assurance must be completed before the app is presented as a production release.
+
+The source branch used for release preparation may contain changes that have not yet been merged into the default `main` branch. Check the branch and pull-request status before building or distributing an APK.
+
+## For developers
+
+Sync is an Android-native project using Kotlin, Jetpack Compose, Room, Firebase, and Gradle. The sections below document the Android requirements, Firebase setup, local build and test commands, GitHub Actions configuration, and signed-release process.
+
+Contributions, testing, issue reports, and constructive feedback are welcome. Before opening an issue, please read [SECURITY.md](SECURITY.md) and avoid posting credentials, private data, or exploitable vulnerability details publicly.
+
+---
 
 ## Android requirements
 
