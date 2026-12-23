@@ -1063,6 +1063,7 @@ class HouseholdSyncService(
                                 "consumedMinutes" to globalTotal,
                                 "consumedLaunches" to 0L,
                                 "deviceUsageMap" to nextMap,
+                                "writerDeviceId" to deviceId,
                                 "createdAt" to FieldValue.serverTimestamp(),
                                 "updatedAt" to FieldValue.serverTimestamp()
                             )
@@ -1073,6 +1074,7 @@ class HouseholdSyncService(
                             mapOf(
                                 "consumedMinutes" to globalTotal,
                                 "deviceUsageMap" to nextMap,
+                                "writerDeviceId" to deviceId,
                                 "updatedAt" to FieldValue.serverTimestamp()
                             )
                         )
