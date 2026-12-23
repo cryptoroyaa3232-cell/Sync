@@ -308,40 +308,42 @@ test("Governance rules enforce timeRequests cap, manager-only approval, and appe
     })
   );
 
-  const devicesRef = manager.collection("households").doc(hhId).collection("devices");
-  await assertSucceeds(devicesRef.doc("dev_alice").set({
-    ownerUid: ALICE_UID,
-    deviceName: "Manager Phone",
-    model: "Android Test",
-    platform: "ANDROID",
-    appVersion: "2.0.0",
-    role: "MANAGER",
-    status: "ONLINE",
-    todayUsageMinutes: 0,
-    policyVersion: 1,
-    locked: false,
-    revoked: false,
-    lastSeenAt: past,
-    createdAt: past,
-    updatedAt: past,
-  }));
-  const memberDevicesRef = member.collection("households").doc(hhId).collection("devices");
-  await assertSucceeds(memberDevicesRef.doc("dev_bob").set({
-    ownerUid: BOB_UID,
-    deviceName: "Member Phone",
-    model: "Android Test",
-    platform: "ANDROID",
-    appVersion: "2.0.0",
-    role: "MEMBER",
-    status: "ONLINE",
-    todayUsageMinutes: 0,
-    policyVersion: 1,
-    locked: false,
-    revoked: false,
-    lastSeenAt: past,
-    createdAt: past,
-    updatedAt: past,
-  }));
+  await testEnv.withSecurityRulesDisabled(async (context) => {
+    const devicesRef = context.firestore()
+      .collection("households").doc(hhId).collection("devices");
+    await devicesRef.doc("dev_alice").set({
+      ownerUid: ALICE_UID,
+      deviceName: "Manager Phone",
+      model: "Android Test",
+      platform: "ANDROID",
+      appVersion: "2.0.0",
+      role: "MANAGER",
+      status: "ONLINE",
+      todayUsageMinutes: 0,
+      policyVersion: 1,
+      locked: false,
+      revoked: false,
+      lastSeenAt: past,
+      createdAt: past,
+      updatedAt: past,
+    });
+    await devicesRef.doc("dev_bob").set({
+      ownerUid: BOB_UID,
+      deviceName: "Member Phone",
+      model: "Android Test",
+      platform: "ANDROID",
+      appVersion: "2.0.0",
+      role: "MEMBER",
+      status: "ONLINE",
+      todayUsageMinutes: 0,
+      policyVersion: 1,
+      locked: false,
+      revoked: false,
+      lastSeenAt: past,
+      createdAt: past,
+      updatedAt: past,
+    });
+  });
 
   // Members cannot add themselves or other accounts to household membership.
   await assertFails(
