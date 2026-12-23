@@ -352,7 +352,14 @@ class FamilyAndAiCoordinator(
         }
         val ok = ParentPinManager.verifyPin(enteredPin, cfg.parentPinSalt, cfg.parentPinHash)
         if (ok) {
-            lanStore.recordPinAttemptResult(0, 0L)
+            if (ParentPinManager.needsHashUpgrade(cfg.parentPinHash)) {
+                // Upgrade legacy SHA-256 PIN hashes only after the user proves the PIN.
+                val upgradedSalt = ParentPinManager.generateSaltHex()
+                val upgradedHash = ParentPinManager.hashPin(enteredPin, upgradedSalt)
+                lanStore.setParentPin(upgradedHash, upgradedSalt)
+            } else {
+                lanStore.recordPinAttemptResult(0, 0L)
+            }
         } else {
             val fails = cfg.pinFailedAttempts + 1
             val lockUntil = ParentPinManager.computeLockoutUntilElapsed(fails, nowElapsed)
