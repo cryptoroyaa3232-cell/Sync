@@ -373,33 +373,16 @@ service cloud.firestore {
         isValidTimestamp(data.updatedAt);
     }
 
-    // ------------------------------------------------------------------
-    // Short-lived single-use Pairing Tokens (NO list allowed — anti-brute-force)
-    // ------------------------------------------------------------------
+    // Pairing invitations are server-only. Callable Cloud Functions perform
+    // authenticated, App Check protected, rate-limited create/redeem/revoke operations.
+    // The Admin SDK bypasses these rules; all Android clients are denied direct access.
     match /pairingTokens/{code} {
-      allow get: if isSignedIn() && code.matches('^[0-9]{6}$');
-      allow list: if false;
-      allow create: if isSignedIn() &&
-        isValidPairingToken(incoming(), code) &&
-        incoming().createdByUid == request.auth.uid &&
-        incoming().used == false &&
-        incoming().expiresAtEpochMs <= request.time.toMillis() + 86400000 &&
-        isHouseholdManager(incoming().householdId);
-      allow update: if isSignedIn() &&
-        existing().used == false &&
-        incoming().used == true &&
-        incoming().usedByUid == request.auth.uid &&
-        incoming().householdId == existing().householdId &&
-        incoming().householdName == existing().householdName &&
-        incoming().createdByUid == existing().createdByUid &&
-        incoming().defaultRole == existing().defaultRole &&
-        incoming().tokenSecret == existing().tokenSecret &&
-        incoming().expiresAtEpochMs == existing().expiresAtEpochMs &&
-        incoming().createdAt == existing().createdAt &&
-        request.time.toMillis() <= existing().expiresAtEpochMs &&
-        incoming().diff(existing()).affectedKeys().hasOnly(['used', 'usedByUid', 'usedByDeviceId']);
-      allow delete: if isSignedIn() &&
-        (existing().createdByUid == request.auth.uid || isHouseholdManager(existing().householdId));
+      allow read, write: if false;
+    }
+
+    // Server-maintained abuse-prevention counters. Never accessible to clients.
+    match /pairingRateLimits/{limitId} {
+      allow read, write: if false;
     }
 
     // ------------------------------------------------------------------
