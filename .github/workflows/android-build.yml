@@ -15,6 +15,37 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  firebase-security-tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v5
+
+      - name: Set up Node.js 22
+        uses: actions/setup-node@v5
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: |
+            package.json
+            functions/package.json
+
+      - name: Set up Java 25 for Firebase Emulator
+        uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: "25"
+
+      - name: Install pinned root test dependencies
+        run: npm install --no-package-lock --ignore-scripts --no-audit --no-fund
+
+      - name: Install Cloud Functions dependencies
+        run: npm install --prefix functions --no-package-lock --ignore-scripts --no-audit --no-fund
+
+      - name: Run server-side security unit tests and Firestore Rules Emulator tests
+        run: npm run test:security
+
   build-and-test:
     runs-on: ubuntu-latest
     timeout-minutes: 30
