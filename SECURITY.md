@@ -30,6 +30,12 @@ Before enabling public accounts or cross-device sync:
 
 As inspected on 23 December 2026, App Check dependencies are commented out in the Android build file and no App Check initialization is present in the main activity. Treat App Check as a production hardening requirement, not an already completed control.
 
+## Household invitation security
+
+The current release candidate uses short 6-digit Firestore pairing document IDs. The Firestore rules permit authenticated users to read a document by an exact six-digit ID, and the current manual-code redemption path does not require the separate QR secret. This creates a guessing/enumeration risk for active invitations; App Check alone is not a substitute for rate limiting or high-entropy invite credentials.
+
+Until this is redesigned and tested, do not enable public cross-account household pairing for production users. Use a server-side redemption endpoint with per-account/device/IP throttling and one-time atomic redemption, or require a high-entropy secret for every redemption path. Add emulator/integration tests proving invalid attempts are throttled and secrets cannot be omitted.
+
 ## Client-side security limits
 
 Anything shipped in an APK can be inspected or extracted. Obfuscation and resource shrinking increase reverse-engineering effort but do not protect embedded API keys or secrets. Do not rely on client-side checks as the only authorization boundary for cloud data or privileged operations.
