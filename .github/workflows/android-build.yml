@@ -26,10 +26,6 @@ jobs:
         uses: actions/setup-node@v5
         with:
           node-version: "22"
-          cache: npm
-          cache-dependency-path: |
-            package.json
-            functions/package.json
 
       - name: Set up Java 25 for Firebase Emulator
         uses: actions/setup-java@v5
