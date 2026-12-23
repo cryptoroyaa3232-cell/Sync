@@ -92,7 +92,7 @@ service cloud.firestore {
         isValidString(data.tokenSecret, 8, 64) &&
         data.expiresAtEpochMs is int &&
         data.expiresAtEpochMs > request.time.toMillis() &&
-        data.expiresAtEpochMs <= request.time.toMillis() + 300000 &&
+        data.expiresAtEpochMs <= request.time.toMillis() + 360000 &&
         data.used is bool &&
         isOptionalString(data, 'usedByUid', 128) &&
         isOptionalString(data, 'usedByDeviceId', 128) &&
