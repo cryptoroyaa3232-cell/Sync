@@ -359,7 +359,8 @@ class FamilyAndAiCoordinator(
             if (ParentPinManager.needsHashUpgrade(cfg.parentPinHash)) {
                 // Upgrade legacy SHA-256 PIN hashes only after the user proves the PIN.
                 val upgradedSalt = ParentPinManager.generateSaltHex()
-                val upgradedHash = withContext(Dispatchers.Default) {\n                    ParentPinManager.hashPin(enteredPin, upgradedSalt)
+                val upgradedHash = withContext(Dispatchers.Default) {
+                    ParentPinManager.hashPin(enteredPin, upgradedSalt)
                 }
                 lanStore.setParentPin(upgradedHash, upgradedSalt)
             } else {
