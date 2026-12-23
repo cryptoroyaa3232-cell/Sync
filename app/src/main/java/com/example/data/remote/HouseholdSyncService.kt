@@ -1221,7 +1221,7 @@ class HouseholdSyncService(
         tier: ExtensionTier,
         reason: String,
         timeZoneId: String
-    ): Result<Unit> {
+    ): Result<ExtensionQuotaState> {
         return try {
             requireUserId()
             if (householdId.isBlank() || deviceId.isBlank()) {
@@ -1245,7 +1245,18 @@ class HouseholdSyncService(
             if (payload["success"] != true) {
                 throw IllegalStateException("Server did not confirm the extension.")
             }
-            Result.success(Unit)
+            val statePayload = payload["state"] as? Map<*, *>
+                ?: throw IllegalStateException("Authoritative extension state missing.")
+            val stateJson = org.json.JSONObject()
+            statePayload.forEach { (key, value) ->
+                if (key is String) stateJson.put(key, value)
+            }
+            val authoritativeState = ExtensionQuotaStore.decodeStateJson(stateJson)
+                ?: throw IllegalStateException("Authoritative extension state is invalid.")
+            if (authoritativeState.activeExtensions[packageId]?.tier != tier) {
+                throw IllegalStateException("Server did not confirm the requested extension.")
+            }
+            Result.success(authoritativeState)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
