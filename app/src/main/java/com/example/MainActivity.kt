@@ -218,7 +218,7 @@ class MainActivity : ComponentActivity() {
                 else -> null
             } ?: return@runCatching
 
-            if (rawText.isBlank()) return@runCatching
+            if (rawText.isBlank() || rawText.length > maxBytes) return@runCatching
             if (rawText.toByteArray(Charsets.UTF_8).size > maxBytes) return@runCatching
 
             val label = sanitizeExternalPayloadLabel(incoming.data?.lastPathSegment)
