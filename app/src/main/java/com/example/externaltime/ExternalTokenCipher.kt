@@ -27,10 +27,17 @@ class ExternalTokenCipher(
 
     fun decrypt(ciphertextB64: String, ivB64: String): String? {
         if (ciphertextB64.isBlank() || ivB64.isBlank()) return null
-        return runCatching {
-            val cipher = LanCrypto.base64Decode(ciphertextB64)
-            val iv = LanCrypto.base64Decode(ivB64)
-            provider.decrypt(iv, cipher).toString(Charsets.UTF_8)
-        }.getOrNull()
+        val decodedCipher = runCatching { LanCrypto.base64Decode(ciphertextB64) }.getOrNull() ?: return null
+        val decodedIv = runCatching { LanCrypto.base64Decode(ivB64) }.getOrNull() ?: return null
+        repeat(2) { attempt ->
+            val out = runCatching {
+                provider.decrypt(decodedIv, decodedCipher).toString(Charsets.UTF_8)
+            }.getOrNull()
+            if (out != null) return out
+            if (attempt == 0) {
+                runCatching { Thread.sleep(25L) }
+            }
+        }
+        return null
     }
 }

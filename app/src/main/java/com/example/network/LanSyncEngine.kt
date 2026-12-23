@@ -10,9 +10,11 @@ import android.net.nsd.NsdServiceInfo
 import android.net.wifi.WifiManager
 import android.os.Build
 import android.util.Log
+import com.example.data.local.ExtensionQuotaStore
 import com.example.data.model.AppPolicy
 import com.example.data.model.CommandType
 import com.example.data.model.DeviceRecord
+import com.example.data.model.ExtensionQuotaState
 import com.example.data.model.PolicyAckRecord
 import com.example.data.model.PolicyAckState
 import kotlinx.coroutines.CoroutineScope
@@ -24,9 +26,6 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import okhttp3.MediaType.Companion.toMediaType
-import okhttp3.Request
-import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONObject
 import java.net.Inet4Address
@@ -72,6 +71,7 @@ data class LanSyncResponse(
     val policies: List<AppPolicy> = emptyList(),
     val commands: List<LanCommandPacket> = emptyList(),
     val sharedUsage: Map<String, Long> = emptyMap(),
+    val extensionState: ExtensionQuotaState? = null,
     val remoteLocked: Boolean? = null,
     val bedtimeEnabled: Boolean? = null,
     val bedtimeStartMin: Int? = null,
@@ -86,8 +86,6 @@ data class LanSyncResponse(
  * for offline Parent <-> Child & Peer <-> Peer sync over home Wi-Fi or mobile Hotspot.
  */
 class LanSyncEngine(private val context: Context) {
-    private val httpClient get() = AppHttpClient.lan
-    private val jsonMediaType = "application/json; charset=utf-8".toMediaType()
 
     @Volatile
     private var nsdExecutor: ExecutorService? = null
@@ -160,7 +158,9 @@ class LanSyncEngine(private val context: Context) {
         onIncomingPolicies: (List<AppPolicy>, String) -> Unit = { _, _ -> },
         onIncomingAck: (PolicyAckRecord) -> Unit = {},
         onIncomingCommand: (LanCommandPacket) -> Unit = {},
-        onSharedUsageUpdated: (Map<String, Long>) -> Unit = {}
+        onSharedUsageUpdated: (Map<String, Long>) -> Unit = {},
+        extensionStateProvider: () -> ExtensionQuotaState? = { null },
+        onIncomingExtensionState: (ExtensionQuotaState) -> Unit = {}
     ) {
         stopParentServer()
         serverJob = scope.launch(Dispatchers.IO) {
@@ -189,7 +189,9 @@ class LanSyncEngine(private val context: Context) {
                             onIncomingPolicies = onIncomingPolicies,
                             onIncomingAck = onIncomingAck,
                             onIncomingCommand = onIncomingCommand,
-                            onSharedUsageUpdated = onSharedUsageUpdated
+                            onSharedUsageUpdated = onSharedUsageUpdated,
+                            extensionStateProvider = extensionStateProvider,
+                            onIncomingExtensionState = onIncomingExtensionState
                         )
                     }
                 }
@@ -377,10 +379,13 @@ class LanSyncEngine(private val context: Context) {
         onIncomingPolicies: (List<AppPolicy>, String) -> Unit,
         onIncomingAck: (PolicyAckRecord) -> Unit,
         onIncomingCommand: (LanCommandPacket) -> Unit,
-        onSharedUsageUpdated: (Map<String, Long>) -> Unit
+        onSharedUsageUpdated: (Map<String, Long>) -> Unit,
+        extensionStateProvider: () -> ExtensionQuotaState?,
+        onIncomingExtensionState: (ExtensionQuotaState) -> Unit
     ) {
         socket.use { s ->
-            s.soTimeout = 5000
+            // Allow enough headroom for PBKDF2 pairing verification on mid-range CPUs
+            s.soTimeout = 15_000
             val req = LanProtocol.readHttpRequest(s.getInputStream()) ?: return
             if (req.errorStatus != null) {
                 LanProtocol.writeHttpResponse(s.getOutputStream(), req.errorStatus, """{"ok":false,"error":"invalid_request"}""")
@@ -406,7 +411,8 @@ class LanSyncEngine(private val context: Context) {
                     policies = policiesProvider(),
                     rateLimiter = pairRateLimiter,
                     nonceCache = nonceCache,
-                    onChildPaired = onChildPaired
+                    onChildPaired = onChildPaired,
+                    extensionStateProvider = extensionStateProvider
                 )
 
                 req.method == "POST" && req.path == LanProtocol.PATH_SYNC -> LanProtocol.handleSync(
@@ -433,7 +439,9 @@ class LanSyncEngine(private val context: Context) {
                             hb.tampers
                         )
                     },
-                    onIncomingPolicies = onIncomingPolicies
+                    onIncomingPolicies = onIncomingPolicies,
+                    extensionStateProvider = extensionStateProvider,
+                    onIncomingExtensionState = onIncomingExtensionState
                 )
 
                 req.method == "POST" && req.path == LanProtocol.PATH_PUSH -> LanProtocol.handlePush(
@@ -443,7 +451,8 @@ class LanSyncEngine(private val context: Context) {
                     accessibilityEnabled = a11yOk,
                     seenMutations = seenMutations,
                     nonceCache = nonceCache,
-                    onIncomingPolicies = onIncomingPolicies
+                    onIncomingPolicies = onIncomingPolicies,
+                    onIncomingExtensionState = onIncomingExtensionState
                 )
 
                 req.method == "POST" && req.path == LanProtocol.PATH_ACK -> LanProtocol.handleAck(
@@ -467,31 +476,107 @@ class LanSyncEngine(private val context: Context) {
         }
     }
 
+    private data class LanHttpResp(val code: Int, val body: String) {
+        val isSuccessful: Boolean get() = code in 200..299
+    }
+
+    private fun extractServerErrorCode(resp: LanHttpResp): String {
+        val code = runCatching { JSONObject(resp.body).optString("error").trim() }.getOrDefault("")
+        val allowed = setOf(
+            "rate_limited", "pairing_unavailable", "invalid_or_expired_code",
+            "invalid_code", "not_paired", "decryption_failed", "command_expired",
+            "missing_salt", "bad_json", "bad_payload", "not_found"
+        )
+        return if (code in allowed) code else "HTTP ${resp.code}"
+    }
+
+    private fun executePrivateLanRequest(
+        host: String,
+        port: Int,
+        method: String,
+        path: String,
+        body: String? = null,
+        readTimeoutMs: Int = 6_000
+    ): LanHttpResp {
+        val cleanHost = sanitizeHost(host)
+        require(isPrivateLanHost(cleanHost)) { "lan_non_private_host_blocked" }
+        val safePort = port.coerceIn(1, 65535)
+        val socket = Socket()
+        return socket.use { s ->
+            s.connect(java.net.InetSocketAddress(cleanHost, safePort), 4_000)
+            s.soTimeout = readTimeoutMs
+            val out = s.getOutputStream()
+            val payloadBytes = body?.toByteArray(Charsets.UTF_8) ?: ByteArray(0)
+            require(payloadBytes.size <= LanCrypto.MAX_BODY_BYTES) { "lan_request_too_large" }
+            val header = buildString {
+                append("$method $path HTTP/1.1\r\n")
+                append("Host: $cleanHost:$safePort\r\n")
+                append("Connection: close\r\n")
+                if (method == "POST") {
+                    append("Content-Type: application/json; charset=utf-8\r\n")
+                    append("Content-Length: ${payloadBytes.size}\r\n")
+                }
+                append("\r\n")
+            }.toByteArray(Charsets.US_ASCII)
+            out.write(header)
+            if (payloadBytes.isNotEmpty()) out.write(payloadBytes)
+            out.flush()
+
+            val input = java.io.BufferedInputStream(s.getInputStream())
+            val headerBytes = java.io.ByteArrayOutputStream()
+            var matchState = 0
+            while (headerBytes.size() < 8192) {
+                val b = input.read()
+                if (b == -1) break
+                headerBytes.write(b)
+                matchState = when {
+                    matchState == 0 && b == '\r'.code -> 1
+                    matchState == 1 && b == '\n'.code -> 2
+                    matchState == 2 && b == '\r'.code -> 3
+                    matchState == 3 && b == '\n'.code -> 4
+                    b == '\r'.code -> 1
+                    else -> 0
+                }
+                if (matchState == 4) break
+            }
+            val headerText = headerBytes.toString(Charsets.US_ASCII.name())
+            val lines = headerText.split("\r\n")
+            val statusCode = lines.firstOrNull()
+                ?.trim()
+                ?.split(Regex("\\s+"))
+                ?.getOrNull(1)
+                ?.toIntOrNull() ?: 0
+            val contentLength = lines.drop(1)
+                .firstOrNull { it.startsWith("Content-Length:", ignoreCase = true) }
+                ?.substringAfter(":")?.trim()?.toIntOrNull()
+
+            val respOut = java.io.ByteArrayOutputStream()
+            val buf = ByteArray(2048)
+            var remaining = (contentLength ?: LanCrypto.MAX_BODY_BYTES).coerceAtMost(LanCrypto.MAX_BODY_BYTES)
+            while (remaining > 0) {
+                val read = input.read(buf, 0, minOf(buf.size, remaining))
+                if (read <= 0) break
+                respOut.write(buf, 0, read)
+                remaining -= read
+            }
+            LanHttpResp(code = statusCode, body = respOut.toString(Charsets.UTF_8.name()))
+        }
+    }
+
     suspend fun sendPing(host: String, port: Int): Result<Long> = withContext(Dispatchers.IO) {
         runCatching {
             val start = System.nanoTime()
-            val req = Request.Builder()
-                .url("http://$host:$port${LanProtocol.PATH_PING}")
-                .get()
-                .build()
-            httpClient.newCall(req).execute().use { resp ->
-                if (!resp.isSuccessful) error("HTTP ${resp.code}")
-                resp.body?.string()
-                ((System.nanoTime() - start) / 1_000_000L).coerceAtLeast(1L)
-            }
+            val resp = executePrivateLanRequest(host, port, "GET", LanProtocol.PATH_PING, readTimeoutMs = 4_000)
+            if (!resp.isSuccessful) error(extractServerErrorCode(resp))
+            ((System.nanoTime() - start) / 1_000_000L).coerceAtLeast(1L)
         }
     }
 
     private suspend fun fetchServerTime(host: String, port: Int): Long = withContext(Dispatchers.IO) {
         runCatching {
-            val req = Request.Builder()
-                .url("http://$host:$port${LanProtocol.PATH_PING}")
-                .get()
-                .build()
-            httpClient.newCall(req).execute().use { resp ->
-                if (!resp.isSuccessful) return@use System.currentTimeMillis()
-                JSONObject(resp.body?.string().orEmpty()).optLong("time", System.currentTimeMillis())
-            }
+            val resp = executePrivateLanRequest(host, port, "GET", LanProtocol.PATH_PING, readTimeoutMs = 4_000)
+            if (!resp.isSuccessful) return@runCatching System.currentTimeMillis()
+            JSONObject(resp.body).optLong("time", System.currentTimeMillis())
         }.getOrDefault(System.currentTimeMillis())
     }
 
@@ -499,7 +584,8 @@ class LanSyncEngine(private val context: Context) {
         host: String,
         port: Int,
         sharedSecret: String,
-        policies: List<AppPolicy>
+        policies: List<AppPolicy>,
+        extensionState: ExtensionQuotaState? = null
     ): Result<List<PolicyAckRecord>> = withContext(Dispatchers.IO) {
         runCatching {
             if (sharedSecret.isBlank()) error("not_paired")
@@ -507,36 +593,33 @@ class LanSyncEngine(private val context: Context) {
             val innerPayload = JSONObject().apply {
                 put("sentAtMs", System.currentTimeMillis())
                 put("policies", LanProtocol.encodePolicies(policies))
+                if (extensionState != null) {
+                    put("extensions", ExtensionQuotaStore.encodeStateJson(extensionState, includeElapsedClock = false))
+                }
             }.toString()
             val encBody = LanProtocol.buildEncryptedRequest(LanProtocol.PATH_PUSH, key, innerPayload)
-            val req = Request.Builder()
-                .url("http://$host:$port${LanProtocol.PATH_PUSH}")
-                .post(encBody.toRequestBody(jsonMediaType))
-                .build()
-            httpClient.newCall(req).execute().use { resp ->
-                if (!resp.isSuccessful) error("HTTP ${resp.code}")
-                val raw = resp.body?.string().orEmpty()
-                val dec = LanProtocol.decryptResponse(LanProtocol.PATH_PUSH, key, raw)
-                    ?: error("decrypt_failed")
-                val obj = JSONObject(dec.plaintext)
-                val arr = obj.optJSONArray("acks") ?: JSONArray()
-                buildList {
-                    for (i in 0 until arr.length()) {
-                        val a = arr.optJSONObject(i) ?: continue
-                        add(
-                            PolicyAckRecord(
-                                policyId = a.optString("policyId"),
-                                packageId = a.optString("packageId"),
-                                deviceId = host,
-                                deviceName = host,
-                                version = a.optLong("version", 0L),
-                                state = a.optString("state", PolicyAckState.DELIVERED),
-                                transport = "LAN_ENC",
-                                accessibilityEnabled = a.optBoolean("accessibilityEnabled", false),
-                                updatedAtEpochMs = a.optLong("ackAtEpochMs", System.currentTimeMillis())
-                            )
+            val resp = executePrivateLanRequest(host, port, "POST", LanProtocol.PATH_PUSH, encBody)
+            if (!resp.isSuccessful) error("HTTP ${resp.code}")
+            val dec = LanProtocol.decryptResponse(LanProtocol.PATH_PUSH, key, resp.body)
+                ?: error("decrypt_failed")
+            val obj = JSONObject(dec.plaintext)
+            val arr = obj.optJSONArray("acks") ?: JSONArray()
+            buildList {
+                for (i in 0 until arr.length()) {
+                    val a = arr.optJSONObject(i) ?: continue
+                    add(
+                        PolicyAckRecord(
+                            policyId = a.optString("policyId"),
+                            packageId = a.optString("packageId"),
+                            deviceId = host,
+                            deviceName = host,
+                            version = a.optLong("version", 0L),
+                            state = a.optString("state", PolicyAckState.DELIVERED),
+                            transport = "LAN_ENC",
+                            accessibilityEnabled = a.optBoolean("accessibilityEnabled", false),
+                            updatedAtEpochMs = a.optLong("ackAtEpochMs", System.currentTimeMillis())
                         )
-                    }
+                    )
                 }
             }
         }
@@ -560,17 +643,11 @@ class LanSyncEngine(private val context: Context) {
                 put("expiresAtMs", cmd.expiresAtMs)
             }.toString()
             val encBody = LanProtocol.buildEncryptedRequest(LanProtocol.PATH_COMMAND, key, innerPayload)
-            val req = Request.Builder()
-                .url("http://$host:$port${LanProtocol.PATH_COMMAND}")
-                .post(encBody.toRequestBody(jsonMediaType))
-                .build()
-            httpClient.newCall(req).execute().use { resp ->
-                if (!resp.isSuccessful) error("HTTP ${resp.code}")
-                val raw = resp.body?.string().orEmpty()
-                val dec = LanProtocol.decryptResponse(LanProtocol.PATH_COMMAND, key, raw)
-                    ?: error("decrypt_failed")
-                JSONObject(dec.plaintext).optBoolean("ok", false)
-            }
+            val resp = executePrivateLanRequest(host, port, "POST", LanProtocol.PATH_COMMAND, encBody)
+            if (!resp.isSuccessful) error("HTTP ${resp.code}")
+            val dec = LanProtocol.decryptResponse(LanProtocol.PATH_COMMAND, key, resp.body)
+                ?: error("decrypt_failed")
+            JSONObject(dec.plaintext).optBoolean("ok", false)
         }
     }
 
@@ -605,23 +682,25 @@ class LanSyncEngine(private val context: Context) {
                 ts = serverTimeMs,
                 saltB64 = saltB64
             )
-            val req = Request.Builder()
-                .url("http://$host:$port${LanProtocol.PATH_PAIR}")
-                .post(encBody.toRequestBody(jsonMediaType))
-                .build()
-            httpClient.newCall(req).execute().use { resp ->
-                val raw = resp.body?.string().orEmpty()
-                if (!resp.isSuccessful) error("HTTP ${resp.code}: $raw")
-                val respObj = JSONObject(raw)
-                val respSaltB64 = respObj.optString("salt")
-                val respSalt = LanCrypto.base64Decode(respSaltB64)
-                val respKey = LanCrypto.derivePairingKey(digits, respSalt)
-                val dec = LanProtocol.decryptResponse(LanProtocol.PATH_PAIR, respKey, raw)
-                    ?: error("pair_decrypt_failed")
-                val obj = JSONObject(dec.plaintext)
-                if (!obj.optBoolean("ok")) error(obj.optString("error", "pair_failed"))
-                obj.optString("secret") to obj.optString("familyName", "Family")
-            }
+            val resp = executePrivateLanRequest(
+                host = host,
+                port = port,
+                method = "POST",
+                path = LanProtocol.PATH_PAIR,
+                body = encBody,
+                readTimeoutMs = 15_000
+            )
+            val raw = resp.body
+            if (!resp.isSuccessful) error(extractServerErrorCode(resp))
+            val respObj = JSONObject(raw)
+            val respSaltB64 = respObj.optString("salt")
+            val respSalt = LanCrypto.base64Decode(respSaltB64)
+            val respKey = LanCrypto.derivePairingKey(digits, respSalt)
+            val dec = LanProtocol.decryptResponse(LanProtocol.PATH_PAIR, respKey, raw)
+                ?: error("pair_decrypt_failed")
+            val obj = JSONObject(dec.plaintext)
+            if (!obj.optBoolean("ok")) error(obj.optString("error", "pair_failed"))
+            obj.optString("secret") to obj.optString("familyName", "Family")
         }
     }
 
@@ -638,7 +717,8 @@ class LanSyncEngine(private val context: Context) {
         tampers: List<String>,
         localPolicies: List<AppPolicy> = emptyList(),
         perAppUsage: List<LanQuotaEntry> = emptyList(),
-        focusActive: Boolean = false
+        focusActive: Boolean = false,
+        localExtensionState: ExtensionQuotaState? = null
     ): LanSyncResponse = withContext(Dispatchers.IO) {
         if (sharedSecret.isBlank()) return@withContext LanSyncResponse(ok = false, error = "not_paired")
         runCatching {
@@ -660,45 +740,43 @@ class LanSyncEngine(private val context: Context) {
                 if (perAppUsage.isNotEmpty()) {
                     put("perAppUsage", LanProtocol.encodeQuotaEntries(perAppUsage))
                 }
+                if (localExtensionState != null) {
+                    put("extensions", ExtensionQuotaStore.encodeStateJson(localExtensionState, includeElapsedClock = false))
+                }
             }.toString()
             val encBody = LanProtocol.buildEncryptedRequest(LanProtocol.PATH_SYNC, key, innerPayload)
-            val req = Request.Builder()
-                .url("http://$host:$port${LanProtocol.PATH_SYNC}")
-                .post(encBody.toRequestBody(jsonMediaType))
-                .build()
-            httpClient.newCall(req).execute().use { resp ->
-                if (!resp.isSuccessful) return@withContext LanSyncResponse(ok = false, error = "HTTP ${resp.code}")
-                val raw = resp.body?.string().orEmpty()
-                val dec = LanProtocol.decryptResponse(LanProtocol.PATH_SYNC, key, raw)
-                    ?: return@withContext LanSyncResponse(ok = false, error = "decrypt_failed")
-                val rtt = ((System.nanoTime() - start) / 1_000_000L).coerceAtLeast(1L)
-                val obj = JSONObject(dec.plaintext)
-                val cmdArr = obj.optJSONArray("commands") ?: JSONArray()
-                val cmds = buildList {
-                    for (i in 0 until cmdArr.length()) {
-                        val c = cmdArr.optJSONObject(i) ?: continue
-                        add(
-                            LanCommandPacket(
-                                seq = c.optLong("seq"),
-                                targetDeviceId = c.optString("targetDeviceId"),
-                                type = CommandType.fromRaw(c.optString("type")),
-                                payload = c.optString("payload"),
-                                issuedAtMs = c.optLong("issuedAtMs"),
-                                expiresAtMs = c.optLong("expiresAtMs")
-                            )
+            val resp = executePrivateLanRequest(host, port, "POST", LanProtocol.PATH_SYNC, encBody, readTimeoutMs = 8_000)
+            if (!resp.isSuccessful) return@withContext LanSyncResponse(ok = false, error = extractServerErrorCode(resp))
+            val dec = LanProtocol.decryptResponse(LanProtocol.PATH_SYNC, key, resp.body)
+                ?: return@withContext LanSyncResponse(ok = false, error = "decrypt_failed")
+            val rtt = ((System.nanoTime() - start) / 1_000_000L).coerceAtLeast(1L)
+            val obj = JSONObject(dec.plaintext)
+            val cmdArr = obj.optJSONArray("commands") ?: JSONArray()
+            val cmds = buildList {
+                for (i in 0 until cmdArr.length()) {
+                    val c = cmdArr.optJSONObject(i) ?: continue
+                    add(
+                        LanCommandPacket(
+                            seq = c.optLong("seq"),
+                            targetDeviceId = c.optString("targetDeviceId"),
+                            type = CommandType.fromRaw(c.optString("type")),
+                            payload = c.optString("payload"),
+                            issuedAtMs = c.optLong("issuedAtMs"),
+                            expiresAtMs = c.optLong("expiresAtMs")
                         )
-                    }
+                    )
                 }
-                LanSyncResponse(
-                    ok = obj.optBoolean("ok"),
-                    policies = LanProtocol.decodePolicies(obj.optJSONArray("policies")),
-                    commands = cmds,
-                    sharedUsage = LanProtocol.decodeSharedUsageMap(obj.optJSONObject("sharedUsage")),
-                    serverTimeMs = obj.optLong("serverTimeMs"),
-                    rttMs = rtt,
-                    encrypted = true
-                )
             }
+            LanSyncResponse(
+                ok = obj.optBoolean("ok"),
+                policies = LanProtocol.decodePolicies(obj.optJSONArray("policies")),
+                commands = cmds,
+                sharedUsage = LanProtocol.decodeSharedUsageMap(obj.optJSONObject("sharedUsage")),
+                extensionState = ExtensionQuotaStore.decodeStateJson(obj.optJSONObject("extensions")),
+                serverTimeMs = obj.optLong("serverTimeMs"),
+                rttMs = rtt,
+                encrypted = true
+            )
         }.getOrElse { e ->
             LanSyncResponse(ok = false, error = e.message ?: "lan_unreachable")
         }
@@ -740,6 +818,48 @@ class LanSyncEngine(private val context: Context) {
         private const val MULTICAST_BURST_MS = 20_000L
         const val DEFAULT_PORT = 47831
         const val SERVICE_TYPE = "_focussync._tcp."
+
+        fun sanitizeHost(raw: String): String {
+            return raw.filter { ch ->
+                !ch.isWhitespace() &&
+                    ch != '[' && ch != ']' &&
+                    ch != '\u200B' && ch != '\u200C' && ch != '\u200D' &&
+                    ch != '\u200E' && ch != '\u200F' &&
+                    ch != '\u202A' && ch != '\u202B' && ch != '\u202C' &&
+                    ch != '\u202D' && ch != '\u202E' &&
+                    ch != '\u2066' && ch != '\u2067' && ch != '\u2068' && ch != '\u2069' &&
+                    ch != '\uFEFF'
+            }
+        }
+
+        fun parseHostPort(raw: String, fallbackPort: Int = DEFAULT_PORT): Pair<String, Int> {
+            val cleaned = sanitizeHost(raw)
+            val sep = cleaned.lastIndexOf(':')
+            return if (sep > 0 && sep < cleaned.lastIndex) {
+                val h = cleaned.substring(0, sep)
+                val p = cleaned.substring(sep + 1).toIntOrNull()?.takeIf { it in 1024..65535 } ?: fallbackPort
+                h to p
+            } else {
+                cleaned to fallbackPort
+            }
+        }
+
+        fun isPrivateLanHost(host: String): Boolean {
+            val clean = sanitizeHost(host)
+            if (clean.equals("localhost", ignoreCase = true) || clean == "127.0.0.1") return true
+            val parts = clean.split('.')
+            if (parts.size != 4) return false
+            val octets = parts.map { it.toIntOrNull() ?: return false }
+            if (octets.any { it !in 0..255 }) return false
+            return when {
+                octets[0] == 10 -> true
+                octets[0] == 192 && octets[1] == 168 -> true
+                octets[0] == 172 && octets[1] in 16..31 -> true
+                // Link-local APIPA used by some Wi-Fi Direct / P2P hotspots (exclude cloud metadata IP)
+                octets[0] == 169 && octets[1] == 254 && !(octets[2] == 169 && octets[3] == 254) -> true
+                else -> false
+            }
+        }
 
         fun isWifiOrHotspotConnected(context: Context): Boolean {
             return runCatching {

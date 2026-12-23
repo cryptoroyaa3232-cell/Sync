@@ -450,7 +450,6 @@ private fun ActiveLimitRuleCard(
         shadowElevation = 0.dp,
         modifier = modifier
             .fillMaxWidth()
-            .animateContentSize(animationSpec = spring(dampingRatio = 0.82f, stiffness = 360f))
             .testTag("active_limit_card_${rule.id}")
     ) {
         Column(

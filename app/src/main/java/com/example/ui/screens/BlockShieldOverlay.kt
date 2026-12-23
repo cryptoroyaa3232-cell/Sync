@@ -116,12 +116,10 @@ fun BlockShieldDialog(
                 modifier = Modifier
                     .widthIn(max = 420.dp)
                     .fillMaxWidth()
-                    .heroPopEntrance(key = policy.packageId, initialScale = 0.93f)
             ) {
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .animateContentSize(animationSpec = spring(dampingRatio = 0.80f, stiffness = 360f))
                         .padding(horizontal = 24.dp, vertical = 28.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.spacedBy(12.dp)

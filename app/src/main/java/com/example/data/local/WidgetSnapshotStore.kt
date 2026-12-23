@@ -43,13 +43,27 @@ object WidgetSnapshotStore {
     fun writeAndRefresh(context: Context, snapshot: WidgetCachedSnapshot) {
         val appCtx = context.applicationContext
         val prefs = appCtx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val rem = snapshot.remainingSharedMinutes.coerceAtLeast(0L)
+        val goal = snapshot.dailyGoalMinutes.coerceAtLeast(1L)
+        val devices = snapshot.activeDeviceCount.coerceAtLeast(0)
+        val syncMs = snapshot.lastSyncEpochMs.coerceAtLeast(0L)
+        val prevSyncMs = prefs.getLong(KEY_LAST_SYNC, -1L)
+        val unchangedCore = prefs.getLong(KEY_REMAINING, -1L) == rem &&
+            prefs.getLong(KEY_GOAL, -1L) == goal &&
+            prefs.getBoolean(KEY_FOCUS_ACTIVE, false) == snapshot.isFocusActive &&
+            prefs.getBoolean(KEY_PAUSED, false) == snapshot.isPaused &&
+            prefs.getInt(KEY_DEVICES, -1) == devices &&
+            prefs.getBoolean(KEY_IS_FA, !snapshot.isFa) == snapshot.isFa
+        if (unchangedCore && prevSyncMs >= 0L && kotlin.math.abs(syncMs - prevSyncMs) < 60_000L) {
+            return
+        }
         prefs.edit()
-            .putLong(KEY_REMAINING, snapshot.remainingSharedMinutes.coerceAtLeast(0L))
-            .putLong(KEY_GOAL, snapshot.dailyGoalMinutes.coerceAtLeast(1L))
+            .putLong(KEY_REMAINING, rem)
+            .putLong(KEY_GOAL, goal)
             .putBoolean(KEY_FOCUS_ACTIVE, snapshot.isFocusActive)
             .putBoolean(KEY_PAUSED, snapshot.isPaused)
-            .putInt(KEY_DEVICES, snapshot.activeDeviceCount.coerceAtLeast(0))
-            .putLong(KEY_LAST_SYNC, snapshot.lastSyncEpochMs.coerceAtLeast(0L))
+            .putInt(KEY_DEVICES, devices)
+            .putLong(KEY_LAST_SYNC, syncMs)
             .putBoolean(KEY_IS_FA, snapshot.isFa)
             .apply()
         notifyWidgets(appCtx)

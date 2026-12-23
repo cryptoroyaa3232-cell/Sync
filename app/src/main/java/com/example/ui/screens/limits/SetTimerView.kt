@@ -5,6 +5,7 @@ import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -763,15 +764,10 @@ fun SetTimerView(
                 shape = RoundedCornerShape(com.example.ui.theme.FocusRadius.pill),
                 color = WellbeingPalette.cardSurface(),
                 tonalElevation = 0.dp,
+                border = BorderStroke(1.dp, WellbeingPalette.hairlineDivider()),
                 modifier = Modifier
                     .widthIn(min = 240.dp, max = 320.dp)
                     .height(54.dp)
-                    .shadow(
-                        elevation = 10.dp,
-                        shape = RoundedCornerShape(com.example.ui.theme.FocusRadius.pill),
-                        ambientColor = Color(0xFF111827).copy(alpha = 0.10f),
-                        spotColor = Color(0xFF111827).copy(alpha = 0.14f)
-                    )
             ) {
                 Row(
                     modifier = Modifier.fillMaxSize(),

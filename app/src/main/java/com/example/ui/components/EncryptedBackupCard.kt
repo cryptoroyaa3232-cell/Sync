@@ -130,6 +130,7 @@ fun EncryptedBackupCard(
     }
 
     if (showExportDialog) {
+        SensitiveScreenGuard()
         var mode by remember { mutableStateOf(BackupKdfMode.PBKDF2_HMAC_SHA256) }
         var password by remember { mutableStateOf("") }
         var error by remember { mutableStateOf<String?>(null) }

@@ -3,6 +3,7 @@ package com.example.data.remote
 import android.content.Context
 import android.os.Build
 import com.example.R
+import com.example.data.local.ExtensionQuotaStore
 import com.example.data.local.FocusSyncDatabase
 import com.example.data.model.AppCategory
 import com.example.data.model.AppPolicy
@@ -14,6 +15,10 @@ import com.example.data.model.DevicePlatform
 import com.example.data.model.DeviceRecord
 import com.example.data.model.DeviceRole
 import com.example.data.model.DeviceStatus
+import com.example.data.model.ExtensionQuotaConfig
+import com.example.data.model.ExtensionQuotaManager
+import com.example.data.model.ExtensionQuotaState
+import com.example.data.model.ExtensionTier
 import com.example.data.model.FocusSession
 import com.example.data.model.FocusSessionStatus
 import com.example.data.model.HouseholdRecord
@@ -1122,6 +1127,151 @@ class HouseholdSyncService(
             handleFirestoreError(e, OperationType.WRITE, "households/$householdId/sharedQuotas")
             Result.failure(e)
         }
+    }
+
+    private fun decodeExtensionDoc(snapshot: DocumentSnapshot): ExtensionQuotaState? {
+        if (!snapshot.exists()) return null
+        return runCatching {
+            val weekKey = snapshot.getString("weekKey").orEmpty().take(16)
+            val lastEditedEpochMs = (snapshot.get("lastEditedEpochMs") as? Number)?.toLong()?.coerceAtLeast(0L) ?: 0L
+            val rawLimits = snapshot.get("weeklyLimits") as? Map<*, *>
+            val limits = ExtensionTier.entries.associateWith { tier ->
+                (rawLimits?.get(tier.name) as? Number)?.toInt()?.coerceIn(0, 50)
+                    ?: tier.defaultWeeklyQuota
+            }
+            val rawUsed = snapshot.get("usedThisWeek") as? Map<*, *>
+            val used = mutableMapOf<ExtensionTier, Int>()
+            ExtensionTier.entries.forEach { tier ->
+                val count = (rawUsed?.get(tier.name) as? Number)?.toInt()?.coerceIn(0, 500) ?: 0
+                if (count > 0) used[tier] = count
+            }
+            val activeJson = snapshot.getString("activeExtensionsJson").orEmpty().ifBlank { "[]" }
+            val usedTodayJson = snapshot.getString("oneTimeUsedJson").orEmpty().ifBlank { "{}" }
+            val combined = org.json.JSONObject().apply {
+                put("activeExtensions", org.json.JSONArray(activeJson))
+                put("oneTimeUsedDateByPackage", org.json.JSONObject(usedTodayJson))
+            }
+            val parsedExtras = ExtensionQuotaStore.decodeStateJson(combined)
+            ExtensionQuotaState(
+                config = ExtensionQuotaConfig(
+                    weeklyLimits = limits,
+                    lastEditedEpochMs = lastEditedEpochMs,
+                    lastEditedElapsedMs = 0L
+                ),
+                weekKey = weekKey,
+                usedThisWeek = used,
+                activeExtensions = parsedExtras?.activeExtensions.orEmpty(),
+                oneTimeUsedDateByPackage = parsedExtras?.oneTimeUsedDateByPackage.orEmpty()
+            )
+        }.getOrNull()
+    }
+
+    private fun encodeExtensionFirestoreMap(state: ExtensionQuotaState): Map<String, Any> {
+        val fullJson = ExtensionQuotaStore.encodeStateJson(state, includeElapsedClock = false)
+        val activeArrStr = fullJson.optJSONArray("activeExtensions")?.toString().orEmpty().ifBlank { "[]" }
+        val usedTodayStr = fullJson.optJSONObject("oneTimeUsedDateByPackage")?.toString().orEmpty().ifBlank { "{}" }
+        val limitsMap = ExtensionTier.entries.associate { tier ->
+            tier.name to state.config.limitFor(tier)
+        }
+        val usedMap = buildMap<String, Int> {
+            ExtensionTier.entries.forEach { tier ->
+                val count = (state.usedThisWeek[tier] ?: 0).coerceIn(0, 500)
+                if (count > 0) put(tier.name, count)
+            }
+        }
+        return mapOf(
+            "weekKey" to state.weekKey.take(16),
+            "weeklyLimits" to limitsMap,
+            "lastEditedEpochMs" to state.config.lastEditedEpochMs.coerceAtLeast(0L),
+            "usedThisWeek" to usedMap,
+            "activeExtensionsJson" to activeArrStr.take(12_000),
+            "oneTimeUsedJson" to usedTodayStr.take(8_000),
+            "updatedAt" to FieldValue.serverTimestamp()
+        )
+    }
+
+    private fun observeExtensionDoc(
+        docRef: com.google.firebase.firestore.DocumentReference,
+        path: String
+    ): Flow<ExtensionQuotaState?> = flow {
+        emitAll(
+            docRef.snapshots()
+                .map { decodeExtensionDoc(it) }
+                .catch { error ->
+                    val fsError = generateSequence(error) { it.cause }
+                        .filterIsInstance<FirebaseFirestoreException>()
+                        .firstOrNull()
+                    if (fsError == null && error is CancellationException) throw error
+                    val toLog = fsError ?: (error as? Exception)
+                    if (toLog != null && auth?.currentUser != null) {
+                        handleFirestoreError(toLog, OperationType.GET, path)
+                    }
+                    throw error
+                }
+        )
+    }
+
+    private suspend fun pushMergedExtensionDoc(
+        docRef: com.google.firebase.firestore.DocumentReference,
+        path: String,
+        localState: ExtensionQuotaState
+    ): Result<Unit> {
+        return try {
+            requireUserId()
+            val now = System.currentTimeMillis()
+            val currentWeekKey = ExtensionQuotaManager.currentWeekKey(now)
+            val currentDateKey = ExtensionQuotaManager.currentDateKey(now)
+            requireDb().runTransaction { tx ->
+                val snap = tx.get(docRef)
+                val remote = decodeExtensionDoc(snap)
+                val merged = if (remote != null) {
+                    ExtensionQuotaManager.mergeStates(remote, localState, currentWeekKey, currentDateKey)
+                } else {
+                    ExtensionQuotaManager.normalizeForWeek(localState, currentWeekKey)
+                }
+                tx.set(docRef, encodeExtensionFirestoreMap(merged))
+            }.await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, path)
+            Result.failure(e)
+        }
+    }
+
+    fun observeExtensionState(householdId: String): Flow<ExtensionQuotaState?> {
+        if (householdId.isBlank()) return kotlinx.coroutines.flow.flowOf(null)
+        return observeExtensionDoc(
+            docRef = householdDoc(householdId).collection("extensionState").document("current"),
+            path = "households/$householdId/extensionState/current"
+        )
+    }
+
+    suspend fun pushExtensionState(householdId: String, state: ExtensionQuotaState): Result<Unit> {
+        if (householdId.isBlank()) return Result.success(Unit)
+        return pushMergedExtensionDoc(
+            docRef = householdDoc(householdId).collection("extensionState").document("current"),
+            path = "households/$householdId/extensionState/current",
+            localState = state
+        )
+    }
+
+    fun observeUserExtensionState(userId: String): Flow<ExtensionQuotaState?> {
+        if (userId.isBlank()) return kotlinx.coroutines.flow.flowOf(null)
+        return observeExtensionDoc(
+            docRef = legacyUserDoc(userId).collection("extensionState").document("current"),
+            path = "users/$userId/extensionState/current"
+        )
+    }
+
+    suspend fun pushUserExtensionState(userId: String, state: ExtensionQuotaState): Result<Unit> {
+        if (userId.isBlank()) return Result.success(Unit)
+        return pushMergedExtensionDoc(
+            docRef = legacyUserDoc(userId).collection("extensionState").document("current"),
+            path = "users/$userId/extensionState/current",
+            localState = state
+        )
     }
 
     suspend fun startFocusSession(

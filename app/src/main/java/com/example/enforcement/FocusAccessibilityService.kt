@@ -71,6 +71,7 @@ class FocusAccessibilityService : AccessibilityService() {
     @Volatile private var homeLaunchers: Set<String> = emptySet()
 
     @Volatile private var lastUsageRefreshMs: Long = 0L
+    @Volatile private var lastWeeklyRefreshMs: Long = 0L
     @Volatile private var lastBlockedPkg: String = ""
     @Volatile private var lastBlockedMs: Long = 0L
     @Volatile private var lastTamperAlertMs: Long = 0L
@@ -184,12 +185,16 @@ class FocusAccessibilityService : AccessibilityService() {
     private fun refreshUsageCachesAsync() {
         val now = System.currentTimeMillis()
         lastUsageRefreshMs = now
+        val shouldRefreshWeekly = lastWeeklyRefreshMs == 0L || (now - lastWeeklyRefreshMs) >= WEEKLY_REFRESH_INTERVAL_MS
         scope.launch {
             runCatching {
                 val summary = usageMonitor.queryTodayUsageSummary(includePreviousWeek = false)
                 cachedTodayMinutes = summary.perAppMinutes
                 cachedTodayLaunches = summary.perAppLaunches
-                cachedWeeklyMinutes = usageMonitor.getLast7DaysPerAppMinutes(summary.perAppMinutes)
+                if (shouldRefreshWeekly) {
+                    cachedWeeklyMinutes = usageMonitor.getLast7DaysPerAppMinutes(summary.perAppMinutes)
+                    lastWeeklyRefreshMs = now
+                }
             }
         }
     }
@@ -216,8 +221,11 @@ class FocusAccessibilityService : AccessibilityService() {
         val visiblePkgs = linkedSetOf<String>()
         if (eventPkg.isNotBlank()) visiblePkgs.add(eventPkg)
         runCatching {
-            windows?.forEach { win ->
-                win.root?.packageName?.toString()?.takeIf { it.isNotBlank() }?.let { visiblePkgs.add(it) }
+            val activeWindows = windows
+            if (activeWindows != null && activeWindows.size > 1) {
+                activeWindows.forEach { win ->
+                    win.root?.packageName?.toString()?.takeIf { it.isNotBlank() }?.let { visiblePkgs.add(it) }
+                }
             }
         }
         if (visiblePkgs.isEmpty()) return
@@ -516,9 +524,10 @@ class FocusAccessibilityService : AccessibilityService() {
         private const val TAG = "FocusAccessibility"
         private const val BLOCK_DEBOUNCE_MS = 650L
         private const val TAMPER_DEBOUNCE_MS = 1_500L
-        private const val SAME_PKG_RECHECK_DEBOUNCE_MS = 180L
-        private const val USAGE_CHECK_TICK_MS = 15_000L
-        private const val USAGE_REFRESH_INTERACTIVE_MS = 30_000L
+        private const val SAME_PKG_RECHECK_DEBOUNCE_MS = 400L
+        private const val USAGE_CHECK_TICK_MS = 45_000L
+        private const val USAGE_REFRESH_INTERACTIVE_MS = 90_000L
+        private const val WEEKLY_REFRESH_INTERVAL_MS = 20 * 60_000L
 
         private val ALWAYS_ALLOWED_SYSTEM_PACKAGES = setOf(
             "com.android.incallui",

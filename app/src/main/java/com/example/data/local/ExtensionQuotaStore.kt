@@ -90,6 +90,38 @@ class ExtensionQuotaStore(private val context: Context) {
         return outcome
     }
 
+    /**
+     * Merges a remote extension quota state (from LAN peer or Cloud Firestore) using
+     * conflict-free rules. Returns true only when local persisted state actually changed.
+     */
+    suspend fun mergeRemoteState(
+        remote: ExtensionQuotaState,
+        nowWallMs: Long = System.currentTimeMillis()
+    ): Boolean {
+        val currentWeekKey = ExtensionQuotaManager.currentWeekKey(nowWallMs)
+        val currentDateKey = ExtensionQuotaManager.currentDateKey(nowWallMs)
+        var changed = false
+        context.extensionQuotasDataStore.edit { prefs ->
+            val rawLocal = decodeState(prefs[Keys.STATE_JSON].orEmpty())
+            val normLocal = ExtensionQuotaManager.normalizeForWeek(rawLocal, currentWeekKey)
+            val merged = ExtensionQuotaManager.mergeStates(
+                local = normLocal,
+                remote = remote,
+                currentWeekKey = currentWeekKey,
+                currentDateKey = currentDateKey
+            )
+            // Ignore device-local monotonic elapsed clock when comparing synced state equality
+            val localComparable = normLocal.copy(config = normLocal.config.copy(lastEditedElapsedMs = 0L))
+            val mergedComparable = merged.copy(config = merged.config.copy(lastEditedElapsedMs = 0L))
+            if (mergedComparable != localComparable) {
+                prefs[Keys.STATE_JSON] = encodeState(merged)
+                changed = true
+            }
+        }
+        return changed
+    }
+
+
     suspend fun getActiveExtension(
         packageId: String,
         nowWallMs: Long = System.currentTimeMillis()
@@ -134,102 +166,122 @@ class ExtensionQuotaStore(private val context: Context) {
         }
     }
 
-    private fun encodeState(state: ExtensionQuotaState): String {
-        val obj = JSONObject()
-        val limitsObj = JSONObject()
-        ExtensionTier.entries.forEach { tier ->
-            limitsObj.put(tier.name, state.config.limitFor(tier))
-        }
-        obj.put("weeklyLimits", limitsObj)
-        obj.put("lastEditedEpochMs", state.config.lastEditedEpochMs)
-        obj.put("lastEditedElapsedMs", state.config.lastEditedElapsedMs)
-        obj.put("weekKey", state.weekKey)
-
-        val usedObj = JSONObject()
-        state.usedThisWeek.forEach { (tier, count) ->
-            usedObj.put(tier.name, count)
-        }
-        obj.put("usedThisWeek", usedObj)
-
-        val activeArr = JSONArray()
-        state.activeExtensions.values.forEach { ext ->
-            activeArr.put(
-                JSONObject().apply {
-                    put("packageId", ext.packageId)
-                    put("tier", ext.tier.name)
-                    put("grantedAtEpochMs", ext.grantedAtEpochMs)
-                    put("expiresAtEpochMs", ext.expiresAtEpochMs)
-                    put("dateKey", ext.dateKey)
-                    put("reason", ext.reason)
-                }
-            )
-        }
-        obj.put("activeExtensions", activeArr)
-
-        val usedTodayObj = JSONObject()
-        state.oneTimeUsedDateByPackage.forEach { (pkg, dKey) ->
-            usedTodayObj.put(pkg, dKey)
-        }
-        obj.put("oneTimeUsedDateByPackage", usedTodayObj)
-        return obj.toString()
-    }
+    private fun encodeState(state: ExtensionQuotaState): String =
+        encodeStateJson(state).toString()
 
     private fun decodeState(raw: String): ExtensionQuotaState {
         if (raw.isBlank()) return ExtensionQuotaState()
-        return runCatching {
-            val obj = JSONObject(raw)
-            val limitsObj = obj.optJSONObject("weeklyLimits")
-            val limits = ExtensionTier.entries.associateWith { tier ->
-                limitsObj?.optInt(tier.name, tier.defaultWeeklyQuota)?.coerceIn(0, 50)
-                    ?: tier.defaultWeeklyQuota
+        return runCatching { decodeStateJson(JSONObject(raw)) }.getOrNull() ?: ExtensionQuotaState()
+    }
+
+    companion object {
+        fun encodeStateJson(state: ExtensionQuotaState, includeElapsedClock: Boolean = true): JSONObject {
+            val obj = JSONObject()
+            val limitsObj = JSONObject()
+            ExtensionTier.entries.forEach { tier ->
+                limitsObj.put(tier.name, state.config.limitFor(tier))
             }
-            val config = ExtensionQuotaConfig(
-                weeklyLimits = limits,
-                lastEditedEpochMs = obj.optLong("lastEditedEpochMs", 0L),
-                lastEditedElapsedMs = obj.optLong("lastEditedElapsedMs", 0L)
-            )
-            val usedObj = obj.optJSONObject("usedThisWeek")
-            val used = mutableMapOf<ExtensionTier, Int>()
-            if (usedObj != null) {
-                ExtensionTier.entries.forEach { tier ->
-                    val c = usedObj.optInt(tier.name, 0)
-                    if (c > 0) used[tier] = c
-                }
+            obj.put("weeklyLimits", limitsObj)
+            obj.put("lastEditedEpochMs", state.config.lastEditedEpochMs.coerceAtLeast(0L))
+            if (includeElapsedClock) {
+                obj.put("lastEditedElapsedMs", state.config.lastEditedElapsedMs.coerceAtLeast(0L))
             }
-            val activeArr = obj.optJSONArray("activeExtensions") ?: JSONArray()
-            val activeMap = mutableMapOf<String, ActiveAppExtension>()
-            for (i in 0 until activeArr.length()) {
-                val e = activeArr.optJSONObject(i) ?: continue
-                val pkg = e.optString("packageId")
-                val tier = ExtensionTier.fromRaw(e.optString("tier")) ?: continue
-                if (pkg.isBlank()) continue
-                activeMap[pkg] = ActiveAppExtension(
-                    packageId = pkg,
-                    tier = tier,
-                    grantedAtEpochMs = e.optLong("grantedAtEpochMs", 0L),
-                    expiresAtEpochMs = e.optLong("expiresAtEpochMs", 0L),
-                    dateKey = e.optString("dateKey"),
-                    reason = e.optString("reason")
+            obj.put("weekKey", state.weekKey.take(16))
+
+            val usedObj = JSONObject()
+            state.usedThisWeek.forEach { (tier, count) ->
+                if (count > 0) usedObj.put(tier.name, count.coerceIn(0, 500))
+            }
+            obj.put("usedThisWeek", usedObj)
+
+            val activeArr = JSONArray()
+            state.activeExtensions.values.take(100).forEach { ext ->
+                if (ext.packageId.isBlank()) return@forEach
+                activeArr.put(
+                    JSONObject().apply {
+                        put("packageId", ext.packageId.take(150))
+                        put("tier", ext.tier.name)
+                        put("grantedAtEpochMs", ext.grantedAtEpochMs.coerceAtLeast(0L))
+                        put("expiresAtEpochMs", ext.expiresAtEpochMs.coerceAtLeast(0L))
+                        put("dateKey", ext.dateKey.take(16))
+                        put("reason", ext.reason.take(200))
+                    }
                 )
             }
-            val usedTodayObj = obj.optJSONObject("oneTimeUsedDateByPackage")
-            val usedToday = mutableMapOf<String, String>()
-            if (usedTodayObj != null) {
-                val keys = usedTodayObj.keys()
-                while (keys.hasNext()) {
-                    val pkg = keys.next()
-                    val dateKey = usedTodayObj.optString(pkg)
-                    if (pkg.isNotBlank() && dateKey.isNotBlank()) usedToday[pkg] = dateKey
+            obj.put("activeExtensions", activeArr)
+
+            val usedTodayObj = JSONObject()
+            var usedTodayCount = 0
+            state.oneTimeUsedDateByPackage.forEach { (pkg, dKey) ->
+                if (pkg.isNotBlank() && dKey.isNotBlank() && usedTodayCount < 200) {
+                    usedTodayObj.put(pkg.take(150), dKey.take(16))
+                    usedTodayCount++
                 }
             }
-            ExtensionQuotaState(
-                config = config,
-                weekKey = obj.optString("weekKey"),
-                usedThisWeek = used,
-                activeExtensions = activeMap,
-                oneTimeUsedDateByPackage = usedToday
-            )
-        }.getOrDefault(ExtensionQuotaState())
+            obj.put("oneTimeUsedDateByPackage", usedTodayObj)
+            return obj
+        }
+
+        fun decodeStateJson(obj: JSONObject?): ExtensionQuotaState? {
+            if (obj == null) return null
+            return runCatching {
+                val limitsObj = obj.optJSONObject("weeklyLimits")
+                val limits = ExtensionTier.entries.associateWith { tier ->
+                    limitsObj?.optInt(tier.name, tier.defaultWeeklyQuota)?.coerceIn(0, 50)
+                        ?: tier.defaultWeeklyQuota
+                }
+                val config = ExtensionQuotaConfig(
+                    weeklyLimits = limits,
+                    lastEditedEpochMs = obj.optLong("lastEditedEpochMs", 0L).coerceAtLeast(0L),
+                    lastEditedElapsedMs = obj.optLong("lastEditedElapsedMs", 0L).coerceAtLeast(0L)
+                )
+                val usedObj = obj.optJSONObject("usedThisWeek")
+                val used = mutableMapOf<ExtensionTier, Int>()
+                if (usedObj != null) {
+                    ExtensionTier.entries.forEach { tier ->
+                        val c = usedObj.optInt(tier.name, 0).coerceIn(0, 500)
+                        if (c > 0) used[tier] = c
+                    }
+                }
+                val activeArr = obj.optJSONArray("activeExtensions") ?: JSONArray()
+                val activeMap = mutableMapOf<String, ActiveAppExtension>()
+                for (i in 0 until activeArr.length().coerceAtMost(100)) {
+                    val e = activeArr.optJSONObject(i) ?: continue
+                    val pkg = e.optString("packageId").take(150)
+                    val tier = ExtensionTier.fromRaw(e.optString("tier")) ?: continue
+                    if (pkg.isBlank()) continue
+                    activeMap[pkg] = ActiveAppExtension(
+                        packageId = pkg,
+                        tier = tier,
+                        grantedAtEpochMs = e.optLong("grantedAtEpochMs", 0L).coerceAtLeast(0L),
+                        expiresAtEpochMs = e.optLong("expiresAtEpochMs", 0L).coerceAtLeast(0L),
+                        dateKey = e.optString("dateKey").take(16),
+                        reason = e.optString("reason").take(200)
+                    )
+                }
+                val usedTodayObj = obj.optJSONObject("oneTimeUsedDateByPackage")
+                val usedToday = mutableMapOf<String, String>()
+                if (usedTodayObj != null) {
+                    val keys = usedTodayObj.keys()
+                    var count = 0
+                    while (keys.hasNext() && count < 200) {
+                        val pkg = keys.next()
+                        val dateKey = usedTodayObj.optString(pkg).take(16)
+                        if (pkg.isNotBlank() && dateKey.isNotBlank()) {
+                            usedToday[pkg.take(150)] = dateKey
+                            count++
+                        }
+                    }
+                }
+                ExtensionQuotaState(
+                    config = config,
+                    weekKey = obj.optString("weekKey").take(16),
+                    usedThisWeek = used,
+                    activeExtensions = activeMap,
+                    oneTimeUsedDateByPackage = usedToday
+                )
+            }.getOrNull()
+        }
     }
 
     private fun encodeLongMap(map: Map<String, Long>): String {

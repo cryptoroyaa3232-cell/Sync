@@ -191,13 +191,15 @@ fun resolveMotionTier(
                 specs.isLowMemory ||
                 specs.isPowerSaveMode ||
                 specs.thermalStatus >= 3 || // THERMAL_STATUS_SEVERE
-                specs.ramGb < 3.5f ||
+                specs.ramGb < 5.5f ||
                 specs.cpuCores < 4 ->
                 MotionTier.LITE
             specs.thermalStatus >= 2 -> // THERMAL_STATUS_MODERATE steps FULL down to BALANCED
                 MotionTier.BALANCED
             specs.ramGb >= 5.5f && specs.cpuCores >= 6 && (specs.refreshRateHz >= 85 || specs.ramGb >= 7.5f) ->
                 MotionTier.FULL
+            specs.refreshRateHz <= 65 && specs.ramGb < 6.5f ->
+                MotionTier.LITE
             else -> MotionTier.BALANCED
         }
     }

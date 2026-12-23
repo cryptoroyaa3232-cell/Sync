@@ -75,6 +75,7 @@ class AppBlockingService : Service() {
     private var lastWeeklyScanMs: Long = 0L
     private var lastNotificationUpdateMs: Long = 0L
     private var lastNotifText: String = ""
+    private var lastPerfResolveMs: Long = 0L
 
     @Volatile
     private var isScreenOn: Boolean = true
@@ -229,13 +230,19 @@ class AppBlockingService : Service() {
         val dateKey = ExtensionQuotaManager.currentDateKey(now)
         val prefs = prefsStore.preferencesFlow.first()
         val isFa = prefs.language == AppLanguage.FA
-        val perfConfig = DeviceTelemetryHelper.resolvePerformanceState(
-            context = applicationContext,
-            prefs = prefs,
-            isSystemPowerSave = usageMonitor.isSystemPowerSaveMode(),
-            minuteOfDay = minuteOfDay,
-        ).config
-        activePerfConfig = perfConfig
+        val perfConfig = if (forceUsageRefresh || lastPerfResolveMs == 0L || (now - lastPerfResolveMs) >= 60_000L) {
+            DeviceTelemetryHelper.resolvePerformanceState(
+                context = applicationContext,
+                prefs = prefs,
+                isSystemPowerSave = usageMonitor.isSystemPowerSaveMode(),
+                minuteOfDay = minuteOfDay,
+            ).config.also {
+                activePerfConfig = it
+                lastPerfResolveMs = now
+            }
+        } else {
+            activePerfConfig
+        }
         val familyCfg = lanStore.getSnapshot()
         if (!AntiCheatGuard.shouldEnforceOnThisDevice(familyCfg.deviceMode, allowSelfEnforce = familyCfg.enforceSharedLocksOnSelf)) {
             updateProtectionNotification(
@@ -299,24 +306,12 @@ class AppBlockingService : Service() {
             now = now
         )
 
-        // 4. Periodically refresh today's usage summary & 7-day rolling totals per active PerformanceMode
-        if (forceUsageRefresh || cachedTodaySummary == null || (now - lastUsageScanMs) >= perfConfig.usageScanIntervalMs) {
-            val summary = usageMonitor.queryTodayUsageSummary(includePreviousWeek = false)
-            cachedTodaySummary = summary
-            cachedExits = usageMonitor.getRecentAppExitTimestamps()
-            lastUsageScanMs = now
-            saveUsageSnapshot(dateKey, summary, now)
-        }
-        if (forceUsageRefresh || cachedWeeklyPerApp.isEmpty() || (now - lastWeeklyScanMs) >= perfConfig.weeklyScanIntervalMs) {
-            cachedWeeklyPerApp = usageMonitor.getLast7DaysPerAppMinutes(cachedTodaySummary?.perAppMinutes.orEmpty())
-            lastWeeklyScanMs = now
-        }
-
-        // 5. Detect current foreground package & track transitions / continuous use / exit timestamp
-        val foregroundPkg = usageMonitor.getCurrentForegroundPackage() ?: return
-        if (foregroundPkg == activeTrackedPackage) {
-            // Same app stayed open
-        } else {
+        // 4. Detect current foreground package using a short lookback in the hot loop
+        val recentFg = usageMonitor.getCurrentForegroundPackage(
+            lookbackMs = if (activeTrackedPackage == null) 10 * 60_000L else 90_000L
+        )
+        val foregroundPkg = recentFg ?: activeTrackedPackage ?: usageMonitor.getCurrentForegroundPackage() ?: return
+        if (foregroundPkg != activeTrackedPackage) {
             val prevPkg = activeTrackedPackage
             if (!prevPkg.isNullOrBlank() && prevPkg != packageName && !isSystemSafePackage(prevPkg)) {
                 quotaStore.recordAppClosed(prevPkg, now)
@@ -328,7 +323,25 @@ class AppBlockingService : Service() {
             }
         }
 
-        if (isSystemSafePackage(foregroundPkg)) return
+        val isSafeFg = isSystemSafePackage(foregroundPkg)
+
+        // 5. Refresh heavy UsageStats/UsageEvents summaries only when needed (skip while actively using Focus itself)
+        val shouldScanUsage = forceUsageRefresh ||
+            cachedTodaySummary == null ||
+            (!isSafeFg && (now - lastUsageScanMs) >= perfConfig.usageScanIntervalMs)
+        if (shouldScanUsage) {
+            val summary = usageMonitor.queryTodayUsageSummary(includePreviousWeek = false)
+            cachedTodaySummary = summary
+            cachedExits = usageMonitor.getRecentAppExitTimestamps()
+            lastUsageScanMs = now
+            saveUsageSnapshot(dateKey, summary, now)
+        }
+        if (forceUsageRefresh || cachedWeeklyPerApp.isEmpty() || (!isSafeFg && (now - lastWeeklyScanMs) >= perfConfig.weeklyScanIntervalMs)) {
+            cachedWeeklyPerApp = usageMonitor.getLast7DaysPerAppMinutes(cachedTodaySummary?.perAppMinutes.orEmpty())
+            lastWeeklyScanMs = now
+        }
+
+        if (isSafeFg) return
 
         // 6. Load policy, rule alerts, cached quota, last-closed timestamp, and active extension
         val policies = db.policyDao().observeAll().first().map { it.toAppPolicy() }

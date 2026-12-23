@@ -72,6 +72,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.security.BiometricLockHelper
 import com.example.security.ParentPinManager
+import com.example.ui.components.SensitiveScreenGuard
 import com.example.ui.components.pressScaleFeedback
 import com.example.ui.components.rememberFocusHaptics
 import com.example.ui.theme.FocusRadius
@@ -105,6 +106,8 @@ fun AppLockScreen(
     val reduceMotion = LocalReduceMotion.current
     val haptics = rememberFocusHaptics()
     val scope = rememberCoroutineScope()
+
+    SensitiveScreenGuard()
 
     var enteredPin by remember { mutableStateOf("") }
     var isVerifying by remember { mutableStateOf(false) }

@@ -43,17 +43,21 @@ fun LaunchSplashOverlay(
     val tokens = LocalGlassTokens.current
     val strings = LocalAppStrings.current
     val reduceMotion = LocalReduceMotion.current
-    val skipAnimation = reduceMotion || performanceMode == PerformanceMode.ULTRA_BATTERY_SAVER
+    val tier = com.example.ui.theme.LocalMotionTier.current
+    val skipAnimation = reduceMotion ||
+        tier == com.example.ui.theme.MotionTier.LITE ||
+        performanceMode == PerformanceMode.ULTRA_BATTERY_SAVER ||
+        performanceMode == PerformanceMode.OPTIMIZED
 
     val convergence = remember { Animatable(if (skipAnimation) 1f else 0f) }
     val exitAlpha = remember { Animatable(1f) }
 
     LaunchedEffect(skipAnimation) {
         if (skipAnimation) return@LaunchedEffect
-        val enterMs = FocusMotion.durationFor(500, performanceMode, reduceMotion = false)
+        val enterMs = FocusMotion.durationFor(220, performanceMode, reduceMotion = false)
         convergence.animateTo(
             targetValue = 1f,
-            animationSpec = tween(durationMillis = enterMs.coerceAtLeast(180), easing = FocusMotion.liquidEase),
+            animationSpec = tween(durationMillis = enterMs.coerceAtLeast(100), easing = FocusMotion.liquidEase),
         )
     }
 
@@ -63,12 +67,10 @@ fun LaunchSplashOverlay(
             onFinished()
             return@LaunchedEffect
         }
-        val settleMs = if (performanceMode == PerformanceMode.OPTIMIZED) 180L else 480L
-        delay(settleMs)
-        val exitMs = FocusMotion.durationFor(220, performanceMode, reduceMotion = false)
+        val exitMs = FocusMotion.durationFor(120, performanceMode, reduceMotion = false)
         exitAlpha.animateTo(
             targetValue = 0f,
-            animationSpec = tween(durationMillis = exitMs.coerceAtLeast(100), easing = FocusMotion.liquidEase),
+            animationSpec = tween(durationMillis = exitMs.coerceAtLeast(60), easing = FocusMotion.liquidEase),
         )
         onFinished()
     }

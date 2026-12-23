@@ -22,7 +22,7 @@ object LanCrypto {
     const val GCM_IV_BYTES = 12
     const val GCM_TAG_BITS = 128
     const val PAIR_SALT_BYTES = 16
-    private const val PBKDF2_ITERATIONS = 12_000
+    private const val PBKDF2_ITERATIONS = 24_000
     private const val KEY_BITS = 256
     private const val NONCE_BYTES = 12
     private const val NONCE_WINDOW_MS = 5 * 60_000L
@@ -58,11 +58,13 @@ object LanCrypto {
         val digits = sixDigitCode.filter { it.isDigit() }
         require(digits.length == 6) { "invalid_pairing_code" }
         require(salt.size >= 8) { "invalid_salt" }
-        val spec = PBEKeySpec(digits.toCharArray(), salt, PBKDF2_ITERATIONS, KEY_BITS)
+        val chars = digits.toCharArray()
+        val spec = PBEKeySpec(chars, salt, PBKDF2_ITERATIONS, KEY_BITS)
         return try {
             SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256").generateSecret(spec).encoded
         } finally {
             spec.clearPassword()
+            chars.fill('\u0000')
         }
     }
 
@@ -155,16 +157,23 @@ object LanCrypto {
                 val entry = iter.next()
                 if (nowMs - entry.value > ttlMs) iter.remove()
             }
-            if (seen.size > maxEntries) seen.clear()
+            if (seen.size > maxEntries) {
+                val overflow = seen.size - maxEntries + (maxEntries / 8).coerceAtLeast(1)
+                seen.entries
+                    .sortedBy { it.value }
+                    .take(overflow)
+                    .forEach { seen.remove(it.key) }
+            }
         }
     }
 
     /**
-     * Per-IP brute-force rate limiter for 6-digit pairing attempts.
+     * Per-IP brute-force rate limiter for 6-digit pairing attempts (bounded memory).
      */
     class PairRateLimiter(
         private val maxAttempts: Int = 5,
-        private val windowMs: Long = 2 * 60_000L
+        private val windowMs: Long = 2 * 60_000L,
+        private val maxTrackedIps: Int = 256
     ) {
         private data class Bucket(var failures: Int, var windowStartMs: Long)
 
@@ -184,6 +193,14 @@ object LanCrypto {
         @Synchronized
         fun recordFailure(remoteIp: String, nowMs: Long = System.currentTimeMillis()) {
             val key = remoteIp.ifBlank { "unknown" }
+            if (buckets.size >= maxTrackedIps && !buckets.containsKey(key)) {
+                val expired = buckets.entries.filter { nowMs - it.value.windowStartMs > windowMs }.map { it.key }
+                expired.forEach { buckets.remove(it) }
+                if (buckets.size >= maxTrackedIps) {
+                    val oldestKey = buckets.entries.minByOrNull { it.value.windowStartMs }?.key
+                    if (oldestKey != null) buckets.remove(oldestKey)
+                }
+            }
             val b = buckets[key]
             if (b == null || nowMs - b.windowStartMs > windowMs) {
                 buckets[key] = Bucket(failures = 1, windowStartMs = nowMs)

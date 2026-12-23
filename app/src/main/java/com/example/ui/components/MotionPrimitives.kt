@@ -58,12 +58,11 @@ fun Modifier.staggeredEntrance(
     val reduceMotion = LocalReduceMotion.current
     val tier = LocalMotionTier.current
     val mode = LocalPerformanceMode.current
-    if (reduceMotion || !tier.allowsEntrances) return@composed this
+    if (reduceMotion || tier != MotionTier.FULL) return@composed this
 
     val progress = remember(index) { Animatable(0f) }
     LaunchedEffect(index, tier, mode) {
-        val staggerStep = if (tier == MotionTier.FULL) 34L else 20L
-        val staggerMs = FocusMotion.durationFor((index.coerceIn(0, 8) * staggerStep).toInt(), mode, reduceMotion = false).toLong()
+        val staggerMs = FocusMotion.durationFor((index.coerceIn(0, 8) * 34L).toInt(), mode, reduceMotion = false).toLong()
         if (staggerMs > 0L) delay(staggerMs)
         progress.animateTo(
             targetValue = 1f,
@@ -78,7 +77,7 @@ fun Modifier.staggeredEntrance(
     graphicsLayer {
         val p = progress.value
         alpha = p.coerceIn(0f, 1f)
-        translationY = (1f - p) * if (tier == MotionTier.FULL) offsetYPx else offsetYPx * 0.6f
+        translationY = (1f - p) * offsetYPx
     }
 }
 
@@ -92,7 +91,7 @@ fun Modifier.heroPopEntrance(
     val reduceMotion = LocalReduceMotion.current
     val tier = LocalMotionTier.current
     val mode = LocalPerformanceMode.current
-    if (reduceMotion || !tier.allowsEntrances) return@composed this
+    if (reduceMotion || tier != MotionTier.FULL) return@composed this
 
     val progress = remember(key) { Animatable(0f) }
     LaunchedEffect(key, tier, mode) {
@@ -369,11 +368,17 @@ fun SyncStatusAnimatedIndicator(
         else -> tokens.online
     }
     val mode = LocalPerformanceMode.current
-    val dotColor by androidx.compose.animation.animateColorAsState(
-        targetValue = targetColor,
-        animationSpec = FocusMotion.dataTween(mode, LocalReduceMotion.current),
-        label = "sync_dot_color"
-    )
+    val reduceMotion = LocalReduceMotion.current
+    val tier = LocalMotionTier.current
+    val dotColor = if (reduceMotion || tier == MotionTier.LITE) {
+        targetColor
+    } else {
+        androidx.compose.animation.animateColorAsState(
+            targetValue = targetColor,
+            animationSpec = FocusMotion.dataTween(mode, false),
+            label = "sync_dot_color"
+        ).value
+    }
     Box(
         modifier = modifier
             .size(10.dp)

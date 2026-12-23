@@ -24,6 +24,7 @@ import com.example.data.model.CommandType
 import com.example.data.model.DeviceGroup
 import com.example.data.model.DeviceRecord
 import com.example.data.model.DeviceRole
+import com.example.data.model.ExtensionQuotaManager
 import com.example.data.model.ExtensionQuotaState
 import com.example.data.model.ExtensionTier
 import com.example.data.model.FocusProfile
@@ -143,10 +144,21 @@ class FocusSyncViewModel(
     private val _isPinging = MutableStateFlow(false)
     val isPinging: StateFlow<Boolean> = _isPinging.asStateFlow()
 
+    private val _lastActionSyncError = MutableStateFlow<String?>(null)
+    val lastActionSyncError: StateFlow<String?> = _lastActionSyncError.asStateFlow()
+
+    private val _lastPingTransport = MutableStateFlow<String?>(null)
+    val lastPingTransport: StateFlow<String?> = _lastPingTransport.asStateFlow()
+
+    private val _lastPingError = MutableStateFlow<String?>(null)
+    val lastPingError: StateFlow<String?> = _lastPingError.asStateFlow()
+
     private val _lanAcks = MutableStateFlow<List<PolicyAckRecord>>(emptyList())
 
     /** Optional hook registered by FamilyAndAiCoordinator for instant LAN P2P push on local policy mutations. */
     var onLocalPoliciesChangedForLanPush: ((List<AppPolicy>) -> Unit)? = null
+    /** Optional hook registered by FamilyAndAiCoordinator for instant LAN P2P push on local extension mutations. */
+    var onLocalExtensionsChangedForLanPush: ((ExtensionQuotaState) -> Unit)? = null
     /** Optional hook returning LAN RTT latency when a peer is reachable over Wi-Fi/Hotspot. */
     var onLanPingRequest: (suspend () -> Long?)? = null
 
@@ -351,7 +363,9 @@ class FocusSyncViewModel(
                 .values
                 .mapNotNull { group -> group.maxByOrNull { it.updatedAtEpochMs } }
                 .sortedByDescending { it.updatedAtEpochMs }
-        }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS), emptyList())
+        }.flowOn(Dispatchers.Default)
+            .distinctUntilChanged()
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS), emptyList())
 
     @OptIn(ExperimentalCoroutinesApi::class)
     private val remoteQuotasFlow =
@@ -372,7 +386,7 @@ class FocusSyncViewModel(
     private val leaseClockFlow = flow {
         while (true) {
             emit(System.currentTimeMillis())
-            delay(60_000L)
+            delay(180_000L)
         }
     }
 
@@ -702,6 +716,38 @@ class FocusSyncViewModel(
             startLiveUsageLoop()
         }
 
+        if (isCloudAuthenticated && householdService != null && extensionQuotaStore != null) {
+            viewModelScope.launch {
+                @OptIn(ExperimentalCoroutinesApi::class)
+                _activeHouseholdId
+                    .flatMapLatest { hid ->
+                        if (hid.isNotBlank()) {
+                            householdService.observeExtensionState(hid)
+                        } else {
+                            householdService.observeUserExtensionState(currentUserId)
+                        }
+                    }
+                    .catch { err ->
+                        if (err is kotlinx.coroutines.CancellationException) throw err
+                    }
+                    .collect { remoteExt ->
+                        if (remoteExt != null && extensionQuotaStore.mergeRemoteState(remoteExt)) {
+                            val latest = extensionQuotaStore.getState()
+                            val now = System.currentTimeMillis()
+                            val dateKey = ExtensionQuotaManager.currentDateKey(now)
+                            appContext?.let { ctx ->
+                                latest.activeExtensions.values.forEach { ext ->
+                                    if (ext.isActive(now, dateKey)) {
+                                        EnforcementScheduler.scheduleExtensionExpiry(ctx, ext.packageId, ext.expiresAtEpochMs)
+                                    }
+                                }
+                                AppBlockingService.refreshIfRunning(ctx)
+                            }
+                        }
+                    }
+            }
+        }
+
         // Real-time foreground fallback remote command executor (BackgroundCrossDeviceAgent handles background)
         viewModelScope.launch {
             commandsState.collect { state ->
@@ -889,7 +935,7 @@ class FocusSyncViewModel(
         if (!isAppInForeground) return
         liveUsageTickerJob = viewModelScope.launch {
             while (isAppInForeground) {
-                delay(45_000L)
+                delay(90_000L)
                 if (isAppInForeground && usageMonitor.hasUsageStatsPermission()) {
                     refreshLocalUsageAndPermissions(forceRefresh = false)
                 }
@@ -1228,6 +1274,13 @@ class FocusSyncViewModel(
             refreshLocalUsageAndPermissions()
             refreshOfflineReservations()
             _isSyncing.value = false
+            if (res.isSuccess) {
+                _lastActionSyncError.value = null
+            } else {
+                val errMsg = res.exceptionOrNull()?.localizedMessage?.takeIf { it.isNotBlank() }
+                    ?: if (preferences.value.language == AppLanguage.FA) "خطای نامشخص در همگام‌سازی ابری" else "Unknown cloud sync error"
+                _lastActionSyncError.value = errMsg
+            }
             if (!silent || res.isFailure) {
                 _bannerMessage.value = if (res.isSuccess) {
                     if (preferences.value.language == AppLanguage.FA) "همگام‌سازی کامل شد." else "Sync complete."
@@ -1295,7 +1348,11 @@ class FocusSyncViewModel(
             } else {
                 cloudOk = false
                 cloudError = hhRes.exceptionOrNull()?.localizedMessage ?: "Cloud sync rejected"
-                Log.w(TAG, "Household upsertPolicy failed for ${stamped.packageId}: $cloudError")
+                if (com.example.BuildConfig.DEBUG) {
+                    Log.w(TAG, "Household upsertPolicy failed for ${stamped.packageId}: $cloudError")
+                } else {
+                    Log.w(TAG, "Household upsertPolicy failed")
+                }
             }
         } else if (online) {
             cloudOk = localRes.isSuccess
@@ -1362,6 +1419,7 @@ class FocusSyncViewModel(
                 AppBlockingService.startIfPermitted(it)
                 AppBlockingService.refreshIfRunning(it)
             }
+            _lastActionSyncError.value = failMsg
             _bannerMessage.value = if (failMsg != null) {
                 if (isFa) "ارسال ابری با خطا مواجه شد ($okCount/${active.size}): $failMsg"
                 else "Cloud push partial ($okCount/${active.size}): $failMsg"
@@ -1376,9 +1434,12 @@ class FocusSyncViewModel(
         viewModelScope.launch {
             if (_isPinging.value) return@launch
             _isPinging.value = true
+            _lastPingError.value = null
             val isFa = preferences.value.language == AppLanguage.FA
             val start = SystemClock.elapsedRealtime()
             var measuredMs: Long? = runCatching { onLanPingRequest?.invoke() }.getOrNull()
+            var transport: String? = if (measuredMs != null) "LAN" else null
+            var cloudErr: String? = null
             val hid = _activeHouseholdId.value
             val myDevId = _currentDeviceId.value
             if (canSyncCloud() && hid.isNotBlank() && householdService != null) {
@@ -1406,16 +1467,29 @@ class FocusSyncViewModel(
                     )
                     if (hbRes.isSuccess) {
                         measuredMs = (SystemClock.elapsedRealtime() - start).coerceAtLeast(1L)
+                        transport = "CLOUD"
+                    } else {
+                        cloudErr = hbRes.exceptionOrNull()?.localizedMessage?.takeIf { it.isNotBlank() }
                     }
                 }
             }
             _pingLatencyMs.value = measuredMs
+            _lastPingTransport.value = transport
+            _lastPingError.value = if (measuredMs == null) {
+                cloudErr ?: if (isFa) "هیچ همتایی در شبکه محلی یا ابر پاسخ نداد." else "No peer replied over LAN or Cloud."
+            } else {
+                null
+            }
             _isPinging.value = false
             _bannerMessage.value = if (measuredMs != null) {
-                if (isFa) "پاسخ اتصال دریافت شد (${measuredMs}ms)." else "Ping succeeded (${measuredMs}ms)."
+                val srcLabel = when (transport) {
+                    "LAN" -> if (isFa) "شبکه محلی" else "LAN"
+                    "CLOUD" -> if (isFa) "ابر" else "Cloud"
+                    else -> ""
+                }
+                if (isFa) "پاسخ از $srcLabel دریافت شد (${measuredMs}ms)." else "Ping succeeded via $srcLabel (${measuredMs}ms)."
             } else {
-                if (isFa) "گوشی مقابل در دسترس نبود؛ اتصال وای‌فای/اینترنت را بررسی کنید."
-                else "No peer reply. Check Wi-Fi or Internet connection."
+                _lastPingError.value
             }
         }
     }
@@ -1856,7 +1930,8 @@ class FocusSyncViewModel(
             val store = extensionQuotaStore ?: return@launch
             val res = store.tryUpdateWeeklyQuotas(newLimits)
             _bannerMessage.value = res.fold(
-                onSuccess = {
+                onSuccess = { updated ->
+                    syncExtensionStateOut(updated)
                     if (isFa) "سهمیه هفتگی تمدیدها ذخیره و تا یک ماه قفل شد."
                     else "Weekly extension quotas saved and locked for 30 days."
                 },
@@ -1872,6 +1947,23 @@ class FocusSyncViewModel(
         }
     }
 
+    private fun syncExtensionStateOut(updated: ExtensionQuotaState) {
+        runCatching { onLocalExtensionsChangedForLanPush?.invoke(updated) }
+        if (isCloudAuthenticated && householdService != null && canSyncCloud()) {
+            val hid = _activeHouseholdId.value
+            viewModelScope.launch {
+                val res = if (hid.isNotBlank()) {
+                    householdService.pushExtensionState(hid, updated)
+                } else {
+                    householdService.pushUserExtensionState(currentUserId, updated)
+                }
+                res.onFailure { err ->
+                    _lastActionSyncError.value = err.message ?: "Extension sync failed"
+                }
+            }
+        }
+    }
+
     fun grantExtension(packageId: String, tier: ExtensionTier, reason: String) {
         viewModelScope.launch {
             val isFa = preferences.value.language == AppLanguage.FA
@@ -1883,6 +1975,7 @@ class FocusSyncViewModel(
                     is GrantExtensionResult.Success -> {
                         val loggedMin = if (tier.isUnlimitedForDay) 1440L else tier.durationMinutes
                         repository.logEmergencyOverride(packageId, loggedMin, reason.ifBlank { tier.labelEn }, devId, isOnline = online)
+                        syncExtensionStateOut(attempt.updatedState)
                         appContext?.let { ctx ->
                             EnforcementScheduler.scheduleExtensionExpiry(ctx, packageId, attempt.extension.expiresAtEpochMs)
                             AppBlockingService.refreshIfRunning(ctx)

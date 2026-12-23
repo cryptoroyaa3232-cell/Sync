@@ -295,4 +295,90 @@ object ExtensionQuotaManager {
             )
         )
     }
+
+    /**
+     * Conflict-free merge between local and remote ExtensionQuotaState:
+     * - Week key advances strictly forward; older week's usedThisWeek resets cleanly.
+     * - usedThisWeek merges by max() per tier so offline grants on two phones never double-spend quota.
+     * - activeExtensions keeps the entry with the latest expiresAtEpochMs per package (pruning past days).
+     * - oneTimeUsedDateByPackage keeps the latest dateKey per package (pruning past days).
+     * - config (weeklyLimits + lastEditedEpochMs) uses last-write-wins by wall-clock lastEditedEpochMs.
+     */
+    fun mergeStates(
+        local: ExtensionQuotaState,
+        remote: ExtensionQuotaState,
+        currentWeekKey: String,
+        currentDateKey: String
+    ): ExtensionQuotaState {
+        val effectiveWeekKey = listOf(local.weekKey, remote.weekKey, currentWeekKey)
+            .filter { it.isNotBlank() }
+            .maxOrNull()
+            .orEmpty()
+
+        val localUsed = if (local.weekKey == effectiveWeekKey) local.usedThisWeek else emptyMap()
+        val remoteUsed = if (remote.weekKey == effectiveWeekKey) remote.usedThisWeek else emptyMap()
+        val mergedUsed = mutableMapOf<ExtensionTier, Int>()
+        ExtensionTier.entries.forEach { tier ->
+            val maxCount = maxOf(
+                (localUsed[tier] ?: 0).coerceAtLeast(0),
+                (remoteUsed[tier] ?: 0).coerceAtLeast(0)
+            )
+            if (maxCount > 0) mergedUsed[tier] = maxCount
+        }
+
+        val mergedConfig = if (remote.config.lastEditedEpochMs > local.config.lastEditedEpochMs) {
+            ExtensionQuotaConfig(
+                weeklyLimits = ExtensionTier.entries.associateWith { tier ->
+                    remote.config.limitFor(tier)
+                },
+                lastEditedEpochMs = remote.config.lastEditedEpochMs,
+                lastEditedElapsedMs = 0L // Never compare monotonic boot clocks across devices
+            )
+        } else {
+            ExtensionQuotaConfig(
+                weeklyLimits = ExtensionTier.entries.associateWith { tier ->
+                    local.config.limitFor(tier)
+                },
+                lastEditedEpochMs = local.config.lastEditedEpochMs,
+                lastEditedElapsedMs = local.config.lastEditedElapsedMs
+            )
+        }
+
+        val mergedActive = mutableMapOf<String, ActiveAppExtension>()
+        (local.activeExtensions.values + remote.activeExtensions.values).forEach { ext ->
+            if (ext.packageId.isBlank()) return@forEach
+            if (currentDateKey.isNotBlank() && ext.dateKey.isNotBlank() && ext.dateKey < currentDateKey) {
+                return@forEach
+            }
+            val existing = mergedActive[ext.packageId]
+            val shouldReplace = when {
+                existing == null -> true
+                ext.expiresAtEpochMs > existing.expiresAtEpochMs -> true
+                ext.expiresAtEpochMs == existing.expiresAtEpochMs && ext.grantedAtEpochMs > existing.grantedAtEpochMs -> true
+                else -> false
+            }
+            if (shouldReplace) {
+                mergedActive[ext.packageId] = ext
+            }
+        }
+
+        val mergedOneTime = mutableMapOf<String, String>()
+        (local.oneTimeUsedDateByPackage.entries + remote.oneTimeUsedDateByPackage.entries).forEach { (pkg, dKey) ->
+            if (pkg.isBlank() || dKey.isBlank()) return@forEach
+            if (currentDateKey.isNotBlank() && dKey < currentDateKey) return@forEach
+            val prev = mergedOneTime[pkg]
+            if (prev == null || dKey > prev) {
+                mergedOneTime[pkg] = dKey
+            }
+        }
+
+        return ExtensionQuotaState(
+            config = mergedConfig,
+            weekKey = effectiveWeekKey,
+            usedThisWeek = mergedUsed,
+            activeExtensions = mergedActive,
+            oneTimeUsedDateByPackage = mergedOneTime
+        )
+    }
 }
+

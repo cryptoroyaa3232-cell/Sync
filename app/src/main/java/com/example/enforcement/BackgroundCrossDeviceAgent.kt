@@ -4,6 +4,7 @@ import android.content.Context
 import android.util.Log
 import com.example.data.local.CachedFocusSessionEntity
 import com.example.data.local.CachedPolicyEntity
+import com.example.data.local.ExtensionQuotaStore
 import com.example.data.local.FocusSyncDatabase
 import com.example.data.local.LocalPreferencesStore
 import com.example.data.local.PolicySyncStatus
@@ -52,6 +53,7 @@ class BackgroundCrossDeviceAgent(
 ) {
     private val householdService = HouseholdSyncService(context)
     private val repository = FocusSyncRepository(context)
+    private val extensionQuotaStore = ExtensionQuotaStore(context)
     private val processedCommandIds = mutableSetOf<String>()
     private val lastAckedMutationByPolicy = mutableMapOf<String, String>()
 
@@ -157,6 +159,28 @@ class BackgroundCrossDeviceAgent(
                     .collect { sessions ->
                         repository.cacheFocusSessionsLocally(sessions)
                         onRefreshEnforcement()
+                    }
+            }
+
+            // 5. Live extension quotas & active extensions → merge conflict-free into local DataStore
+            launch {
+                householdService.observeExtensionState(householdId)
+                    .catch { err ->
+                        if (err is CancellationException) throw err
+                        Log.w(TAG, "Extension state mirror error", err)
+                    }
+                    .collect { remoteExt ->
+                        if (remoteExt != null && extensionQuotaStore.mergeRemoteState(remoteExt)) {
+                            val latest = extensionQuotaStore.getState()
+                            val now = System.currentTimeMillis()
+                            val dateKey = com.example.data.model.ExtensionQuotaManager.currentDateKey(now)
+                            latest.activeExtensions.values.forEach { ext ->
+                                if (ext.isActive(now, dateKey)) {
+                                    EnforcementScheduler.scheduleExtensionExpiry(context, ext.packageId, ext.expiresAtEpochMs)
+                                }
+                            }
+                            onRefreshEnforcement()
+                        }
                     }
             }
         }
@@ -412,7 +436,7 @@ class BackgroundCrossDeviceAgent(
         val overlayOk = android.provider.Settings.canDrawOverlays(context)
         val deviceName = android.os.Build.MODEL.orEmpty().ifBlank { "Android" }.take(60)
         val now = System.currentTimeMillis()
-        for (p in policies.take(40)) {
+        for (p in policies.take(20)) {
             val pid = p.id.ifBlank { FocusSyncRepository.sanitizeDocId(p.packageId) }
             val sig = "${p.version}:${p.mutationId}:${p.enabled}:${p.isDeleted}:$a11yOk:$usageOk"
             if (lastAckedMutationByPolicy[pid] == sig) continue

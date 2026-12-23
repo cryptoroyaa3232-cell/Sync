@@ -201,7 +201,7 @@ class AppUpdateManager(private val context: Context) {
     }
 
     fun openUrl(url: String) {
-        val safeUrl = url.takeIf { it.startsWith("https://") || it.startsWith("http://") }
+        val safeUrl = url.takeIf { it.startsWith("https://") }
             ?: "https://github.com/${_repoSlug.value}/releases"
         runCatching {
             val intent = Intent(Intent.ACTION_VIEW, Uri.parse(safeUrl)).apply {

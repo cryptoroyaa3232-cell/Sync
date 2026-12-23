@@ -761,7 +761,6 @@ fun DashboardScreen(
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .animateContentSize(animationSpec = spring(dampingRatio = 0.80f, stiffness = 360f))
                         .clickable {
                             haptics.tap()
                             onOpenFocus()

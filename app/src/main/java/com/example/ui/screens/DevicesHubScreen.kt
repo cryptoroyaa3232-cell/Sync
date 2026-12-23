@@ -121,7 +121,11 @@ fun DevicesHubScreen(
                     modifier = Modifier.weight(1f)
                 )
                 HubTabPill(
-                    label = if (isFa) "خانواده محلی" else "Local Family",
+                    label = if (deviceMode == DeviceMode.PERSONAL) {
+                        if (isFa) "وای‌فای مستقیم" else "Direct Wi-Fi"
+                    } else {
+                        if (isFa) "خانواده محلی" else "Local Family"
+                    },
                     icon = Icons.Rounded.FamilyRestroom,
                     selected = activeTab == DevicesHubTab.LOCAL_FAMILY,
                     onClick = {

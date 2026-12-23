@@ -673,23 +673,7 @@ private fun AiStudioMessageBubble(
     var actionOverrides by remember(message.id) { mutableStateOf<Map<Int, Map<String, String>>>(emptyMap()) }
     var thinkingExpanded by remember(message.id) { mutableStateOf(false) }
 
-    // Smooth GPU-light typewriter reveal for the newest AI answer
-    var displayedText by remember(message.id, message.text, animateTypewriter) {
-        mutableStateOf(if (animateTypewriter && tier.allowsCounters && message.text.length > 4) "" else message.text)
-    }
-    LaunchedEffect(message.id, message.text, animateTypewriter, tier) {
-        if (!animateTypewriter || !tier.allowsCounters || message.text.length <= 4) {
-            displayedText = message.text
-            return@LaunchedEffect
-        }
-        val step = if (message.text.length > 140) 5 else 2
-        var pos = 0
-        while (pos < message.text.length) {
-            pos = (pos + step).coerceAtMost(message.text.length)
-            displayedText = message.text.substring(0, pos)
-            delay(14L)
-        }
-    }
+    val displayedText = message.text
 
     Column(
         modifier = Modifier.fillMaxWidth(),

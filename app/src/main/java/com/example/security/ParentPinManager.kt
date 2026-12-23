@@ -28,16 +28,54 @@ object ParentPinManager {
     fun generatePairingCode(): String =
         (100_000 + secureRandom.nextInt(900_000)).toString()
 
-    fun hashPin(pin: String, saltHex: String): String {
+    private const val PBKDF2_ALGO = "PBKDF2WithHmacSHA256"
+    private const val PBKDF2_PREFIX = "pbkdf2$"
+    const val PBKDF2_ITERATIONS = 210_000
+    private const val MIN_PBKDF2_ITERATIONS = 10_000
+    private const val MAX_PBKDF2_ITERATIONS = 600_000
+    private const val PBKDF2_KEY_BITS = 256
+
+    fun hashPin(pin: String, saltHex: String, iterations: Int = PBKDF2_ITERATIONS): String {
+        val safeIterations = iterations.coerceIn(MIN_PBKDF2_ITERATIONS, MAX_PBKDF2_ITERATIONS)
+        val saltBytes = saltHex.trim().toByteArray(Charsets.UTF_8)
+        val pinChars = pin.trim().toCharArray()
+        val spec = javax.crypto.spec.PBEKeySpec(pinChars, saltBytes, safeIterations, PBKDF2_KEY_BITS)
+        val derived = try {
+            javax.crypto.SecretKeyFactory.getInstance(PBKDF2_ALGO).generateSecret(spec).encoded
+        } finally {
+            spec.clearPassword()
+            pinChars.fill('\u0000')
+        }
+        return try {
+            "$PBKDF2_PREFIX$safeIterations\$${derived.toHex()}"
+        } finally {
+            derived.fill(0)
+        }
+    }
+
+    private fun hashPinLegacySha256(pin: String, saltHex: String): String {
         val input = "$saltHex:${pin.trim()}".toByteArray(Charsets.UTF_8)
         val digest = MessageDigest.getInstance("SHA-256").digest(input)
         return digest.toHex()
     }
 
+    fun needsRehash(storedHash: String): Boolean =
+        storedHash.isNotBlank() && !storedHash.startsWith(PBKDF2_PREFIX)
+
     fun verifyPin(pin: String, saltHex: String, expectedHash: String): Boolean {
         if (pin.isBlank() || saltHex.isBlank() || expectedHash.isBlank()) return false
-        val actual = hashPin(pin, saltHex)
-        return constantTimeEquals(actual, expectedHash)
+        return if (expectedHash.startsWith(PBKDF2_PREFIX)) {
+            val parts = expectedHash.split('$')
+            if (parts.size != 3) return false
+            val iterations = parts[1].toIntOrNull() ?: return false
+            if (iterations !in MIN_PBKDF2_ITERATIONS..MAX_PBKDF2_ITERATIONS) return false
+            val actual = hashPin(pin, saltHex, iterations)
+            constantTimeEquals(actual, expectedHash)
+        } else {
+            // Backward compatibility for legacy SHA-256 hashes (migrated on successful unlock)
+            val actual = hashPinLegacySha256(pin, saltHex)
+            constantTimeEquals(actual, expectedHash)
+        }
     }
 
     fun isValidPinFormat(pin: String): Boolean =

@@ -233,8 +233,8 @@ fun FamilyOnboardingScreen(
                     else "Manage child devices only; this phone stays unrestricted."
                     DeviceMode.CHILD -> if (isFa) "قوانین و محافظت ضدتقلب با رمز والد قفل می‌شوند."
                     else "Protected by time limits and a PIN-locked anti-cheat guard."
-                    DeviceMode.PERSONAL -> if (isFa) "مدیریت زمان و تمرکز روی همین گوشی بدون نیاز به اتصال."
-                    else "Track screen time and focus privately on this device."
+                    DeviceMode.PERSONAL -> if (isFa) "مدیریت زمان و تمرکز با امکان اتصال مستقیم به گوشی شخصی دوم روی وای‌فای/هات‌اسپات."
+                    else "Track screen time and focus with optional direct Wi-Fi sync to a second personal phone."
                 }
                 Text(
                     text = hintText,
@@ -461,6 +461,7 @@ fun ParentPinDialog(
 ) {
     val tokens = LocalGlassTokens.current
     val isFa = LocalAppLanguage.current == AppLanguage.FA
+    com.example.ui.components.SensitiveScreenGuard()
     var pin by remember { mutableStateOf("") }
     var confirmPin by remember { mutableStateOf("") }
     var localError by remember { mutableStateOf<String?>(null) }

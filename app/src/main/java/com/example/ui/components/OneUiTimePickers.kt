@@ -834,16 +834,11 @@ private fun OneUiActionPillBar(
         Surface(
             shape = CircleShape,
             color = MaterialTheme.colorScheme.surfaceContainerHigh,
+            border = BorderStroke(1.dp, tokens.glassBorder),
             modifier = Modifier
                 .widthIn(min = 240.dp, max = 340.dp)
                 .fillMaxWidth()
                 .height(54.dp)
-                .shadow(
-                    elevation = 6.dp,
-                    shape = CircleShape,
-                    ambientColor = Color(0xFF111827).copy(alpha = 0.08f),
-                    spotColor = Color(0xFF111827).copy(alpha = 0.12f)
-                )
         ) {
             Row(
                 modifier = Modifier.fillMaxSize(),

@@ -1,6 +1,5 @@
 package com.example.ui.components
 
-import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -19,6 +18,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.Login
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.CloudDone
 import androidx.compose.material.icons.rounded.CloudOff
@@ -27,7 +27,9 @@ import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.NetworkPing
 import androidx.compose.material.icons.rounded.Radar
+import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.Send
+import androidx.compose.material.icons.rounded.Sync
 import androidx.compose.material.icons.rounded.Wifi
 import androidx.compose.material.icons.rounded.WifiOff
 import androidx.compose.material3.Button
@@ -57,6 +59,7 @@ import com.example.data.model.AppLanguage
 import com.example.data.model.DeviceMode
 import com.example.data.model.PolicyAckRecord
 import com.example.data.model.PolicyAckState
+import com.example.network.LanSyncEngine
 import com.example.ui.theme.FocusRadius
 import com.example.ui.theme.LocalAppLanguage
 import com.example.ui.theme.LocalGlassTokens
@@ -65,9 +68,29 @@ import java.util.Date
 import java.util.Locale
 
 /**
- * Compact, expandable live diagnostics HUD for hybrid Cloud + LAN P2P lock synchronization.
- * Surfaces transport health, RTT ping latency, peer ACK status (Sent -> Delivered -> Enforced),
- * enforcement blockers (Accessibility / Overlay / Usage), and one-tap Force Push All.
+ * Deduplicates discovered LAN peer hosts and saved managed device LAN addresses
+ * so the same physical phone is never counted twice.
+ */
+fun countUniqueLanPeers(
+    discoveredHosts: List<String>,
+    managedAddresses: List<String>
+): Int {
+    val unique = LinkedHashSet<String>()
+    for (raw in discoveredHosts) {
+        val (host, _) = LanSyncEngine.parseHostPort(raw, LanSyncEngine.DEFAULT_PORT)
+        if (host.isNotBlank()) unique.add(host.lowercase(Locale.ROOT))
+    }
+    for (raw in managedAddresses) {
+        val (host, _) = LanSyncEngine.parseHostPort(raw, LanSyncEngine.DEFAULT_PORT)
+        if (host.isNotBlank()) unique.add(host.lowercase(Locale.ROOT))
+    }
+    return unique.size
+}
+
+/**
+ * Lightweight, expandable live diagnostics HUD for hybrid Cloud + LAN P2P lock synchronization.
+ * Surfaces real transport health (no false green), deduplicated peer count, last sync timestamp,
+ * active error reasons, ping source/latency, all 3 permission blockers, and direct fix actions.
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -89,22 +112,61 @@ fun SyncDiagnosticsCard(
     onForcePushAll: () -> Unit,
     onFixAccessibility: () -> Unit,
     onFixOverlay: () -> Unit,
+    isSignedIn: Boolean = true,
+    isSyncing: Boolean = false,
+    lastSyncEpochMs: Long = 0L,
+    lastSyncError: String? = null,
+    lanError: String? = null,
+    lastPingTransport: String? = null,
+    lastPingError: String? = null,
+    onFixUsageAccess: () -> Unit = {},
+    onSignInClick: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val tokens = LocalGlassTokens.current
     val isFa = LocalAppLanguage.current == AppLanguage.FA
     val hasBlocker = !accessibilityEnabled || !overlayEnabled || !usageAccessEnabled
-    var expanded by remember { mutableStateOf(hasBlocker) }
+    val activeError = listOfNotNull(
+        lastSyncError?.takeIf { it.isNotBlank() },
+        lanError?.takeIf { it.isNotBlank() },
+        lastPingError?.takeIf { it.isNotBlank() }
+    ).firstOrNull()
+    val enforcedCount = remember(policyAcks) { policyAcks.count { it.state == PolicyAckState.ENFORCED } }
+    val failedCount = remember(policyAcks) { policyAcks.count { it.state == PolicyAckState.FAILED } }
+    val hasRealConnection = cloudOnline || discoveredLanPeerCount > 0
 
-    val enforcedCount = policyAcks.count { it.state == PolicyAckState.ENFORCED }
-    val failedCount = policyAcks.count { it.state == PolicyAckState.FAILED }
+    var expanded by remember(hasBlocker, activeError != null) {
+        mutableStateOf(hasBlocker || activeError != null)
+    }
+
+    val statusColor = when {
+        hasBlocker || failedCount > 0 || activeError != null -> MaterialTheme.colorScheme.error
+        hasRealConnection -> tokens.online
+        lanServerRunning -> MaterialTheme.colorScheme.tertiary
+        else -> MaterialTheme.colorScheme.error
+    }
+
+    val lastSyncText = remember(lastSyncEpochMs, isFa) {
+        if (lastSyncEpochMs <= 0L) null
+        else SimpleDateFormat("HH:mm:ss", Locale.getDefault()).format(Date(lastSyncEpochMs))
+    }
+
+    val pingSourceLabel = when (lastPingTransport) {
+        "LAN" -> if (isFa) "LAN" else "LAN"
+        "CLOUD" -> if (isFa) "ابر" else "Cloud"
+        else -> null
+    }
 
     Surface(
         shape = RoundedCornerShape(FocusRadius.lg),
         color = tokens.glassSurface,
         border = BorderStroke(
             width = 1.dp,
-            color = if (hasBlocker || failedCount > 0) MaterialTheme.colorScheme.error.copy(alpha = 0.45f) else tokens.glassBorder
+            color = if (hasBlocker || failedCount > 0 || activeError != null) {
+                MaterialTheme.colorScheme.error.copy(alpha = 0.45f)
+            } else {
+                tokens.glassBorder
+            }
         ),
         modifier = modifier
             .fillMaxWidth()
@@ -126,16 +188,13 @@ fun SyncDiagnosticsCard(
                     modifier = Modifier
                         .size(38.dp)
                         .clip(CircleShape)
-                        .background(
-                            if (cloudOnline || lanServerRunning || discoveredLanPeerCount > 0) tokens.online.copy(alpha = 0.14f)
-                            else MaterialTheme.colorScheme.error.copy(alpha = 0.12f)
-                        ),
+                        .background(statusColor.copy(alpha = 0.14f)),
                     contentAlignment = Alignment.Center
                 ) {
                     Icon(
                         imageVector = Icons.Rounded.Radar,
                         contentDescription = null,
-                        tint = if (cloudOnline || lanServerRunning || discoveredLanPeerCount > 0) tokens.online else MaterialTheme.colorScheme.error,
+                        tint = statusColor,
                         modifier = Modifier.size(20.dp)
                     )
                 }
@@ -146,26 +205,31 @@ fun SyncDiagnosticsCard(
                         fontWeight = FontWeight.Bold,
                         color = tokens.textPrimary
                     )
-                    val summaryText = when {
-                        isFa -> buildString {
-                            append(if (cloudOnline) "ابر متصل" else "ابر آفلاین")
-                            append(" • ")
-                            append("LAN: $discoveredLanPeerCount")
-                            if (pingLatencyMs != null) append(" • ${pingLatencyMs}ms")
-                            if (enforcedCount > 0) append(" • $enforcedCount قفل‌شده")
+                    val summaryText = buildString {
+                        val cloudLabel = when {
+                            !isSignedIn -> if (isFa) "بدون حساب گوگل" else "Signed out"
+                            isSyncing -> if (isFa) "در حال همگام‌سازی" else "Syncing"
+                            cloudOnline -> if (isFa) "ابر متصل" else "Cloud OK"
+                            else -> if (isFa) "ابر آفلاین" else "Cloud offline"
                         }
-                        else -> buildString {
-                            append(if (cloudOnline) "Cloud OK" else "Cloud offline")
-                            append(" • ")
-                            append("LAN: $discoveredLanPeerCount")
-                            if (pingLatencyMs != null) append(" • ${pingLatencyMs}ms")
-                            if (enforcedCount > 0) append(" • $enforcedCount enforced")
+                        append(cloudLabel)
+                        append(" • ")
+                        append(
+                            if (isFa) "همتای محلی: $discoveredLanPeerCount"
+                            else "LAN peers: $discoveredLanPeerCount"
+                        )
+                        if (pingLatencyMs != null) {
+                            append(" • ${pingLatencyMs}ms")
+                            if (pingSourceLabel != null) append(" ($pingSourceLabel)")
+                        }
+                        if (enforcedCount > 0) {
+                            append(if (isFa) " • $enforcedCount قفل‌شده" else " • $enforcedCount enforced")
                         }
                     }
                     Text(
                         text = summaryText,
                         style = MaterialTheme.typography.labelMedium,
-                        color = if (hasBlocker || failedCount > 0) MaterialTheme.colorScheme.error else tokens.textSecondary,
+                        color = if (hasBlocker || failedCount > 0 || activeError != null) MaterialTheme.colorScheme.error else tokens.textSecondary,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
@@ -177,7 +241,7 @@ fun SyncDiagnosticsCard(
                 )
             }
 
-            AnimatedVisibility(visible = expanded) {
+            if (expanded) {
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -191,20 +255,49 @@ fun SyncDiagnosticsCard(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
-                        DiagPill(
-                            label = if (cloudOnline) (if (isFa) "ابر متصل" else "Cloud Live") else (if (isFa) "ابر آفلاین" else "Cloud Offline"),
-                            icon = if (cloudOnline) Icons.Rounded.CloudDone else Icons.Rounded.CloudOff,
-                            tint = if (cloudOnline) tokens.online else MaterialTheme.colorScheme.error
-                        )
-                        DiagPill(
-                            label = if (lanServerRunning || discoveredLanPeerCount > 0) {
-                                if (isFa) "وای‌فای محلی ($discoveredLanPeerCount همتا)" else "LAN P2P ($discoveredLanPeerCount)"
-                            } else {
-                                if (isFa) "در حال جستجوی LAN..." else "LAN Scanning..."
-                            },
-                            icon = if (lanServerRunning || discoveredLanPeerCount > 0) Icons.Rounded.Wifi else Icons.Rounded.WifiOff,
-                            tint = if (lanServerRunning || discoveredLanPeerCount > 0) tokens.primary else tokens.textSecondary
-                        )
+                        val (cloudPillLabel, cloudPillIcon, cloudPillTint) = when {
+                            !isSignedIn -> Triple(
+                                if (isFa) "وارد نشده (آفلاین)" else "Signed out",
+                                Icons.Rounded.CloudOff,
+                                MaterialTheme.colorScheme.error
+                            )
+                            isSyncing -> Triple(
+                                if (isFa) "در حال همگام‌سازی..." else "Syncing...",
+                                Icons.Rounded.Sync,
+                                tokens.primary
+                            )
+                            cloudOnline -> Triple(
+                                if (isFa) "ابر متصل" else "Cloud Live",
+                                Icons.Rounded.CloudDone,
+                                tokens.online
+                            )
+                            else -> Triple(
+                                if (isFa) "ابر قطع / آفلاین" else "Cloud Offline",
+                                Icons.Rounded.CloudOff,
+                                MaterialTheme.colorScheme.error
+                            )
+                        }
+                        DiagPill(label = cloudPillLabel, icon = cloudPillIcon, tint = cloudPillTint)
+
+                        val (lanLabel, lanIcon, lanTint) = when {
+                            discoveredLanPeerCount > 0 -> Triple(
+                                if (isFa) "وای‌فای محلی ($discoveredLanPeerCount همتا)" else "LAN P2P ($discoveredLanPeerCount)",
+                                Icons.Rounded.Wifi,
+                                tokens.online
+                            )
+                            lanServerRunning -> Triple(
+                                if (isFa) "سرور محلی روشن (بدون همتا)" else "LAN ready (0 peers)",
+                                Icons.Rounded.Wifi,
+                                MaterialTheme.colorScheme.tertiary
+                            )
+                            else -> Triple(
+                                if (isFa) "شبکه محلی خاموش" else "LAN Off",
+                                Icons.Rounded.WifiOff,
+                                tokens.textSecondary
+                            )
+                        }
+                        DiagPill(label = lanLabel, icon = lanIcon, tint = lanTint)
+
                         if (pendingQueueCount > 0) {
                             DiagPill(
                                 label = if (isFa) "$pendingQueueCount در صف آفلاین" else "$pendingQueueCount queued",
@@ -212,10 +305,79 @@ fun SyncDiagnosticsCard(
                                 tint = MaterialTheme.colorScheme.tertiary
                             )
                         }
+                        if (lastSyncText != null) {
+                            DiagPill(
+                                label = if (isFa) "آخرین همگام‌سازی: $lastSyncText" else "Last sync: $lastSyncText",
+                                icon = Icons.Rounded.Schedule,
+                                tint = tokens.textSecondary
+                            )
+                        }
+                        if (pingLatencyMs != null) {
+                            DiagPill(
+                                label = buildString {
+                                    append(if (isFa) "پینگ: ${pingLatencyMs}ms" else "Ping: ${pingLatencyMs}ms")
+                                    if (pingSourceLabel != null) append(" ($pingSourceLabel)")
+                                },
+                                icon = Icons.Rounded.NetworkPing,
+                                tint = tokens.primary
+                            )
+                        }
                     }
 
-                    // Self-check permission blockers
-                    if (!accessibilityEnabled || !overlayEnabled || !usageAccessEnabled) {
+                    // Active real error box (Cloud / LAN / Ping)
+                    if (activeError != null) {
+                        Surface(
+                            shape = RoundedCornerShape(FocusRadius.md),
+                            color = MaterialTheme.colorScheme.error.copy(alpha = 0.08f),
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.28f)),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("diag_active_error_box")
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(10.dp),
+                                verticalAlignment = Alignment.Top,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.ErrorOutline,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.error,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Text(
+                                    text = activeError,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.error
+                                )
+                            }
+                        }
+                    }
+
+                    // Direct sign-in button when cloud is signed out
+                    if (!isSignedIn && onSignInClick != null) {
+                        OutlinedButton(
+                            onClick = onSignInClick,
+                            shape = CircleShape,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(48.dp)
+                                .testTag("diag_sign_in_button")
+                        ) {
+                            Icon(Icons.AutoMirrored.Rounded.Login, contentDescription = null, modifier = Modifier.size(17.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text(
+                                text = if (isFa) "ورود با گوگل برای همگام‌سازی ابری" else "Sign in with Google for Cloud Sync",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+
+                    // Self-check permission blockers (all 3 required permissions)
+                    if (hasBlocker) {
                         Surface(
                             shape = RoundedCornerShape(FocusRadius.md),
                             color = MaterialTheme.colorScheme.error.copy(alpha = 0.08f),
@@ -224,7 +386,7 @@ fun SyncDiagnosticsCard(
                         ) {
                             Column(
                                 modifier = Modifier.padding(10.dp),
-                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
                                 Text(
                                     text = if (isFa) "هشدار: برای اعمال فوری قفل، این مجوزها باید فعال باشند:"
@@ -233,12 +395,14 @@ fun SyncDiagnosticsCard(
                                     fontWeight = FontWeight.Bold,
                                     color = MaterialTheme.colorScheme.error
                                 )
-                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                FlowRow(
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
                                     if (!accessibilityEnabled) {
                                         OutlinedButton(
                                             onClick = onFixAccessibility,
                                             modifier = Modifier
-                                                .weight(1f)
                                                 .height(48.dp)
                                                 .testTag("diag_fix_accessibility")
                                         ) {
@@ -246,8 +410,7 @@ fun SyncDiagnosticsCard(
                                                 text = if (isFa) "فعال‌سازی دسترسی‌پذیری" else "Enable Accessibility",
                                                 style = MaterialTheme.typography.labelSmall,
                                                 fontWeight = FontWeight.Bold,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis
+                                                maxLines = 1
                                             )
                                         }
                                     }
@@ -255,7 +418,6 @@ fun SyncDiagnosticsCard(
                                         OutlinedButton(
                                             onClick = onFixOverlay,
                                             modifier = Modifier
-                                                .weight(1f)
                                                 .height(48.dp)
                                                 .testTag("diag_fix_overlay")
                                         ) {
@@ -263,8 +425,22 @@ fun SyncDiagnosticsCard(
                                                 text = if (isFa) "مجوز نمایش روی برنامه" else "Enable Overlay",
                                                 style = MaterialTheme.typography.labelSmall,
                                                 fontWeight = FontWeight.Bold,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis
+                                                maxLines = 1
+                                            )
+                                        }
+                                    }
+                                    if (!usageAccessEnabled) {
+                                        OutlinedButton(
+                                            onClick = onFixUsageAccess,
+                                            modifier = Modifier
+                                                .height(48.dp)
+                                                .testTag("diag_fix_usage_access")
+                                        ) {
+                                            Text(
+                                                text = if (isFa) "مجوز میزان استفاده" else "Enable Usage Access",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                fontWeight = FontWeight.Bold,
+                                                maxLines = 1
                                             )
                                         }
                                     }
@@ -355,15 +531,22 @@ fun SyncDiagnosticsCard(
                         }
                     }
 
-                    // Recent Live Delivery ACKs
-                    if (policyAcks.isNotEmpty()) {
-                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    // Recent Live Delivery ACKs or helpful empty state
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text(
+                            text = if (isFa) "تأییدیه زنده قفل روی دستگاه‌ها" else "Live per-device lock ACKs",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = tokens.textPrimary
+                        )
+                        if (policyAcks.isEmpty()) {
                             Text(
-                                text = if (isFa) "تأییدیه زنده قفل روی دستگاه‌ها" else "Live per-device lock ACKs",
-                                style = MaterialTheme.typography.labelMedium,
-                                fontWeight = FontWeight.Bold,
-                                color = tokens.textPrimary
+                                text = if (isFa) "هنوز تأییدیه‌ای از دستگاه دیگر دریافت نشده است. پس از اتصال و زدن «ارسال فوری همه» وضعیت هر قانون اینجا نمایش داده می‌شود."
+                                else "No device acknowledgements yet. Connect a peer and tap Force Push All to verify live delivery.",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = tokens.textSecondary
                             )
+                        } else {
                             policyAcks.take(6).forEach { ack ->
                                 AckRow(ack = ack, isFa = isFa)
                             }

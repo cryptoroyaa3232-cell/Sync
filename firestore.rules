@@ -171,7 +171,7 @@ service cloud.firestore {
         isValidString(data.packageId, 1, 150) &&
         data.consumedMinutes is int && data.consumedMinutes >= 0 && data.consumedMinutes <= 10000 &&
         data.consumedLaunches is int && data.consumedLaunches >= 0 && data.consumedLaunches <= 2000 &&
-        (!('deviceUsageMap' in data) || data.deviceUsageMap is map) &&
+        (!('deviceUsageMap' in data) || (data.deviceUsageMap is map && data.deviceUsageMap.size() <= 50)) &&
         isValidTimestamp(data.createdAt) &&
         isValidTimestamp(data.updatedAt);
     }
@@ -288,6 +288,7 @@ service cloud.firestore {
         data.createdAtEpochMs is int && data.createdAtEpochMs >= 0 &&
         data.expiresAtEpochMs is int && data.expiresAtEpochMs > 0 &&
         (!('decidedAtEpochMs' in data) || (data.decidedAtEpochMs is int && data.decidedAtEpochMs >= 0)) &&
+        (!('decidedAt' in data) || isValidTimestamp(data.decidedAt)) &&
         isOptionalString(data, 'decidedByUid', 128) &&
         isOptionalString(data, 'decidedByDeviceId', 128) &&
         isOptionalString(data, 'decisionNote', 240) &&
@@ -362,6 +363,16 @@ service cloud.firestore {
         isValidTimestamp(data.updatedAt);
     }
 
+    function isValidExtensionState(data) {
+      return isValidString(data.weekKey, 0, 16) &&
+        data.weeklyLimits is map && data.weeklyLimits.size() <= 10 &&
+        data.lastEditedEpochMs is int && data.lastEditedEpochMs >= 0 &&
+        data.usedThisWeek is map && data.usedThisWeek.size() <= 10 &&
+        isValidString(data.activeExtensionsJson, 2, 12000) &&
+        isValidString(data.oneTimeUsedJson, 2, 8000) &&
+        isValidTimestamp(data.updatedAt);
+    }
+
     // ------------------------------------------------------------------
     // Short-lived single-use Pairing Tokens (NO list allowed — anti-brute-force)
     // ------------------------------------------------------------------
@@ -372,6 +383,7 @@ service cloud.firestore {
         isValidPairingToken(incoming(), code) &&
         incoming().createdByUid == request.auth.uid &&
         incoming().used == false &&
+        incoming().expiresAtEpochMs <= request.time.toMillis() + 86400000 &&
         isHouseholdManager(incoming().householdId);
       allow update: if isSignedIn() &&
         existing().used == false &&
@@ -502,7 +514,11 @@ service cloud.firestore {
 
       match /policyAcks/{ackId} {
         allow list, get: if isHouseholdMember(householdId);
-        allow create, update: if isHouseholdMember(householdId) && isValidId(ackId) && isValidPolicyAck(incoming());
+        allow create, update: if isHouseholdMember(householdId) && isValidId(ackId) &&
+          isValidPolicyAck(incoming()) &&
+          (isHouseholdManager(householdId) ||
+            (exists(/databases/$(database)/documents/households/$(householdId)/devices/$(incoming().deviceId)) &&
+              get(/databases/$(database)/documents/households/$(householdId)/devices/$(incoming().deviceId)).data.ownerUid == request.auth.uid));
         allow delete: if isHouseholdManager(householdId) && isValidId(ackId);
       }
 
@@ -536,11 +552,15 @@ service cloud.firestore {
               get(/databases/$(database)/documents/households/$(householdId)/devices/$(incoming().targetDeviceId)).data.ownerUid == request.auth.uid));
         allow update: if isHouseholdMember(householdId) && isValidId(commandId) &&
           isValidRemoteCommand(incoming()) &&
+          !(existing().status in ['EXECUTED', 'FAILED', 'EXPIRED']) &&
           incoming().createdAt == existing().createdAt &&
           incoming().signatureHash == existing().signatureHash &&
           incoming().commandType == existing().commandType &&
           incoming().payload == existing().payload &&
           incoming().targetDeviceId == existing().targetDeviceId &&
+          (isHouseholdManager(householdId) ||
+            (exists(/databases/$(database)/documents/households/$(householdId)/devices/$(existing().targetDeviceId)) &&
+              get(/databases/$(database)/documents/households/$(householdId)/devices/$(existing().targetDeviceId)).data.ownerUid == request.auth.uid)) &&
           incoming().diff(existing()).affectedKeys().hasOnly(['status', 'failureReason', 'executedAtEpochMs', 'updatedAt']);
         allow delete: if isHouseholdManager(householdId) && isValidId(commandId);
       }
@@ -649,8 +669,20 @@ service cloud.firestore {
         allow list, get: if isHouseholdMember(householdId);
         allow create, update: if isHouseholdMember(householdId) && isValidId(deviceId) &&
           isValidDeviceHealth(incoming()) &&
-          incoming().householdId == householdId;
+          incoming().householdId == householdId &&
+          (isHouseholdManager(householdId) ||
+            (exists(/databases/$(database)/documents/households/$(householdId)/devices/$(deviceId)) &&
+              get(/databases/$(database)/documents/households/$(householdId)/devices/$(deviceId)).data.ownerUid == request.auth.uid));
         allow delete: if isHouseholdManager(householdId) && isValidId(deviceId);
+      }
+
+      // Synced weekly extension quotas, active grants, and quota caps
+      match /extensionState/{docId} {
+        allow list, get: if isHouseholdMember(householdId);
+        allow create, update: if isHouseholdMember(householdId) &&
+          docId == 'current' &&
+          isValidExtensionState(incoming());
+        allow delete: if isHouseholdManager(householdId) && isValidId(docId);
       }
     }
 
@@ -734,6 +766,13 @@ service cloud.firestore {
         allow list, get, delete: if isOwner(userId) && isValidId(recId);
         allow create: if isOwner(userId) && isValidId(recId) && isValidRecommendation(incoming());
         allow update: if isOwner(userId) && isValidId(recId) && isValidRecommendation(incoming()) && incoming().createdAt == existing().createdAt;
+      }
+
+      match /extensionState/{docId} {
+        allow list, get, delete: if isOwner(userId) && isValidId(docId);
+        allow create, update: if isOwner(userId) &&
+          docId == 'current' &&
+          isValidExtensionState(incoming());
       }
     }
   }

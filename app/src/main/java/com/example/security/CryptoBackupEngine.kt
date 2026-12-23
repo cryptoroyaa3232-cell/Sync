@@ -37,6 +37,19 @@ object CryptoBackupEngine {
     private const val PBKDF2_ALGO = "PBKDF2WithHmacSHA256"
     private const val KEYSTORE_ALIAS = "sync_backup_local_key_v1"
     const val MIN_PASSWORD_LENGTH = 8
+    const val MIN_PBKDF2_ITERATIONS = 10_000
+    const val MAX_PBKDF2_ITERATIONS = 600_000
+    const val MAX_BACKUP_BYTES = 10 * 1024 * 1024 // 10 MB
+
+    private fun buildEnvelopeAad(
+        schemaVersion: Int,
+        kdf: String,
+        iterations: Int,
+        includedSections: List<String>
+    ): ByteArray {
+        val meta = "$schemaVersion|$kdf|$iterations|${includedSections.sorted().joinToString(",")}"
+        return meta.toByteArray(Charsets.UTF_8)
+    }
 
     private val FORBIDDEN_SENSITIVE_KEY_TOKENS = listOf(
         "token", "secret", "password", "pinhash", "pin_hash", "pairingcode",
@@ -148,11 +161,19 @@ object CryptoBackupEngine {
     }
 
     fun deriveAesKey(password: CharArray, salt: ByteArray, iterations: Int): SecretKey {
+        require(iterations in MIN_PBKDF2_ITERATIONS..MAX_PBKDF2_ITERATIONS) { "Unsupported KDF iteration count" }
         val spec = PBEKeySpec(password, salt, iterations, KEY_BITS)
         val factory = SecretKeyFactory.getInstance(PBKDF2_ALGO)
-        val keyBytes = factory.generateSecret(spec).encoded
-        spec.clearPassword()
-        return SecretKeySpec(keyBytes, "AES")
+        val keyBytes = try {
+            factory.generateSecret(spec).encoded
+        } finally {
+            spec.clearPassword()
+        }
+        return try {
+            SecretKeySpec(keyBytes, "AES")
+        } finally {
+            keyBytes.fill(0)
+        }
     }
 
     fun encryptPortable(
@@ -166,30 +187,42 @@ object CryptoBackupEngine {
     ): Result<String> {
         validatePasswordStrength(password).getOrElse { return Result.failure(it) }
         return runCatching {
+            val safeIterations = iterations.coerceIn(MIN_PBKDF2_ITERATIONS, MAX_PBKDF2_ITERATIONS)
             val sanitized = redactSensitiveFields(rawPayload)
             val plaintext = sanitized.toString().toByteArray(Charsets.UTF_8)
+            require(plaintext.size <= MAX_BACKUP_BYTES) { "Backup payload exceeds maximum allowed size" }
 
             val rng = SecureRandom()
             val salt = ByteArray(SALT_BYTES).also(rng::nextBytes)
             val iv = ByteArray(GCM_IV_BYTES).also(rng::nextBytes)
-            val key = deriveAesKey(password, salt, iterations)
+            val pwCopy = password.copyOf()
+            val key = try {
+                deriveAesKey(pwCopy, salt, safeIterations)
+            } finally {
+                pwCopy.fill('\u0000')
+            }
+
+            val sectionNames = includedSections.map { it.name }
+            val schema = BackupEnvelope.CURRENT_SCHEMA_VERSION
+            val kdfName = BackupKdfMode.PBKDF2_HMAC_SHA256.name
 
             val cipher = Cipher.getInstance(AES_GCM)
             cipher.init(Cipher.ENCRYPT_MODE, key, GCMParameterSpec(GCM_TAG_BITS, iv))
+            cipher.updateAAD(buildEnvelopeAad(schema, kdfName, safeIterations, sectionNames))
             val ciphertext = cipher.doFinal(plaintext)
 
             val enc = Base64.getEncoder()
             val envelope = BackupEnvelope(
-                schemaVersion = BackupEnvelope.CURRENT_SCHEMA_VERSION,
+                schemaVersion = schema,
                 cryptoAlgorithm = "AES-256-GCM",
-                kdf = BackupKdfMode.PBKDF2_HMAC_SHA256.name,
-                iterations = iterations,
+                kdf = kdfName,
+                iterations = safeIterations,
                 saltB64 = enc.encodeToString(salt),
                 ivB64 = enc.encodeToString(iv),
                 ciphertextB64 = enc.encodeToString(ciphertext),
                 exportedAtEpochMs = nowEpochMs,
                 appVersion = appVersion,
-                includedSections = includedSections.map { it.name },
+                includedSections = sectionNames,
                 sourceHouseholdHint = sourceHouseholdHint.take(40)
             )
             serializeEnvelope(envelope)
@@ -262,18 +295,32 @@ object CryptoBackupEngine {
         password: CharArray? = null,
         provider: KeystoreCipherProvider = AndroidKeystoreCipherProvider
     ): Result<DecryptedBackup> = runCatching {
+        require(rawText.length <= (MAX_BACKUP_BYTES * 4L) / 3L + 8192L) { "Backup file too large" }
         val env = parseEnvelope(rawText).getOrThrow()
         val dec = Base64.getDecoder()
         val iv = dec.decode(env.ivB64)
+        require(iv.size == GCM_IV_BYTES) { "Invalid IV length" }
         val ciphertext = dec.decode(env.ciphertextB64)
+        require(ciphertext.size >= GCM_TAG_BITS / 8 && ciphertext.size <= MAX_BACKUP_BYTES) { "Invalid ciphertext size" }
         val plaintextBytes = when (env.kdf) {
             BackupKdfMode.PBKDF2_HMAC_SHA256.name -> {
                 require(password != null && password.isNotEmpty()) { "Password required to decrypt portable backup" }
-                require(env.saltB64.isNotBlank() && env.iterations >= 10_000) { "Invalid KDF parameters" }
+                require(env.saltB64.isNotBlank() && env.iterations in MIN_PBKDF2_ITERATIONS..MAX_PBKDF2_ITERATIONS) {
+                    "Invalid KDF parameters"
+                }
                 val salt = dec.decode(env.saltB64)
-                val key = deriveAesKey(password, salt, env.iterations)
+                require(salt.size >= SALT_BYTES) { "Invalid salt length" }
+                val pwCopy = password.copyOf()
+                val key = try {
+                    deriveAesKey(pwCopy, salt, env.iterations)
+                } finally {
+                    pwCopy.fill('\u0000')
+                }
                 val cipher = Cipher.getInstance(AES_GCM)
                 cipher.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(GCM_TAG_BITS, iv))
+                if (env.schemaVersion >= 2) {
+                    cipher.updateAAD(buildEnvelopeAad(env.schemaVersion, env.kdf, env.iterations, env.includedSections))
+                }
                 cipher.doFinal(ciphertext)
             }
             BackupKdfMode.ANDROID_KEYSTORE.name -> {

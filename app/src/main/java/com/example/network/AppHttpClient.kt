@@ -1,12 +1,13 @@
 package com.example.network
 
 import okhttp3.ConnectionPool
+import okhttp3.ConnectionSpec
 import okhttp3.Dispatcher
 import okhttp3.OkHttpClient
 import java.util.concurrent.TimeUnit
 
 /**
- * Single shared lightweight OkHttpClient pool across LAN sync, Gemini, and update checks.
+ * Single shared lightweight OkHttpClient pool across external HTTPS calls (Gemini, update checks).
  * Sharing one Dispatcher and ConnectionPool minimizes idle threads and RAM overhead.
  */
 object AppHttpClient {
@@ -21,10 +22,13 @@ object AppHttpClient {
         timeUnit = TimeUnit.SECONDS
     )
 
+    private val tlsOnlySpecs = listOf(ConnectionSpec.MODERN_TLS, ConnectionSpec.COMPATIBLE_TLS)
+
     val base: OkHttpClient by lazy {
         OkHttpClient.Builder()
             .dispatcher(sharedDispatcher)
             .connectionPool(sharedConnectionPool)
+            .connectionSpecs(tlsOnlySpecs)
             .connectTimeout(10, TimeUnit.SECONDS)
             .readTimeout(15, TimeUnit.SECONDS)
             .writeTimeout(15, TimeUnit.SECONDS)

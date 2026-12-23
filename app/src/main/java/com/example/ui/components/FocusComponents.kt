@@ -123,7 +123,7 @@ fun FocusCard(
 ) {
     if (containerColor != Color.Unspecified && glassTier == GlassTier.NONE) {
         val tokens = LocalGlassTokens.current
-        val shape = RoundedCornerShape(cornerRadius)
+        val shape = remember(cornerRadius) { RoundedCornerShape(cornerRadius) }
         val reduceMotion = LocalReduceMotion.current
         val borderColor = accentBorderColor ?: tokens.glassBorder
         val baseMod = if (onClick != null) {
@@ -174,7 +174,7 @@ fun FocusGroupCard(
     content: @Composable ColumnScope.() -> Unit
 ) {
     val tokens = LocalGlassTokens.current
-    val shape = RoundedCornerShape(cornerRadius)
+    val shape = remember(cornerRadius) { RoundedCornerShape(cornerRadius) }
     val bgColor = if (containerColor != Color.Unspecified) containerColor else tokens.glassSurface
     Column(
         modifier = modifier
@@ -293,7 +293,7 @@ fun FocusToggleSwitch(
         modifier = modifier
             .minimumInteractiveComponentSize()
             .focusable(enabled = enabled, interactionSource = interactionSource)
-            .clip(RoundedCornerShape(999.dp))
+            .clip(CircleShape)
             .clickable(
                 enabled = enabled,
                 interactionSource = interactionSource,
@@ -314,18 +314,21 @@ fun FocusToggleSwitch(
                 .width(48.dp)
                 .height(28.dp)
                 .then(
-                    if (isFocused) Modifier.border(2.dp, tokens.primary, RoundedCornerShape(999.dp))
+                    if (isFocused) Modifier.border(2.dp, tokens.primary, CircleShape)
                     else Modifier
                 )
-                .clip(RoundedCornerShape(999.dp))
+                .clip(CircleShape)
                 .background(trackColor),
-            contentAlignment = if (layoutDirection == LayoutDirection.Rtl) Alignment.CenterStart else Alignment.CenterStart
+            contentAlignment = Alignment.CenterStart
         ) {
+            val rtlSign = if (layoutDirection == LayoutDirection.Rtl) -1f else 1f
             Box(
                 modifier = Modifier
-                    .offset(x = thumbOffsetX)
+                    .graphicsLayer {
+                        translationX = thumbOffsetX.toPx() * rtlSign
+                    }
                     .size(22.dp)
-                    .shadow(2.dp, CircleShape, ambientColor = Color.Black.copy(alpha = 0.18f))
+                    .border(0.5.dp, Color.Black.copy(alpha = 0.14f), CircleShape)
                     .clip(CircleShape)
                     .background(Color.White)
             )
@@ -342,10 +345,11 @@ fun FocusIconBadge(
     iconSize: Dp = 20.dp,
     cornerRadius: Dp = FocusRadius.sm
 ) {
+    val badgeShape = remember(cornerRadius) { RoundedCornerShape(cornerRadius) }
     Box(
         modifier = modifier
             .size(size)
-            .clip(RoundedCornerShape(cornerRadius))
+            .clip(badgeShape)
             .background(tint.copy(alpha = 0.14f)),
         contentAlignment = Alignment.Center
     ) {
@@ -849,7 +853,8 @@ fun FocusBarChart(
             }
         }
 
-        val barShape = RoundedCornerShape(topStart = 999.dp, topEnd = 999.dp, bottomStart = 6.dp, bottomEnd = 6.dp)
+        val barShape = remember { RoundedCornerShape(topStart = 999.dp, topEnd = 999.dp, bottomStart = 6.dp, bottomEnd = 6.dp) }
+        val barHitShape = remember { RoundedCornerShape(10.dp) }
         val idleColor = barColor.copy(alpha = 0.72f)
         val selectedColor = tokens.primary
 
@@ -875,7 +880,7 @@ fun FocusBarChart(
                         .weight(1f)
                         .fillMaxHeight()
                         .minimumInteractiveComponentSize()
-                        .clip(RoundedCornerShape(10.dp))
+                        .clip(barHitShape)
                         .clickable(
                             role = Role.Button,
                             onClick = {
@@ -934,8 +939,8 @@ fun FocusBarChart(
     }
 }
 
-private val AppIconCache = LruCache<String, ImageBitmap>(160)
-private val MissingAppIcons = LruCache<String, Boolean>(256)
+private val AppIconCache = LruCache<String, ImageBitmap>(80)
+private val MissingAppIcons = LruCache<String, Boolean>(128)
 private val CachedAppIconShape = RoundedCornerShape(FocusRadius.sm)
 
 private val IconFallbackBrushes = listOf(
@@ -969,7 +974,7 @@ fun FocusAppIcon(
             val loaded = withContext(Dispatchers.IO) {
                 AppIconCache.get(packageId) ?: runCatching {
                     val bmp = context.packageManager.getApplicationIcon(packageId)
-                        .toBitmap(96, 96)
+                        .toBitmap(64, 64)
                         .asImageBitmap()
                     AppIconCache.put(packageId, bmp)
                     bmp

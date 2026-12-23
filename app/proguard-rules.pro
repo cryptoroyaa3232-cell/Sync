@@ -1,5 +1,14 @@
-# Preserve line numbers and annotations for diagnostics & reflection
--keepattributes *Annotation*,Signature,InnerClasses,EnclosingMethod,SourceFile,LineNumberTable
+# Rename source file attribute to remove local file names from stack traces while preserving annotations & generics
+-renamesourcefileattribute SourceFile
+-keepattributes *Annotation*,Signature,InnerClasses,EnclosingMethod,LineNumberTable
+
+# Strip verbose, debug, and info logs in release builds
+-assumenosideeffects class android.util.Log {
+    public static int v(...);
+    public static int d(...);
+    public static int i(...);
+    public static boolean isLoggable(java.lang.String, int);
+}
 
 # Keep @Keep annotated classes and members (Firestore data models, etc.)
 -keep @androidx.annotation.Keep class * { *; }
@@ -7,21 +16,22 @@
     @androidx.annotation.Keep *;
 }
 
-# Keep Firestore models used with toObject() / serialization
+# Keep Firestore models annotated with @IgnoreExtraProperties for reflection deserialization
 -keep @com.google.firebase.firestore.IgnoreExtraProperties class * { *; }
--keep class com.example.data.model.** { *; }
 
 # Keep Room entities, DAOs, and generated database classes
 -keep class * extends androidx.room.RoomDatabase { *; }
 -keep @androidx.room.Entity class * { *; }
 -keep @androidx.room.Dao interface * { *; }
--keep class com.example.data.local.** { *; }
 
-# Keep Android enforcement components (AccessibilityService, DeviceAdmin, BroadcastReceivers, Services)
+# Keep Android manifest components (Services, DeviceAdmin, BroadcastReceivers, Widget, Tile, Shield Activity)
+-keep public class com.example.enforcement.BlockShieldActivity { *; }
 -keep public class com.example.enforcement.** extends android.app.Service { *; }
 -keep public class com.example.enforcement.** extends android.app.admin.DeviceAdminReceiver { *; }
 -keep public class com.example.enforcement.** extends android.content.BroadcastReceiver { *; }
 -keep public class com.example.enforcement.** extends android.accessibilityservice.AccessibilityService { *; }
+-keep public class com.example.widget.SharedTimeWidgetProvider { *; }
+-keep public class com.example.widget.SharedTimeTileService { *; }
 
 # Firebase & Google Play Services / Credential Manager
 -dontwarn com.google.firebase.**

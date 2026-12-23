@@ -327,7 +327,7 @@ data class BackupEnvelope(
     val sourceHouseholdHint: String = ""
 ) {
     companion object {
-        const val CURRENT_SCHEMA_VERSION = 1
-        const val DEFAULT_PBKDF2_ITERATIONS = 120_000
+        const val CURRENT_SCHEMA_VERSION = 2
+        const val DEFAULT_PBKDF2_ITERATIONS = 210_000
     }
 }

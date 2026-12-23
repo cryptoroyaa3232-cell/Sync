@@ -60,6 +60,8 @@ import androidx.credentials.CredentialManager
 import androidx.credentials.CustomCredential
 import androidx.credentials.GetCredentialRequest
 import androidx.credentials.exceptions.GetCredentialCancellationException
+import androidx.credentials.exceptions.GetCredentialProviderConfigurationException
+import androidx.credentials.exceptions.GetCredentialUnsupportedException
 import androidx.credentials.exceptions.NoCredentialException
 import com.example.R
 import com.example.data.model.AppLanguage
@@ -80,7 +82,9 @@ import com.google.firebase.auth.GoogleAuthProvider
 import com.google.firebase.auth.auth
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.tasks.await
 import kotlinx.coroutines.withContext
@@ -93,6 +97,78 @@ tailrec fun Context?.findActivity(): Activity? = when (this) {
 
 private fun resolveWebClientId(context: Context): String =
     context.getString(R.string.default_web_client_id)
+
+private var activeCredentialJob: Job? = null
+
+internal fun classifyGoogleSignInError(
+    rawMessage: String,
+    isCancellation: Boolean,
+    elapsedMs: Long,
+    isFa: Boolean
+): String {
+    val msg = rawMessage.trim()
+    return when {
+        msg.contains("Error 403", ignoreCase = true) ||
+            msg.contains("Json conversion failed", ignoreCase = true) ||
+            msg.contains("<!DOCTYPE html", ignoreCase = true) -> {
+            if (isFa) {
+                "سرویس ورود گوگل پاسخ 403 (محدودیت شبکه/IP) برگرداند. لطفاً با اینترنت آزاد یا VPN معتبر دوباره تلاش کنید یا با حالت آفلاین ادامه دهید."
+            } else {
+                "Google Auth returned HTTP 403 (network/region restriction). Please try a clean network or VPN, or continue offline."
+            }
+        }
+        msg.contains("28436") ||
+            msg.contains("temporarily blocked", ignoreCase = true) ||
+            msg.contains("caller has been blocked", ignoreCase = true) -> {
+            if (isFa) {
+                "گوگل پلی به‌دلیل تلاش‌های متوالی، ورود را موقتاً محدود کرده است (خطای 28436). لطفاً چند دقیقه صبر کنید و دوباره امتحان کنید."
+            } else {
+                "Google Play Services temporarily blocked sign-in after repeated prompts (28436). Please wait a few minutes and try again."
+            }
+        }
+        msg.contains("DEVELOPER_ERROR", ignoreCase = true) ||
+            msg.contains(": 10") ||
+            msg.contains("28444") ||
+            msg.contains("28433") ||
+            msg.contains("mismatch", ignoreCase = true) -> {
+            if (isFa) {
+                "عدم تطابق امضای APK با فایربیس (SHA-1). اثرانگشت امضای این نسخه در پنل فایربیس ثبت نشده است؛ برای ورود با گوگل آن را ثبت کنید یا فعلاً آفلاین ادامه دهید."
+            } else {
+                "Google Sign-In signature mismatch (SHA-1 not registered for this APK signing key). Register this build's SHA-1 in Firebase or continue offline."
+            }
+        }
+        msg.contains("no provider", ignoreCase = true) ||
+            msg.contains("unsupported", ignoreCase = true) ||
+            msg.contains("not available", ignoreCase = true) ||
+            msg.contains("play services", ignoreCase = true) -> {
+            if (isFa) {
+                "سرویس‌های گوگل پلی روی این دستگاه در دسترس یا به‌روز نیستند. آن را به‌روزرسانی کنید یا از حالت آفلاین استفاده کنید."
+            } else {
+                "Google Play Services is unavailable or outdated on this device. Update it or continue offline."
+            }
+        }
+        msg.contains("NETWORK_ERROR", ignoreCase = true) ||
+            msg.contains("Unable to resolve host", ignoreCase = true) ||
+            msg.contains("timeout", ignoreCase = true) -> {
+            if (isFa) {
+                "خطای شبکه هنگام اتصال به سرورهای گوگل. اینترنت یا DNS دستگاه را بررسی کنید."
+            } else {
+                "Network error while contacting Google servers. Check your internet connection or DNS."
+            }
+        }
+        isCancellation && elapsedMs < 900L -> {
+            if (isFa) {
+                "پنجره انتخاب حساب گوگل توسط سیستم فوراً بسته شد. احتمالاً اثرانگشت امضای APK (SHA-1) در فایربیس ثبت نشده یا سرویس‌های گوگل پلی روی این گوشی محدود/قدیمی است."
+            } else {
+                "Google account picker was closed immediately by the system. This usually means the APK's SHA-1 isn't registered in Firebase or Google Play Services rejected the prompt."
+            }
+        }
+        isCancellation -> {
+            if (isFa) "ورود لغو شد. برای ادامه یک حساب انتخاب کنید." else "Sign-in cancelled. Choose an account to continue."
+        }
+        else -> msg.ifBlank { if (isFa) "ورود با گوگل ناموفق بود." else "Sign in failed." }
+    }
+}
 
 fun attemptAutoSignIn(
     context: Context,
@@ -107,6 +183,9 @@ fun attemptAutoSignIn(
     }
     if (Firebase.auth.currentUser != null) {
         onAuthSuccess()
+        return
+    }
+    if (activeCredentialJob?.isActive == true) {
         return
     }
     val activity = context.findActivity() ?: run {
@@ -127,7 +206,7 @@ fun attemptAutoSignIn(
         .addCredentialOption(googleIdOption)
         .build()
 
-    scope.launch {
+    activeCredentialJob = scope.launch {
         try {
             val cred = credentialManager.getCredential(activity, request).credential
             if (cred is CustomCredential && cred.type == TYPE_GOOGLE_ID_TOKEN_CREDENTIAL) {
@@ -150,59 +229,130 @@ fun onGoogleSignInClicked(
     credentialManager: CredentialManager,
     scope: CoroutineScope,
     noCredentialsMessage: String,
+    isFa: Boolean = true,
     onAuthSuccess: () -> Unit,
     onAuthError: (String) -> Unit,
-    onAuthCancelled: () -> Unit
+    onAuthCancelled: (String?) -> Unit
 ) {
     val activity = context.findActivity() ?: run {
-        onAuthError("Unable to launch Google Sign-In without an Activity context")
+        onAuthError(if (isFa) "اجرای ورود با گوگل ممکن نیست." else "Unable to launch Google Sign-In without an Activity context")
         return
     }
     if (FirebaseApp.getApps(context).isEmpty()) {
-        onAuthError("Firebase is not configured (missing google-services.json). Continue offline or add google-services.json to enable Google Sign-In.")
+        onAuthError(if (isFa) "تنظیمات فایربیس یافت نشد. فعلاً با حالت آفلاین ادامه دهید." else "Firebase is not configured (missing google-services.json). Continue offline.")
         return
     }
     val clientId = resolveWebClientId(context)
     if (clientId.isBlank()) {
-        onAuthError("Google Sign-In is not configured: add google-services.json or the Firebase Web OAuth client ID.")
+        onAuthError(if (isFa) "شناسه ورود گوگل تنظیم نشده است." else "Google Sign-In is not configured: missing Web OAuth client ID.")
         return
     }
-    val signInOption = GetSignInWithGoogleOption.Builder(serverClientId = clientId)
-        .build()
-    val request = GetCredentialRequest.Builder()
-        .addCredentialOption(signInOption)
-        .build()
 
-    scope.launch {
-        try {
-            val cred = credentialManager.getCredential(activity, request).credential
-            if (cred is CustomCredential && cred.type == TYPE_GOOGLE_ID_TOKEN_CREDENTIAL) {
+    // Cancel any overlapping auto-sign-in attempt so CredentialManager does not abort our manual click.
+    val hadActiveRequest = activeCredentialJob?.isActive == true
+    activeCredentialJob?.cancel()
+
+    activeCredentialJob = scope.launch {
+        if (hadActiveRequest) {
+            delay(150L)
+        }
+        val primaryOption = GetSignInWithGoogleOption.Builder(serverClientId = clientId).build()
+        val primaryRequest = GetCredentialRequest.Builder()
+            .addCredentialOption(primaryOption)
+            .build()
+
+        val attemptStart = System.currentTimeMillis()
+        var lastError: Exception? = null
+        var lastElapsed = 0L
+        var lastWasCancel = false
+
+        suspend fun finishWithCredential(cred: androidx.credentials.Credential): Boolean {
+            return if (cred is CustomCredential && cred.type == TYPE_GOOGLE_ID_TOKEN_CREDENTIAL) {
                 val token = GoogleIdTokenCredential.createFrom(cred.data).idToken
                 Firebase.auth.signInWithCredential(GoogleAuthProvider.getCredential(token, null)).await()
                 onAuthSuccess()
+                true
             } else {
-                onAuthError("Unexpected credential type")
+                onAuthError(if (isFa) "نوع اعتبارنامه‌ی دریافتی نامعتبر است." else "Unexpected credential type")
+                true
             }
-        } catch (e: NoCredentialException) {
-            Log.w("Auth", "No Google credentials available in Credential Manager: ${e.message}", e)
-            onAuthError(noCredentialsMessage)
+        }
+
+        val shouldFallback: Boolean = try {
+            val cred = credentialManager.getCredential(activity, primaryRequest).credential
+            finishWithCredential(cred)
+            false
         } catch (e: GetCredentialCancellationException) {
-            Log.w("Auth", "Google account selection was cancelled by Credential Manager: ${e.message}", e)
-            onAuthCancelled()
+            lastElapsed = System.currentTimeMillis() - attemptStart
+            lastError = e
+            lastWasCancel = true
+            // Immediate cancellation before the account picker could be displayed -> retry once with GetGoogleIdOption
+            lastElapsed < 1_200L
+        } catch (e: NoCredentialException) {
+            lastElapsed = System.currentTimeMillis() - attemptStart
+            lastError = e
+            true
+        } catch (e: GetCredentialUnsupportedException) {
+            lastElapsed = System.currentTimeMillis() - attemptStart
+            lastError = e
+            true
+        } catch (e: GetCredentialProviderConfigurationException) {
+            lastElapsed = System.currentTimeMillis() - attemptStart
+            lastError = e
+            true
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            Log.e("Auth", "Google Sign-In failed", e)
-            val rawMsg = e.localizedMessage ?: e.message.orEmpty()
-            val formatted = when {
-                rawMsg.contains("Error 403", ignoreCase = true) ||
-                    rawMsg.contains("Json conversion failed", ignoreCase = true) ||
-                    rawMsg.contains("<!DOCTYPE html", ignoreCase = true) -> {
-                    "AUTH_HTTP_403_HTML"
-                }
-                else -> rawMsg.ifBlank { "Sign in failed" }
+            Log.e("Auth", "Primary Google Sign-In failed", e)
+            lastElapsed = System.currentTimeMillis() - attemptStart
+            lastError = e
+            false
+        }
+
+        if (shouldFallback) {
+            val fallbackOption = GetGoogleIdOption.Builder()
+                .setFilterByAuthorizedAccounts(false)
+                .setServerClientId(clientId)
+                .setAutoSelectEnabled(false)
+                .build()
+            val fallbackRequest = GetCredentialRequest.Builder()
+                .addCredentialOption(fallbackOption)
+                .build()
+            val fallbackStart = System.currentTimeMillis()
+            try {
+                val cred = credentialManager.getCredential(activity, fallbackRequest).credential
+                finishWithCredential(cred)
+                return@launch
+            } catch (e: NoCredentialException) {
+                Log.w("Auth", "No Google credentials available in fallback: ${e.message}")
+                onAuthError(noCredentialsMessage)
+                return@launch
+            } catch (e: GetCredentialCancellationException) {
+                lastElapsed = System.currentTimeMillis() - fallbackStart
+                lastError = e
+                lastWasCancel = true
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.e("Auth", "Fallback Google Sign-In failed", e)
+                lastElapsed = System.currentTimeMillis() - fallbackStart
+                lastError = e
+                lastWasCancel = false
             }
-            onAuthError(formatted)
+        }
+
+        val err = lastError
+        if (err != null) {
+            val raw = err.localizedMessage ?: err.message.orEmpty()
+            Log.w("Auth", "Google Sign-In did not complete (cancel=$lastWasCancel, elapsed=${lastElapsed}ms): $raw")
+            val classified = classifyGoogleSignInError(raw, isCancellation = lastWasCancel, elapsedMs = lastElapsed, isFa = isFa)
+            if (lastWasCancel && lastElapsed >= 900L && raw.isBlank()) {
+                onAuthCancelled(classified)
+            } else if (lastWasCancel) {
+                onAuthCancelled(classified)
+            } else {
+                onAuthError(classified)
+            }
         }
     }
 }
@@ -243,15 +393,7 @@ fun AuthScreen(
     var isLoading by remember { mutableStateOf(false) }
     var errorText by remember { mutableStateOf<String?>(null) }
 
-    LaunchedEffect(Unit) {
-        attemptAutoSignIn(
-            context = context,
-            credentialManager = credentialManager,
-            scope = scope,
-            onAuthSuccess = onAuthSuccess,
-            onUnauthenticated = {}
-        )
-    }
+    // Auto sign-in runs once at app startup in MainActivity to avoid colliding with manual taps.
 
     val glowColor = tokens.ambientPrimary
 
@@ -366,25 +508,18 @@ fun AuthScreen(
                                     } else {
                                         "No Google account is available on this device, or the app signing key isn't registered yet. Add a Google account in device Settings or continue offline."
                                     },
+                                    isFa = isFa,
                                     onAuthSuccess = {
                                         isLoading = false
                                         onAuthSuccess()
                                     },
                                     onAuthError = { msg ->
                                         isLoading = false
-                                        errorText = if (msg == "AUTH_HTTP_403_HTML") {
-                                            if (isFa) {
-                                                "سرویس ورود گوگل پاسخ 403 (محدودیت شبکه/IP) برگرداند. تنظیمات Firebase پروژه سالم است؛ لطفاً با یک VPN معتبر (خارج از ایران) و بدون DNS تغییریافته دوباره تلاش کنید یا روی «ادامه در حالت آفلاین» بزنید."
-                                            } else {
-                                                "Google Auth returned HTTP 403 (network/region restriction). Firebase configuration is valid; please try a clean network or VPN, or tap Continue Offline."
-                                            }
-                                        } else {
-                                            msg
-                                        }
+                                        errorText = msg
                                     },
-                                    onAuthCancelled = {
+                                    onAuthCancelled = { detail ->
                                         isLoading = false
-                                        errorText = strings.authCancelled
+                                        errorText = detail ?: strings.authCancelled
                                     }
                                 )
                             },

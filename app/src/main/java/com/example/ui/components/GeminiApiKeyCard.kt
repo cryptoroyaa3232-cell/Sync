@@ -100,6 +100,7 @@ fun GeminiApiKeyCard(
 ) {
     val tokens = LocalGlassTokens.current
     val isFa = LocalAppLanguage.current == AppLanguage.FA
+    SensitiveScreenGuard()
     var keyDraft by remember(savedApiKey) { mutableStateOf(savedApiKey) }
     var modelDraft by remember(savedModel) { mutableStateOf(savedModel.ifBlank { GeminiAgentController.DEFAULT_MODEL }) }
     var showKey by remember { mutableStateOf(false) }

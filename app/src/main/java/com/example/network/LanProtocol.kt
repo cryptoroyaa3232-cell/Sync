@@ -1,11 +1,13 @@
 package com.example.network
 
+import com.example.data.local.ExtensionQuotaStore
 import com.example.data.model.AppCategory
 import com.example.data.model.AppPolicy
 import com.example.data.model.CommandType
 import com.example.data.model.DeviceRecord
 import com.example.data.model.DeviceRole
 import com.example.data.model.DeviceStatus
+import com.example.data.model.ExtensionQuotaState
 import com.example.data.model.PolicyAckRecord
 import com.example.data.model.PolicyAckState
 import com.example.data.model.PolicyListType
@@ -305,7 +307,8 @@ object LanProtocol {
         rateLimiter: LanCrypto.PairRateLimiter,
         nonceCache: LanCrypto.NonceCache,
         onChildPaired: (DeviceRecord) -> Unit,
-        nowMs: Long = System.currentTimeMillis()
+        nowMs: Long = System.currentTimeMillis(),
+        extensionStateProvider: () -> ExtensionQuotaState? = { null }
     ): Pair<Int, String> {
         if (rateLimiter.isBlocked(remoteIp, nowMs)) {
             return 429 to """{"ok":false,"error":"rate_limited"}"""
@@ -359,6 +362,9 @@ object LanProtocol {
             put("secret", sharedSecret)
             put("serverTimeMs", nowMs)
             put("policies", encodePolicies(policies))
+            extensionStateProvider()?.let { ext ->
+                put("extensions", ExtensionQuotaStore.encodeStateJson(ext, includeElapsedClock = false))
+            }
         }.toString()
         val respSalt = LanCrypto.randomBytes(LanCrypto.PAIR_SALT_BYTES)
         val respSaltB64 = LanCrypto.base64Encode(respSalt)
@@ -377,7 +383,9 @@ object LanProtocol {
         nonceCache: LanCrypto.NonceCache,
         onHeartbeat: (LanHeartbeatPayload) -> Unit,
         onIncomingPolicies: (List<AppPolicy>, String) -> Unit,
-        nowMs: Long = System.currentTimeMillis()
+        nowMs: Long = System.currentTimeMillis(),
+        extensionStateProvider: () -> ExtensionQuotaState? = { null },
+        onIncomingExtensionState: (ExtensionQuotaState) -> Unit = {}
     ): Pair<Int, String> {
         if (sharedSecret.isBlank()) return 403 to """{"ok":false,"error":"not_paired"}"""
         val key = LanCrypto.deriveSessionKey(sharedSecret)
@@ -417,6 +425,9 @@ object LanProtocol {
             if (seenMutations.size > 500) seenMutations.clear()
             onIncomingPolicies(incomingPolicies, remoteIp)
         }
+        ExtensionQuotaStore.decodeStateJson(inner.optJSONObject("extensions"))?.let { incomingExt ->
+            onIncomingExtensionState(incomingExt)
+        }
 
         val outCmds = JSONArray()
         pendingCommands.filter {
@@ -442,6 +453,9 @@ object LanProtocol {
             put("policies", encodePolicies(policies))
             put("commands", outCmds)
             put("sharedUsage", sharedObj)
+            extensionStateProvider()?.let { ext ->
+                put("extensions", ExtensionQuotaStore.encodeStateJson(ext, includeElapsedClock = false))
+            }
         }.toString()
         return 200 to buildEncryptedResponse(PATH_SYNC, key, respPlain, ts = nowMs)
     }
@@ -454,7 +468,8 @@ object LanProtocol {
         seenMutations: MutableSet<String>,
         nonceCache: LanCrypto.NonceCache,
         onIncomingPolicies: (List<AppPolicy>, String) -> Unit,
-        nowMs: Long = System.currentTimeMillis()
+        nowMs: Long = System.currentTimeMillis(),
+        onIncomingExtensionState: (ExtensionQuotaState) -> Unit = {}
     ): Pair<Int, String> {
         if (sharedSecret.isBlank()) return 403 to """{"ok":false,"error":"not_paired"}"""
         val key = LanCrypto.deriveSessionKey(sharedSecret)
@@ -467,6 +482,9 @@ object LanProtocol {
         if (incoming.isNotEmpty()) {
             if (seenMutations.size > 500) seenMutations.clear()
             onIncomingPolicies(incoming, remoteIp)
+        }
+        ExtensionQuotaStore.decodeStateJson(inner.optJSONObject("extensions"))?.let { incomingExt ->
+            onIncomingExtensionState(incomingExt)
         }
         val ackArr = JSONArray()
         incoming.forEach { p ->

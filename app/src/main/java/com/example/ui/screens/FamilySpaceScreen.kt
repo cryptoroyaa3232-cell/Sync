@@ -117,6 +117,9 @@ fun FamilySpaceScreen(
     val isFa = LocalAppLanguage.current == AppLanguage.FA
     val isParent = config.deviceMode == DeviceMode.PARENT
     val isChild = config.deviceMode == DeviceMode.CHILD
+    val isPersonal = config.deviceMode == DeviceMode.PERSONAL
+    val canHostLan = isParent || isPersonal
+    val canJoinLan = isChild || isPersonal
 
     var showQrInvite by remember { mutableStateOf(false) }
     var showChildJoin by remember { mutableStateOf(false) }
@@ -130,15 +133,19 @@ fun FamilySpaceScreen(
     ) {
         if (onBack != null) {
             FocusSecondaryTopBar(
-                title = if (isFa) "فضای خانواده (وای‌فای محلی)" else "Family Space (Local Wi-Fi)",
+                title = if (isPersonal) {
+                    if (isFa) "اتصال مستقیم دو گوشی (وای‌فای)" else "Direct Wi-Fi Sync"
+                } else {
+                    if (isFa) "فضای خانواده (وای‌فای محلی)" else "Family Space (Local Wi-Fi)"
+                },
                 onBack = onBack,
                 actions = {
-                    if (isChild && config.isPairedChild) {
+                    if (config.isPairedLanPeer) {
                         IconButton(onClick = onSyncChildNow, modifier = Modifier.testTag("child_sync_now_btn")) {
                             Icon(Icons.Rounded.Refresh, contentDescription = strings.syncNow, tint = tokens.primary)
                         }
                     }
-                    if (isParent) {
+                    if (canHostLan) {
                         IconButton(
                             onClick = {
                                 onGenerateInvite()
@@ -146,12 +153,20 @@ fun FamilySpaceScreen(
                             },
                             modifier = Modifier.testTag("family_invite_qr_btn")
                         ) {
-                            Icon(Icons.Rounded.QrCode2, contentDescription = if (isFa) "دعوت کودک" else "Invite Child", tint = tokens.primary)
+                            Icon(
+                                Icons.Rounded.QrCode2,
+                                contentDescription = if (isPersonal) {
+                                    if (isFa) "دعوت گوشی دوم" else "Invite peer phone"
+                                } else {
+                                    if (isFa) "دعوت کودک" else "Invite Child"
+                                },
+                                tint = tokens.primary
+                            )
                         }
                     }
                 }
             )
-        } else if (isParent || (isChild && config.isPairedChild)) {
+        } else if (canHostLan || config.isPairedLanPeer) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -159,12 +174,12 @@ fun FamilySpaceScreen(
                 horizontalArrangement = Arrangement.End,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                if (isChild && config.isPairedChild) {
+                if (config.isPairedLanPeer) {
                     IconButton(onClick = onSyncChildNow, modifier = Modifier.testTag("child_sync_now_btn")) {
                         Icon(Icons.Rounded.Refresh, contentDescription = strings.syncNow, tint = tokens.primary)
                     }
                 }
-                if (isParent) {
+                if (canHostLan) {
                     IconButton(
                         onClick = {
                             onGenerateInvite()
@@ -172,7 +187,15 @@ fun FamilySpaceScreen(
                         },
                         modifier = Modifier.testTag("family_invite_qr_btn")
                     ) {
-                        Icon(Icons.Rounded.QrCode2, contentDescription = if (isFa) "دعوت کودک" else "Invite Child", tint = tokens.primary)
+                        Icon(
+                            Icons.Rounded.QrCode2,
+                            contentDescription = if (isPersonal) {
+                                if (isFa) "دعوت گوشی دوم" else "Invite peer phone"
+                            } else {
+                                if (isFa) "دعوت کودک" else "Invite Child"
+                            },
+                            tint = tokens.primary
+                        )
                     }
                 }
             }
@@ -197,14 +220,24 @@ fun FamilySpaceScreen(
                         horizontalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
                         FocusIconBadge(
-                            icon = if (isParent) Icons.Rounded.AdminPanelSettings else Icons.Rounded.ChildCare,
-                            tint = if (isParent) tokens.primary else tokens.warning,
+                            icon = when {
+                                isParent -> Icons.Rounded.AdminPanelSettings
+                                isPersonal -> Icons.Rounded.Devices
+                                else -> Icons.Rounded.ChildCare
+                            },
+                            tint = if (isParent || isPersonal) tokens.primary else tokens.warning,
                             size = 48.dp,
                             iconSize = 24.dp
                         )
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = config.familyName.ifBlank { if (isFa) "خانواده من" else "My Family" },
+                                text = config.familyName.ifBlank {
+                                    if (isPersonal) {
+                                        if (isFa) "گوشی‌های شخصی من" else "My Personal Phones"
+                                    } else {
+                                        if (isFa) "خانواده من" else "My Family"
+                                    }
+                                },
                                 style = MaterialTheme.typography.titleLarge,
                                 fontWeight = FontWeight.Bold,
                                 color = tokens.textPrimary
@@ -213,7 +246,7 @@ fun FamilySpaceScreen(
                                 text = when (config.deviceMode) {
                                     DeviceMode.PARENT -> if (isFa) "نقش: گوشی والد (خودش محدود نمی‌شود)" else "Role: Parent (never self-blocks)"
                                     DeviceMode.CHILD -> if (isFa) "نقش: گوشی کودک (تحت محافظت رمز والد)" else "Role: Child (PIN protected)"
-                                    DeviceMode.PERSONAL -> if (isFa) "نقش: استفاده شخصی" else "Role: Personal"
+                                    DeviceMode.PERSONAL -> if (isFa) "نقش: شخصی (اتصال مستقیم همتا‌به‌همتا)" else "Role: Personal (direct peer sync)"
                                 },
                                 style = MaterialTheme.typography.bodySmall,
                                 color = tokens.textSecondary
@@ -237,26 +270,33 @@ fun FamilySpaceScreen(
                         Icon(
                             Icons.Rounded.Wifi,
                             contentDescription = null,
-                            tint = if (lanServerRunning || config.isPairedChild) tokens.online else tokens.textMuted,
+                            tint = if (lanServerRunning || config.isPairedLanPeer) tokens.online else tokens.textMuted,
                             modifier = Modifier.size(18.dp)
                         )
                         Text(
                             text = when {
-                                isParent && lanServerRunning -> if (isFa) {
+                                isPersonal && lanServerRunning && config.isPairedLanPeer -> if (isFa) {
+                                    "دو‌طرفه فعال • متصل به ${config.lanParentHost}:${config.lanParentPort}"
+                                } else {
+                                    "Direct sync active • ${config.lanParentHost}:${config.lanParentPort}"
+                                }
+                                canHostLan && lanServerRunning -> if (isFa) {
                                     "سرور امن فعال: ${lanServerAddress.orEmpty()}"
                                 } else {
                                     "Encrypted LAN Hub: ${lanServerAddress.orEmpty()}"
                                 }
-                                isChild && config.isPairedChild -> if (isFa) {
-                                    "متصل به والد: ${config.lanParentHost}:${config.lanParentPort}"
+                                config.isPairedLanPeer -> if (isFa) {
+                                    if (isPersonal) "متصل به گوشی دوم: ${config.lanParentHost}:${config.lanParentPort}"
+                                    else "متصل به والد: ${config.lanParentHost}:${config.lanParentPort}"
                                 } else {
-                                    "Paired to parent: ${config.lanParentHost}:${config.lanParentPort}"
+                                    if (isPersonal) "Paired with peer: ${config.lanParentHost}:${config.lanParentPort}"
+                                    else "Paired to parent: ${config.lanParentHost}:${config.lanParentPort}"
                                 }
-                                else -> if (isFa) "بدون حساب کاربری — اتصال مستقیم از طریق وای‌فای"
-                                else "Account-free local Wi-Fi sync"
+                                else -> if (isFa) "بدون حساب کاربری — اتصال مستقیم از طریق وای‌فای/هات‌اسپات"
+                                else "Account-free local Wi-Fi / hotspot sync"
                             },
                             style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
-                            color = if (lanServerRunning || config.isPairedChild) tokens.online else tokens.textSecondary,
+                            color = if (lanServerRunning || config.isPairedLanPeer) tokens.online else tokens.textSecondary,
                             modifier = Modifier.weight(1f)
                         )
                         FocusStatusBadge(
@@ -298,7 +338,7 @@ fun FamilySpaceScreen(
                             .horizontalScroll(rememberScrollState()),
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        if (isParent) {
+                        if (canHostLan) {
                             OutlinedButton(
                                 onClick = { onToggleServer(!lanServerRunning) },
                                 shape = CircleShape,
@@ -350,7 +390,7 @@ fun FamilySpaceScreen(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
-                        if (isParent) {
+                        if (canHostLan) {
                             Button(
                                 onClick = {
                                     onGenerateInvite()
@@ -362,29 +402,54 @@ fun FamilySpaceScreen(
                             ) {
                                 Icon(Icons.Rounded.QrCode2, contentDescription = null, modifier = Modifier.size(18.dp))
                                 Spacer(Modifier.width(6.dp))
-                                Text(if (isFa) "افزودن گوشی کودک" else "Add Child", fontWeight = FontWeight.Bold)
+                                Text(
+                                    if (isPersonal) {
+                                        if (isFa) "کد / QR دعوت" else "Invite Peer"
+                                    } else {
+                                        if (isFa) "افزودن گوشی کودک" else "Add Child"
+                                    },
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1
+                                )
                             }
-                        } else {
-                            Button(
-                                onClick = {
-                                    onClearError()
-                                    preselectedPeerHost = ""
-                                    showChildJoin = true
-                                },
-                                shape = CircleShape,
-                                colors = ButtonDefaults.buttonColors(containerColor = tokens.primary),
-                                modifier = Modifier.weight(1f).testTag("family_join_parent_btn")
-                            ) {
-                                Icon(Icons.Rounded.QrCodeScanner, contentDescription = null, modifier = Modifier.size(18.dp))
-                                Spacer(Modifier.width(6.dp))
-                                Text(if (isFa) "اتصال به گوشی والد" else "Connect to Parent", fontWeight = FontWeight.Bold)
+                        }
+                        if (canJoinLan) {
+                            if (isPersonal) {
+                                OutlinedButton(
+                                    onClick = {
+                                        onClearError()
+                                        preselectedPeerHost = ""
+                                        showChildJoin = true
+                                    },
+                                    shape = CircleShape,
+                                    modifier = Modifier.weight(1f).testTag("family_join_parent_btn")
+                                ) {
+                                    Icon(Icons.Rounded.QrCodeScanner, contentDescription = null, modifier = Modifier.size(18.dp))
+                                    Spacer(Modifier.width(6.dp))
+                                    Text(if (isFa) "اتصال به گوشی دوم" else "Join Peer", fontWeight = FontWeight.Bold, maxLines = 1)
+                                }
+                            } else {
+                                Button(
+                                    onClick = {
+                                        onClearError()
+                                        preselectedPeerHost = ""
+                                        showChildJoin = true
+                                    },
+                                    shape = CircleShape,
+                                    colors = ButtonDefaults.buttonColors(containerColor = tokens.primary),
+                                    modifier = Modifier.weight(1f).testTag("family_join_parent_btn")
+                                ) {
+                                    Icon(Icons.Rounded.QrCodeScanner, contentDescription = null, modifier = Modifier.size(18.dp))
+                                    Spacer(Modifier.width(6.dp))
+                                    Text(if (isFa) "اتصال به گوشی والد" else "Connect to Parent", fontWeight = FontWeight.Bold, maxLines = 1)
+                                }
                             }
                         }
                     }
                 }
             }
 
-            if (discoveredPeers.isNotEmpty() && !isParent) {
+            if (discoveredPeers.isNotEmpty() && canJoinLan) {
                 item {
                     FocusSectionHeader(
                         title = if (isFa) "دستگاه‌های کشف‌شده روی وای‌فای (${discoveredPeers.size})" else "Nearby Wi-Fi Devices (${discoveredPeers.size})",
@@ -427,22 +492,35 @@ fun FamilySpaceScreen(
                 }
             }
 
-            // Paired child devices section (Parent hub)
-            if (isParent) {
+            // Paired devices section (Parent hub or Personal peer hub)
+            if (canHostLan) {
                 item {
                     FocusSectionHeader(
-                        title = if (isFa) "گوشی‌های کودک (${config.managedDevices.size})" else "Child Devices (${config.managedDevices.size})",
+                        title = if (isPersonal) {
+                            if (isFa) "گوشی‌های متصل (${config.managedDevices.size})" else "Connected Peer Phones (${config.managedDevices.size})"
+                        } else {
+                            if (isFa) "گوشی‌های کودک (${config.managedDevices.size})" else "Child Devices (${config.managedDevices.size})"
+                        },
                         icon = Icons.Rounded.Devices
                     )
                 }
 
-                if (config.managedDevices.isEmpty()) {
+                if (config.managedDevices.isEmpty() && !config.isPairedLanPeer) {
                     item {
                         FocusEmptyState(
                             icon = Icons.Rounded.AddCircleOutline,
-                            title = if (isFa) "هنوز گوشی کودکی متصل نشده است" else "No child phones paired yet",
-                            subtitle = if (isFa) "روی دکمه افزودن بزنید و کد تصویری را با گوشی کودک اسکن کنید."
-                            else "Tap Add Child and scan the QR code from the child's phone.",
+                            title = if (isPersonal) {
+                                if (isFa) "هنوز گوشی دومی متصل نشده است" else "No peer phone connected yet"
+                            } else {
+                                if (isFa) "هنوز گوشی کودکی متصل نشده است" else "No child phones paired yet"
+                            },
+                            subtitle = if (isPersonal) {
+                                if (isFa) "روی یکی از دو گوشی «کد / QR دعوت» بزنید و روی گوشی دیگر «اتصال به گوشی دوم» را انتخاب کنید."
+                                else "Tap Invite Peer on one phone and Join Peer on the other while on the same Wi-Fi or hotspot."
+                            } else {
+                                if (isFa) "روی دکمه افزودن بزنید و کد تصویری را با گوشی کودک اسکن کنید."
+                                else "Tap Add Child and scan the QR code from the child's phone."
+                            },
                             actionLabel = if (isFa) "نمایش کد تصویری اتصال" else "Show Pairing QR",
                             onAction = {
                                 onGenerateInvite()
@@ -544,7 +622,16 @@ fun FamilySpaceScreen(
             onDismissRequest = { showQrInvite = false },
             shape = RoundedCornerShape(FocusRadius.hero),
             containerColor = tokens.glassSurface,
-            title = { Text(if (isFa) "دعوت گوشی کودک روی وای‌فای" else "Pair Child over Wi-Fi", fontWeight = FontWeight.Bold) },
+            title = {
+                Text(
+                    if (isPersonal) {
+                        if (isFa) "دعوت گوشی شخصی دوم روی وای‌فای" else "Pair Second Phone over Wi-Fi"
+                    } else {
+                        if (isFa) "دعوت گوشی کودک روی وای‌فای" else "Pair Child over Wi-Fi"
+                    },
+                    fontWeight = FontWeight.Bold
+                )
+            },
             text = {
                 Column(
                     horizontalAlignment = Alignment.CenterHorizontally,
@@ -570,9 +657,17 @@ fun FamilySpaceScreen(
                     }
                     Text(
                         text = if (isFa) {
-                            "آدرس والد: ${lanServerAddress?.takeIf { it.isNotBlank() } ?: "در انتظار وای‌فای"}\nکد ۶ رقمی: ${config.activePairCode.ifBlank { "—" }}"
+                            if (isPersonal) {
+                                "آدرس این گوشی: ${lanServerAddress?.takeIf { it.isNotBlank() } ?: "در انتظار وای‌فای"}\nکد ۶ رقمی: ${config.activePairCode.ifBlank { "—" }}"
+                            } else {
+                                "آدرس والد: ${lanServerAddress?.takeIf { it.isNotBlank() } ?: "در انتظار وای‌فای"}\nکد ۶ رقمی: ${config.activePairCode.ifBlank { "—" }}"
+                            }
                         } else {
-                            "Parent IP: ${lanServerAddress?.takeIf { it.isNotBlank() } ?: "Waiting for Wi-Fi"}\n6-digit code: ${config.activePairCode.ifBlank { "—" }}"
+                            if (isPersonal) {
+                                "This phone IP: ${lanServerAddress?.takeIf { it.isNotBlank() } ?: "Waiting for Wi-Fi"}\n6-digit code: ${config.activePairCode.ifBlank { "—" }}"
+                            } else {
+                                "Parent IP: ${lanServerAddress?.takeIf { it.isNotBlank() } ?: "Waiting for Wi-Fi"}\n6-digit code: ${config.activePairCode.ifBlank { "—" }}"
+                            }
                         },
                         style = MaterialTheme.typography.titleSmall,
                         fontWeight = FontWeight.Bold,
@@ -637,7 +732,16 @@ fun FamilySpaceScreen(
             onDismissRequest = { showChildJoin = false },
             shape = RoundedCornerShape(FocusRadius.hero),
             containerColor = tokens.glassSurface,
-            title = { Text(if (isFa) "اتصال به گوشی والد" else "Connect to Parent", fontWeight = FontWeight.Bold) },
+            title = {
+                Text(
+                    if (isPersonal) {
+                        if (isFa) "اتصال به گوشی شخصی دوم" else "Connect to Peer Phone"
+                    } else {
+                        if (isFa) "اتصال به گوشی والد" else "Connect to Parent"
+                    },
+                    fontWeight = FontWeight.Bold
+                )
+            },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -655,7 +759,15 @@ fun FamilySpaceScreen(
                     OutlinedTextField(
                         value = childName,
                         onValueChange = { childName = it },
-                        label = { Text(if (isFa) "نام گوشی کودک" else "Child phone name") },
+                        label = {
+                            Text(
+                                if (isPersonal) {
+                                    if (isFa) "نام این گوشی" else "This phone name"
+                                } else {
+                                    if (isFa) "نام گوشی کودک" else "Child phone name"
+                                }
+                            )
+                        },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth()
                     )

@@ -80,6 +80,7 @@ import com.example.ui.components.FocusIconBadge
 import com.example.ui.components.FocusStatusBadge
 import com.example.ui.components.QrCameraScanner
 import com.example.ui.components.QrCodeCard
+import com.example.ui.components.SensitiveScreenGuard
 import com.example.ui.i18n.formatDuration
 import com.example.ui.theme.FocusRadius
 import com.example.ui.theme.LocalAppStrings
@@ -101,6 +102,7 @@ fun InviteDeviceDialog(
     val tokens = LocalGlassTokens.current
     val clipboard = LocalClipboardManager.current
     val context = LocalContext.current
+    SensitiveScreenGuard()
     var selectedRole by remember { mutableStateOf(DeviceRole.MEMBER) }
     var nowMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
 

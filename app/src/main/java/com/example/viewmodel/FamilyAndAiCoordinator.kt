@@ -19,6 +19,7 @@ import com.example.data.model.DeviceMode
 import com.example.data.model.DeviceRecord
 import com.example.data.model.DeviceRole
 import com.example.data.model.DeviceStatus
+import com.example.data.model.ExtensionQuotaState
 import com.example.data.model.FocusProfile
 import com.example.data.model.FocusSessionStatus
 import com.example.data.model.OfflinePolicy
@@ -30,6 +31,7 @@ import com.example.data.model.ThemeMode
 import com.example.enforcement.AntiCheatGuard
 import com.example.enforcement.AppBlockingService
 import com.example.enforcement.DeviceTelemetryHelper
+import com.example.enforcement.EnforcementScheduler
 import com.example.network.LanCommandPacket
 import com.example.network.LanSyncEngine
 import com.example.security.ParentPinManager
@@ -68,6 +70,9 @@ class FamilyAndAiCoordinator(
 
     val familyConfig: StateFlow<LocalFamilyConfig> = lanStore.configFlow
         .stateIn(scope, SharingStarted.Eagerly, LocalFamilyConfig())
+
+    private val cachedExtensionState: StateFlow<ExtensionQuotaState> = extensionQuotaStore.stateFlow
+        .stateIn(scope, SharingStarted.Eagerly, ExtensionQuotaState())
 
     private val _lanServerRunning = MutableStateFlow(false)
     val lanServerRunning: StateFlow<Boolean> = _lanServerRunning.asStateFlow()
@@ -162,6 +167,9 @@ class FamilyAndAiCoordinator(
         viewModel.onLocalPoliciesChangedForLanPush = { updated ->
             pushPoliciesToLanPeers(updated)
         }
+        viewModel.onLocalExtensionsChangedForLanPush = { updated ->
+            pushExtensionsToLanPeers(updated)
+        }
         viewModel.onLanPingRequest = {
             pingFirstReachableLanPeer()
         }
@@ -183,7 +191,15 @@ class FamilyAndAiCoordinator(
                         }
                     }
                     DeviceMode.PERSONAL -> {
-                        if (!_lanServerRunning.value) {
+                        val hasActiveLanLink = cfg.isPairedLanPeer ||
+                            cfg.managedDevices.isNotEmpty() ||
+                            cfg.activePairCodeExpiresMs > System.currentTimeMillis()
+                        if (hasActiveLanLink && !_lanServerRunning.value && !_isLanServerManuallyPaused.value) {
+                            startParentLanServer()
+                        }
+                        if (cfg.isPairedLanPeer) {
+                            if (childSyncJob?.isActive != true) startChildSyncLoop()
+                        } else {
                             stopChildSyncLoop()
                         }
                     }
@@ -238,10 +254,17 @@ class FamilyAndAiCoordinator(
             val rtt = pingFirstReachableLanPeer()
             _lastLanRttMs.value = rtt
             val isFa = viewModel.preferences.value.language == AppLanguage.FA
-            _statusBanner.value = if (rtt != null) {
-                if (isFa) "پاسخ شبکه محلی: $rtt میلی‌ثانیه" else "LAN reply: ${rtt}ms"
+            if (rtt != null) {
+                _lanError.value = null
+                _statusBanner.value = if (isFa) "پاسخ شبکه محلی: $rtt میلی‌ثانیه" else "LAN reply: ${rtt}ms"
             } else {
-                if (isFa) "همتایی در شبکه محلی پاسخ نداد." else "No LAN peer responded."
+                val msg = if (isFa) {
+                    "همتایی در شبکه محلی پاسخ نداد. بررسی کنید هر دو گوشی روی یک وای‌فای یا هات‌اسپات باشند."
+                } else {
+                    "No LAN peer responded. Make sure both phones share the same Wi-Fi or hotspot."
+                }
+                _lanError.value = msg
+                _statusBanner.value = msg
             }
         }
     }
@@ -259,35 +282,95 @@ class FamilyAndAiCoordinator(
         }
     }
 
+    private fun resolvePeerPort(host: String, fallbackPort: Int = LanSyncEngine.DEFAULT_PORT): Int {
+        val clean = LanSyncEngine.sanitizeHost(host)
+        return lanSyncEngine.discoveredPeers.value
+            .firstOrNull { LanSyncEngine.sanitizeHost(it.host) == clean }
+            ?.port ?: fallbackPort
+    }
+
+    private fun collectLanTargets(cfg: LocalFamilyConfig): Set<Pair<String, Int>> {
+        return buildSet {
+            if (cfg.lanParentHost.isNotBlank()) {
+                add(LanSyncEngine.sanitizeHost(cfg.lanParentHost) to cfg.lanParentPort)
+            }
+            cfg.managedDevices.forEach { d ->
+                if (d.lanAddress.isNotBlank()) {
+                    val (h, p) = LanSyncEngine.parseHostPort(d.lanAddress, resolvePeerPort(d.lanAddress))
+                    add(h to p)
+                }
+            }
+            lanSyncEngine.discoveredPeers.value.forEach { peer ->
+                add(LanSyncEngine.sanitizeHost(peer.host) to peer.port)
+            }
+        }
+    }
+
     private fun pushPoliciesToLanPeers(policies: List<AppPolicy>) {
         if (policies.isEmpty()) return
         scope.launch {
             val cfg = familyConfig.value
-            val targets = buildSet {
-                if (cfg.lanParentHost.isNotBlank()) add(cfg.lanParentHost to cfg.lanParentPort)
-                cfg.managedDevices.forEach { d ->
-                    if (d.lanAddress.isNotBlank()) add(d.lanAddress to LanSyncEngine.DEFAULT_PORT)
-                }
-                lanSyncEngine.discoveredPeers.value.forEach { peer ->
-                    add(peer.host to peer.port)
-                }
-            }
-            targets.forEach { (host, port) ->
-                val res = lanSyncEngine.sendInstantPush(host, port, cfg.lanSharedSecret, policies)
+            if (cfg.lanSharedSecret.isBlank()) return@launch
+            val extSnapshot = cachedExtensionState.value
+            collectLanTargets(cfg).forEach { (host, port) ->
+                val res = lanSyncEngine.sendInstantPush(
+                    host = host,
+                    port = port,
+                    sharedSecret = cfg.lanSharedSecret,
+                    policies = policies,
+                    extensionState = extSnapshot
+                )
                 res.onSuccess { acks -> viewModel.recordLanAcks(acks) }
             }
+        }
+    }
+
+    private fun pushExtensionsToLanPeers(state: ExtensionQuotaState) {
+        scope.launch {
+            val cfg = familyConfig.value
+            if (cfg.lanSharedSecret.isBlank()) return@launch
+            collectLanTargets(cfg).forEach { (host, port) ->
+                lanSyncEngine.sendInstantPush(
+                    host = host,
+                    port = port,
+                    sharedSecret = cfg.lanSharedSecret,
+                    policies = emptyList(),
+                    extensionState = state
+                )
+            }
+        }
+    }
+
+    private suspend fun applyIncomingExtensionState(remote: ExtensionQuotaState) {
+        val changed = extensionQuotaStore.mergeRemoteState(remote)
+        if (changed) {
+            val latest = extensionQuotaStore.getState()
+            val now = System.currentTimeMillis()
+            val dateKey = com.example.data.model.ExtensionQuotaManager.currentDateKey(now)
+            latest.activeExtensions.values.forEach { ext ->
+                if (ext.isActive(now, dateKey)) {
+                    EnforcementScheduler.scheduleExtensionExpiry(context, ext.packageId, ext.expiresAtEpochMs)
+                }
+            }
+            AppBlockingService.startIfPermitted(context)
+            AppBlockingService.refreshIfRunning(context)
         }
     }
 
     private suspend fun pingFirstReachableLanPeer(): Long? {
         val cfg = familyConfig.value
         val targets = buildList {
-            if (cfg.lanParentHost.isNotBlank()) add(cfg.lanParentHost to cfg.lanParentPort)
+            if (cfg.lanParentHost.isNotBlank()) {
+                add(LanSyncEngine.sanitizeHost(cfg.lanParentHost) to cfg.lanParentPort)
+            }
             cfg.managedDevices.forEach { d ->
-                if (d.lanAddress.isNotBlank()) add(d.lanAddress to LanSyncEngine.DEFAULT_PORT)
+                if (d.lanAddress.isNotBlank()) {
+                    val (h, p) = LanSyncEngine.parseHostPort(d.lanAddress, resolvePeerPort(d.lanAddress))
+                    add(h to p)
+                }
             }
             lanSyncEngine.discoveredPeers.value.forEach { peer ->
-                add(peer.host to peer.port)
+                add(LanSyncEngine.sanitizeHost(peer.host) to peer.port)
             }
         }.distinct()
         for ((host, port) in targets) {
@@ -352,7 +435,13 @@ class FamilyAndAiCoordinator(
         }
         val ok = ParentPinManager.verifyPin(enteredPin, cfg.parentPinSalt, cfg.parentPinHash)
         if (ok) {
-            lanStore.recordPinAttemptResult(0, 0L)
+            if (ParentPinManager.needsRehash(cfg.parentPinHash)) {
+                val newSalt = ParentPinManager.generateSaltHex()
+                val newHash = ParentPinManager.hashPin(enteredPin, newSalt)
+                lanStore.setParentPin(newHash, newSalt)
+            } else {
+                lanStore.recordPinAttemptResult(0, 0L)
+            }
         } else {
             val fails = cfg.pinFailedAttempts + 1
             val lockUntil = ParentPinManager.computeLockoutUntilElapsed(fails, nowElapsed)
@@ -454,13 +543,27 @@ class FamilyAndAiCoordinator(
     fun switchDeviceMode(newMode: DeviceMode) {
         scope.launch {
             lanStore.setDeviceMode(newMode)
-            if (newMode == DeviceMode.PARENT) {
-                prefsStore.setRemoteDeviceLocked(false)
-                startParentLanServer()
-            } else {
-                lanSyncEngine.stopParentServer()
-                _lanServerRunning.value = false
-                if (newMode == DeviceMode.CHILD) AppBlockingService.startIfPermitted(context)
+            val cfg = familyConfig.value
+            when (newMode) {
+                DeviceMode.PARENT -> {
+                    prefsStore.setRemoteDeviceLocked(false)
+                    startParentLanServer()
+                }
+                DeviceMode.CHILD -> {
+                    lanSyncEngine.stopParentServer()
+                    _lanServerRunning.value = false
+                    AppBlockingService.startIfPermitted(context)
+                }
+                DeviceMode.PERSONAL -> {
+                    if (cfg.isPairedLanPeer || cfg.managedDevices.isNotEmpty()) {
+                        if (!_lanServerRunning.value && !_isLanServerManuallyPaused.value) {
+                            startParentLanServer()
+                        }
+                        if (cfg.isPairedLanPeer && childSyncJob?.isActive != true) {
+                            startChildSyncLoop()
+                        }
+                    }
+                }
             }
             val isFa = viewModel.preferences.value.language == AppLanguage.FA
             _statusBanner.value = when (newMode) {
@@ -496,8 +599,9 @@ class FamilyAndAiCoordinator(
             onChildHeartbeat = { devId, name, usageMin, battery, charging, address, tampers ->
                 scope.launch {
                     val existing = familyConfig.value.managedDevices.firstOrNull { it.id == devId }
+                    val fallbackPeerName = if (familyConfig.value.deviceMode == DeviceMode.PERSONAL) "Peer Phone" else "Child"
                     val updated = (existing ?: DeviceRecord(id = devId, deviceName = name)).copy(
-                        deviceName = name.ifBlank { existing?.deviceName ?: "Child" },
+                        deviceName = name.ifBlank { existing?.deviceName ?: fallbackPeerName },
                         role = DeviceRole.MEMBER.name,
                         status = DeviceStatus.ONLINE.name,
                         todayUsageMinutes = usageMin,
@@ -541,6 +645,12 @@ class FamilyAndAiCoordinator(
             },
             onSharedUsageUpdated = { merged ->
                 _sharedLanUsage.value = merged
+            },
+            extensionStateProvider = { cachedExtensionState.value },
+            onIncomingExtensionState = { incomingExt ->
+                scope.launch {
+                    applyIncomingExtensionState(incomingExt)
+                }
             }
         )
     }
@@ -592,9 +702,9 @@ class FamilyAndAiCoordinator(
                     code = parsed.code
                     familyHint = parsed.familyName
                 } else {
-                    val parts = rawQrOrHost.trim().split(":")
-                    host = parts.firstOrNull()?.trim().orEmpty()
-                    port = parts.getOrNull(1)?.toIntOrNull() ?: LanSyncEngine.DEFAULT_PORT
+                    val (parsedHost, parsedPort) = LanSyncEngine.parseHostPort(rawQrOrHost, LanSyncEngine.DEFAULT_PORT)
+                    host = parsedHost
+                    port = parsedPort
                     code = manualCode.filter(Char::isDigit)
                     familyHint = "Family"
                 }
@@ -621,26 +731,66 @@ class FamilyAndAiCoordinator(
                 )
                 if (res.isSuccess) {
                     val (secret, serverFamily) = res.getOrThrow()
+                    val isPersonal = familyConfig.value.deviceMode == DeviceMode.PERSONAL
                     lanStore.saveChildPairing(
                         parentHost = host,
                         parentPort = port,
                         sharedSecret = secret,
                         familyName = serverFamily.ifBlank { familyHint },
-                        deviceName = safeName
+                        deviceName = safeName,
+                        targetMode = if (isPersonal) DeviceMode.PERSONAL else DeviceMode.CHILD
                     )
+                    if (isPersonal && !_lanServerRunning.value && !_isLanServerManuallyPaused.value) {
+                        startParentLanServer()
+                    }
                     AppBlockingService.startIfPermitted(context)
                     startChildSyncLoop()
-                    _statusBanner.value = if (isFa) {
-                        "اتصال به گوشی والد با موفقیت انجام شد."
+                    scope.launch { runSingleChildSync() }
+                    _statusBanner.value = if (isPersonal) {
+                        if (isFa) "اتصال مستقیم به گوشی شخصی دوم برقرار شد." else "Connected directly to peer phone over Wi-Fi."
                     } else {
-                        "Paired with Parent phone over Wi-Fi."
+                        if (isFa) "اتصال به گوشی والد با موفقیت انجام شد." else "Paired with Parent phone over Wi-Fi."
                     }
                     onSuccess()
                 } else {
-                    _lanError.value = if (isFa) {
-                        "اتصال برقرار نشد. مطمئن شوید دو گوشی روی یک وای‌فای هستند."
-                    } else {
-                        "Could not connect. Verify both phones share the same Wi-Fi/Hotspot."
+                    val err = res.exceptionOrNull()
+                    val codeErr = err?.message.orEmpty()
+                    _lanError.value = when {
+                        codeErr.contains("lan_non_private_host_blocked") -> if (isFa) {
+                            "آدرس واردشده متعلق به شبکه محلی نیست. از IP محلی (مثل 192.168.x.x) استفاده کنید."
+                        } else {
+                            "Address is not a private LAN IP. Use a local address like 192.168.x.x."
+                        }
+                        codeErr.contains("invalid_or_expired_code") || codeErr.contains("invalid_code") || codeErr.contains("pair_decrypt_failed") -> if (isFa) {
+                            "کد ۶ رقمی اشتباه یا منقضی شده است. روی گوشی والد کد جدید بسازید."
+                        } else {
+                            "Invalid or expired 6-digit code. Generate a new code on the Parent phone."
+                        }
+                        codeErr.contains("pairing_unavailable") -> if (isFa) {
+                            "حالت جفت‌سازی روی گوشی والد فعال نیست یا منقضی شده است."
+                        } else {
+                            "Pairing offer is inactive or expired on the Parent phone."
+                        }
+                        codeErr.contains("rate_limited") -> if (isFa) {
+                            "تلاش‌های ناموفق زیاد بود. ۲ دقیقه صبر کرده و دوباره امتحان کنید."
+                        } else {
+                            "Too many failed attempts. Wait 2 minutes and retry."
+                        }
+                        err is java.net.SocketTimeoutException -> if (isFa) {
+                            "زمان اتصال به پایان رسید. مطمئن شوید هر دو گوشی به یک وای‌فای/هات‌اسپات وصل هستند."
+                        } else {
+                            "Connection timed out. Verify both phones share the same Wi-Fi/Hotspot."
+                        }
+                        err is java.net.ConnectException -> if (isFa) {
+                            "سرور روی گوشی والد در دسترس نیست. صفحه خانواده را روی گوشی والد باز و سرور را فعال کنید."
+                        } else {
+                            "Parent server refused connection. Keep the Parent server running on the same network."
+                        }
+                        else -> if (isFa) {
+                            "اتصال برقرار نشد. مطمئن شوید دو گوشی روی یک وای‌فای یا هات‌اسپات هستند."
+                        } else {
+                            "Could not connect. Verify both phones share the same Wi-Fi/Hotspot."
+                        }
                     }
                 }
             } finally {
@@ -672,9 +822,13 @@ class FamilyAndAiCoordinator(
                     lanStore.upsertManagedDevice(dev.copy(locked = (type == CommandType.LOCK_DEVICE)))
                 }
                 if (dev.lanAddress.isNotBlank() && cfg.lanSharedSecret.isNotBlank()) {
+                    val (targetHost, targetPort) = LanSyncEngine.parseHostPort(
+                        dev.lanAddress,
+                        resolvePeerPort(dev.lanAddress)
+                    )
                     val push = lanSyncEngine.sendInstantCommand(
-                        host = dev.lanAddress,
-                        port = LanSyncEngine.DEFAULT_PORT,
+                        host = targetHost,
+                        port = targetPort,
                         sharedSecret = cfg.lanSharedSecret,
                         cmd = cmd
                     )
@@ -709,17 +863,17 @@ class FamilyAndAiCoordinator(
             var consecutiveFailures = 0
             while (isActive) {
                 if (!LanSyncEngine.isWifiOrHotspotConnected(context)) {
-                    delay(45_000L)
+                    delay(60_000L)
                     continue
                 }
                 val ok = runSingleChildSync()
                 consecutiveFailures = if (ok) 0 else (consecutiveFailures + 1).coerceAtMost(4)
                 val waitMs = when {
-                    ok -> 20_000L
-                    consecutiveFailures == 1 -> 20_000L
-                    consecutiveFailures == 2 -> 40_000L
-                    consecutiveFailures == 3 -> 80_000L
-                    else -> 120_000L
+                    ok -> 45_000L
+                    consecutiveFailures == 1 -> 45_000L
+                    consecutiveFailures == 2 -> 60_000L
+                    consecutiveFailures == 3 -> 120_000L
+                    else -> 180_000L
                 }
                 delay(waitMs)
             }
@@ -733,7 +887,7 @@ class FamilyAndAiCoordinator(
 
     private suspend fun runSingleChildSync(): Boolean {
         val cfg = familyConfig.value
-        if (!cfg.isPairedChild) return false
+        if (!cfg.isPairedLanPeer) return false
         val battery = DeviceTelemetryHelper.readBattery(context)
         val devId = viewModel.currentDeviceId.value.ifBlank { prefsStore.getOrCreateDeviceId() }
         val newTampers = if (cfg.localTamperEvents.size > lastReportedTamperCount) {
@@ -755,13 +909,14 @@ class FamilyAndAiCoordinator(
         val focusActive = (viewModel.focusSessionsState.value as? com.example.data.model.UiState.Success)
             ?.data?.any { it.status == FocusSessionStatus.ACTIVE.name } == true
         lanSyncEngine.updateLocalQuotaReport(devId, usage.perAppMinutes)
+        val localExt = extensionQuotaStore.getState()
 
         val resp = lanSyncEngine.syncChildWithParent(
             host = cfg.lanParentHost,
             port = cfg.lanParentPort,
             sharedSecret = cfg.lanSharedSecret,
             deviceId = devId,
-            deviceName = cfg.thisDeviceName.ifBlank { Build.MODEL ?: "Child" },
+            deviceName = cfg.thisDeviceName.ifBlank { Build.MODEL ?: "Peer Phone" },
             todayUsageMinutes = usage.totalMinutesToday,
             batteryPct = battery.percentage,
             isCharging = battery.isCharging,
@@ -769,7 +924,8 @@ class FamilyAndAiCoordinator(
             tampers = newTampers,
             localPolicies = currentPolicies(),
             perAppUsage = perAppEntries,
-            focusActive = focusActive
+            focusActive = focusActive,
+            localExtensionState = localExt
         )
         if (!resp.ok) return false
         if (resp.rttMs >= 0L) _lastLanRttMs.value = resp.rttMs
@@ -786,16 +942,21 @@ class FamilyAndAiCoordinator(
                         id = "clk_${System.currentTimeMillis()}",
                         eventType = TamperEventType.PERMISSION_REVOKED.name,
                         deviceId = devId,
-                        detail = "Device clock differs from parent by ${deltaMs / 60_000L} min",
+                        detail = "Device clock differs from peer by ${deltaMs / 60_000L} min",
                         severity = TamperSeverity.CRITICAL.name
                     )
                 )
             }
         }
 
+        // Conflict-free merge of remote extensions (weekly counts, active grants, and quota caps)
+        resp.extensionState?.let { remoteExt ->
+            applyIncomingExtensionState(remoteExt)
+        }
+
         // Conflict-free HLC merge of peer/parent policies (never causes ping-pong re-saves!)
         if (resp.policies.isNotEmpty()) {
-            viewModel.ingestSyncedPolicies(resp.policies, "LAN_PARENT")
+            viewModel.ingestSyncedPolicies(resp.policies, if (cfg.deviceMode == DeviceMode.PERSONAL) "LAN_PEER" else "LAN_PARENT")
         }
 
         // Execute replay-protected commands

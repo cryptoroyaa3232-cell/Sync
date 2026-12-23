@@ -120,6 +120,10 @@ data class LocalFamilyConfig(
 
     val isPairedChild: Boolean
         get() = deviceMode == DeviceMode.CHILD && lanSharedSecret.isNotBlank() && lanParentHost.isNotBlank()
+
+    val isPairedLanPeer: Boolean
+        get() = (deviceMode == DeviceMode.CHILD || deviceMode == DeviceMode.PERSONAL) &&
+            lanSharedSecret.isNotBlank() && lanParentHost.isNotBlank()
 }
 
 /**
@@ -159,8 +163,42 @@ class LocalLanStore(private val context: Context) {
         val ENFORCE_SHARED_LOCKS_ON_SELF = booleanPreferencesKey("enforce_shared_locks_on_self")
     }
 
+    private val secretCipher = com.example.externaltime.ExternalTokenCipher()
+
+    @Volatile
+    var hasSecretDecryptFailure: Boolean = false
+        private set
+
+    private fun encryptSecret(raw: String): String {
+        val clean = raw.trim()
+        if (clean.isEmpty()) return ""
+        if (clean.startsWith(ENC_PREFIX)) return clean
+        return secretCipher.encrypt(clean).getOrNull()?.let { enc ->
+            if (enc.ciphertextB64.isNotBlank() && enc.ivB64.isNotBlank()) {
+                "$ENC_PREFIX${enc.ivB64}:${enc.ciphertextB64}"
+            } else ""
+        } ?: clean
+    }
+
+    private fun decryptSecret(stored: String?): String {
+        if (stored.isNullOrBlank()) return ""
+        if (!stored.startsWith(ENC_PREFIX)) return stored
+        val body = stored.removePrefix(ENC_PREFIX)
+        val sep = body.indexOf(':')
+        if (sep <= 0 || sep >= body.lastIndex) return ""
+        val iv = body.substring(0, sep)
+        val ct = body.substring(sep + 1)
+        val decoded = secretCipher.decrypt(ct, iv)
+        if (decoded == null) {
+            hasSecretDecryptFailure = true
+            android.util.Log.w("LocalLanStore", "Stored secret could not be decrypted by Keystore; re-entry may be required.")
+            return ""
+        }
+        return decoded
+    }
+
     val configFlow: Flow<LocalFamilyConfig> = context.lanAndAiDataStore.data.map { p ->
-        val legacySingleKey = p[Keys.GEMINI_API_KEY].orEmpty()
+        val legacySingleKey = decryptSecret(p[Keys.GEMINI_API_KEY])
         val decodedPool = decodeGeminiKeys(p[Keys.GEMINI_KEYS_JSON].orEmpty())
         val effectivePool = when {
             decodedPool.isNotEmpty() -> decodedPool
@@ -181,10 +219,10 @@ class LocalLanStore(private val context: Context) {
             parentPinSalt = p[Keys.PARENT_PIN_SALT].orEmpty(),
             pinFailedAttempts = p[Keys.PIN_FAILED_ATTEMPTS] ?: 0,
             pinLockoutUntilElapsedMs = p[Keys.PIN_LOCKOUT_UNTIL] ?: 0L,
-            lanSharedSecret = p[Keys.LAN_SHARED_SECRET].orEmpty(),
+            lanSharedSecret = decryptSecret(p[Keys.LAN_SHARED_SECRET]),
             lanParentHost = p[Keys.LAN_PARENT_HOST].orEmpty(),
             lanParentPort = p[Keys.LAN_PARENT_PORT] ?: 47831,
-            activePairCode = p[Keys.ACTIVE_PAIR_CODE].orEmpty(),
+            activePairCode = decryptSecret(p[Keys.ACTIVE_PAIR_CODE]),
             activePairCodeExpiresMs = p[Keys.ACTIVE_PAIR_EXPIRES] ?: 0L,
             commandSeqCounter = p[Keys.COMMAND_SEQ_COUNTER] ?: 0L,
             lastExecutedSeq = p[Keys.LAST_EXECUTED_SEQ] ?: 0L,
@@ -292,8 +330,8 @@ class LocalLanStore(private val context: Context) {
 
     suspend fun savePairingOffer(code: String, secretHex: String, expiresAtMs: Long) {
         context.lanAndAiDataStore.edit { p ->
-            p[Keys.ACTIVE_PAIR_CODE] = code
-            p[Keys.LAN_SHARED_SECRET] = secretHex
+            p[Keys.ACTIVE_PAIR_CODE] = encryptSecret(code)
+            p[Keys.LAN_SHARED_SECRET] = encryptSecret(secretHex)
             p[Keys.ACTIVE_PAIR_EXPIRES] = expiresAtMs
         }
     }
@@ -310,14 +348,15 @@ class LocalLanStore(private val context: Context) {
         parentPort: Int,
         sharedSecret: String,
         familyName: String,
-        deviceName: String
+        deviceName: String,
+        targetMode: DeviceMode = DeviceMode.CHILD
     ) {
         context.lanAndAiDataStore.edit { p ->
-            p[Keys.DEVICE_MODE] = DeviceMode.CHILD.name
+            p[Keys.DEVICE_MODE] = targetMode.name
             p[Keys.SETUP_COMPLETED] = true
             p[Keys.LAN_PARENT_HOST] = parentHost.trim()
             p[Keys.LAN_PARENT_PORT] = parentPort.coerceIn(1024, 65535)
-            p[Keys.LAN_SHARED_SECRET] = sharedSecret
+            p[Keys.LAN_SHARED_SECRET] = encryptSecret(sharedSecret)
             p[Keys.FAMILY_NAME] = familyName.trim().take(60)
             p[Keys.THIS_DEVICE_NAME] = deviceName.trim().take(60)
             p[Keys.LAST_EXECUTED_SEQ] = 0L
@@ -365,7 +404,7 @@ class LocalLanStore(private val context: Context) {
                     p[Keys.GEMINI_ACTIVE_KEY_INDEX] = pool.lastIndex
                 }
                 p[Keys.GEMINI_KEYS_JSON] = encodeGeminiKeys(pool)
-                p[Keys.GEMINI_API_KEY] = cleanKey
+                p[Keys.GEMINI_API_KEY] = encryptSecret(cleanKey)
             }
         }
     }
@@ -374,7 +413,7 @@ class LocalLanStore(private val context: Context) {
         val cleanKey = com.example.ai.GeminiAgentController.sanitizeApiKey(apiKey)
         if (cleanKey.isBlank()) return
         context.lanAndAiDataStore.edit { p ->
-            val legacy = p[Keys.GEMINI_API_KEY].orEmpty()
+            val legacy = decryptSecret(p[Keys.GEMINI_API_KEY])
             val pool = decodeGeminiKeys(p[Keys.GEMINI_KEYS_JSON].orEmpty()).toMutableList()
             if (pool.isEmpty() && legacy.isNotBlank()) {
                 pool.add(GeminiKeyEntry(id = "k_primary", label = "Key 1", apiKey = legacy))
@@ -398,13 +437,13 @@ class LocalLanStore(private val context: Context) {
             p[Keys.GEMINI_KEYS_JSON] = encodeGeminiKeys(pool)
             val activeIdx = (p[Keys.GEMINI_ACTIVE_KEY_INDEX] ?: 0).coerceIn(0, pool.lastIndex)
             p[Keys.GEMINI_ACTIVE_KEY_INDEX] = activeIdx
-            p[Keys.GEMINI_API_KEY] = pool[activeIdx].apiKey
+            p[Keys.GEMINI_API_KEY] = encryptSecret(pool[activeIdx].apiKey)
         }
     }
 
     suspend fun removeGeminiKey(keyId: String) {
         context.lanAndAiDataStore.edit { p ->
-            val legacy = p[Keys.GEMINI_API_KEY].orEmpty()
+            val legacy = decryptSecret(p[Keys.GEMINI_API_KEY])
             val currentPool = decodeGeminiKeys(p[Keys.GEMINI_KEYS_JSON].orEmpty()).ifEmpty {
                 if (legacy.isNotBlank()) listOf(GeminiKeyEntry(id = "k_primary", label = "Key 1", apiKey = legacy)) else emptyList()
             }
@@ -412,7 +451,7 @@ class LocalLanStore(private val context: Context) {
             p[Keys.GEMINI_KEYS_JSON] = encodeGeminiKeys(next)
             val nextIdx = (p[Keys.GEMINI_ACTIVE_KEY_INDEX] ?: 0).coerceIn(0, (next.size - 1).coerceAtLeast(0))
             p[Keys.GEMINI_ACTIVE_KEY_INDEX] = nextIdx
-            p[Keys.GEMINI_API_KEY] = next.getOrNull(nextIdx)?.apiKey.orEmpty()
+            p[Keys.GEMINI_API_KEY] = next.getOrNull(nextIdx)?.apiKey?.let(::encryptSecret).orEmpty()
         }
     }
 
@@ -425,7 +464,7 @@ class LocalLanStore(private val context: Context) {
                 updated[idx] = updated[idx].copy(status = "READY", cooldownUntilMs = 0L, lastError = "")
                 p[Keys.GEMINI_KEYS_JSON] = encodeGeminiKeys(updated)
                 p[Keys.GEMINI_ACTIVE_KEY_INDEX] = idx
-                p[Keys.GEMINI_API_KEY] = updated[idx].apiKey
+                p[Keys.GEMINI_API_KEY] = encryptSecret(updated[idx].apiKey)
             }
         }
     }
@@ -584,7 +623,7 @@ class LocalLanStore(private val context: Context) {
             arr.put(JSONObject().apply {
                 put("id", k.id)
                 put("label", k.label)
-                put("apiKey", k.apiKey)
+                put("apiKey", encryptSecret(k.apiKey))
                 put("status", k.status)
                 put("cooldownUntilMs", k.cooldownUntilMs)
                 put("lastError", k.lastError)
@@ -600,7 +639,8 @@ class LocalLanStore(private val context: Context) {
             buildList {
                 for (i in 0 until arr.length()) {
                     val o = arr.optJSONObject(i) ?: continue
-                    val key = com.example.ai.GeminiAgentController.sanitizeApiKey(o.optString("apiKey"))
+                    val rawKey = decryptSecret(o.optString("apiKey"))
+                    val key = com.example.ai.GeminiAgentController.sanitizeApiKey(rawKey)
                     if (key.isBlank()) continue
                     add(
                         GeminiKeyEntry(
@@ -635,5 +675,9 @@ class LocalLanStore(private val context: Context) {
                 }
             }
         }.getOrDefault(emptyMap())
+    }
+
+    companion object {
+        private const val ENC_PREFIX = "enc:v1:"
     }
 }

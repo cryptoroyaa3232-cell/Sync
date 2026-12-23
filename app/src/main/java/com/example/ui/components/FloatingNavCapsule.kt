@@ -165,7 +165,7 @@ fun FloatingNavCapsule(
     var lastHoverTab by remember { mutableIntStateOf(selectedPage) }
 
     val capsuleBg = when {
-        calmStaticMode -> if (isDark) tokens.glassSurface.copy(alpha = 0.97f) else Color.White.copy(alpha = 0.98f)
+        !useLiquidGlass -> if (isDark) tokens.glassSurface else Color.White
         isDark -> tokens.glassSurface.copy(alpha = 0.84f)
         else -> Color.White.copy(alpha = 0.86f)
     }
@@ -195,29 +195,39 @@ fun FloatingNavCapsule(
     } else {
         tokens.primarySoft
     }
-    val activePillBorder = Brush.verticalGradient(
-        colors = listOf(
-            if (isDark) Color.White.copy(alpha = if (useLiquidGlass) 0.24f else 0.08f)
-            else Color.White.copy(alpha = if (useLiquidGlass) 0.85f else 0.40f),
-            tokens.primary.copy(alpha = if (isDark) 0.34f else 0.22f)
+    val activePillBorder = remember(isDark, tokens.primary, useLiquidGlass) {
+        Brush.verticalGradient(
+            colors = listOf(
+                if (isDark) Color.White.copy(alpha = if (useLiquidGlass) 0.24f else 0.08f)
+                else Color.White.copy(alpha = if (useLiquidGlass) 0.85f else 0.40f),
+                tokens.primary.copy(alpha = if (isDark) 0.34f else 0.22f)
+            )
         )
-    )
-    val liquidStretchX by animateFloatAsState(
-        targetValue = if (!calmStaticMode && isDragging) 1.055f else 1f,
-        animationSpec = spring(
-            dampingRatio = Spring.DampingRatioMediumBouncy,
-            stiffness = Spring.StiffnessMediumLow
-        ),
-        label = "capsule_pill_stretch_x"
-    )
-    val liquidSquashY by animateFloatAsState(
-        targetValue = if (!calmStaticMode && isDragging) 0.955f else 1f,
-        animationSpec = spring(
-            dampingRatio = Spring.DampingRatioMediumBouncy,
-            stiffness = Spring.StiffnessMediumLow
-        ),
-        label = "capsule_pill_squash_y"
-    )
+    }
+    val liquidStretchX by if (useLiquidGlass) {
+        animateFloatAsState(
+            targetValue = if (isDragging) 1.055f else 1f,
+            animationSpec = spring(
+                dampingRatio = Spring.DampingRatioMediumBouncy,
+                stiffness = Spring.StiffnessMediumLow
+            ),
+            label = "capsule_pill_stretch_x"
+        )
+    } else {
+        remember { mutableFloatStateOf(1f) }
+    }
+    val liquidSquashY by if (useLiquidGlass) {
+        animateFloatAsState(
+            targetValue = if (isDragging) 0.955f else 1f,
+            animationSpec = spring(
+                dampingRatio = Spring.DampingRatioMediumBouncy,
+                stiffness = Spring.StiffnessMediumLow
+            ),
+            label = "capsule_pill_squash_y"
+        )
+    } else {
+        remember { mutableFloatStateOf(1f) }
+    }
 
     Box(
         modifier = modifier
@@ -326,7 +336,7 @@ fun FloatingNavCapsule(
                             alpha = if (hasActiveTab) 1f else 0f
                             val raw = if (isDragging) dragFraction else pageFractionProvider()
                             translationX = NavCapsuleMath.indicatorTranslationPx(raw, slotWidthPx, count, isRtl)
-                            if (!calmStaticMode) {
+                            if (useLiquidGlass) {
                                 scaleX = liquidStretchX
                                 scaleY = liquidSquashY
                             }
@@ -364,19 +374,21 @@ fun FloatingNavCapsule(
                             animationSpec = FocusMotion.fastTween(reduceMotion),
                             label = "nav_tint_${item.pageIndex}"
                         )
-                        val iconPop = remember(item.pageIndex) { Animatable(1f) }
-                        LaunchedEffect(selected, calmStaticMode) {
-                            if (selected && !calmStaticMode) {
-                                iconPop.snapTo(0.86f)
-                                iconPop.animateTo(
-                                    targetValue = 1f,
-                                    animationSpec = spring(
-                                        dampingRatio = Spring.DampingRatioMediumBouncy,
-                                        stiffness = Spring.StiffnessMedium
+                        val iconPop = if (useLiquidGlass) remember(item.pageIndex) { Animatable(1f) } else null
+                        if (iconPop != null) {
+                            LaunchedEffect(selected, useLiquidGlass) {
+                                if (selected && useLiquidGlass) {
+                                    iconPop.snapTo(0.86f)
+                                    iconPop.animateTo(
+                                        targetValue = 1f,
+                                        animationSpec = spring(
+                                            dampingRatio = Spring.DampingRatioMediumBouncy,
+                                            stiffness = Spring.StiffnessMedium
+                                        )
                                     )
-                                )
-                            } else {
-                                iconPop.snapTo(1f)
+                                } else {
+                                    iconPop.snapTo(1f)
+                                }
                             }
                         }
 
@@ -409,11 +421,15 @@ fun FloatingNavCapsule(
                                 tint = tint,
                                 modifier = Modifier
                                     .size(20.dp)
-                                    .graphicsLayer {
-                                        val s = iconPop.value
-                                        scaleX = s
-                                        scaleY = s
-                                    }
+                                    .then(
+                                        if (iconPop != null) {
+                                            Modifier.graphicsLayer {
+                                                val s = iconPop.value
+                                                scaleX = s
+                                                scaleY = s
+                                            }
+                                        } else Modifier
+                                    )
                             )
                             Text(
                                 text = item.label,
