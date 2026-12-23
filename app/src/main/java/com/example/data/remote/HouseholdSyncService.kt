@@ -33,7 +33,6 @@ import com.example.data.model.SyncedDeviceApp
 import com.example.data.model.TamperEvent
 import com.example.data.model.TamperEventType
 import com.example.data.model.TamperSeverity
-import com.example.data.model.TokenValidationResult
 import com.google.firebase.Firebase
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.auth
@@ -42,6 +41,7 @@ import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.FirebaseFirestoreException
 import com.google.firebase.firestore.SetOptions
+import com.google.firebase.functions.FirebaseFunctions
 import com.google.firebase.firestore.snapshots
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.Flow
@@ -51,7 +51,6 @@ import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.tasks.await
 import java.security.MessageDigest
-import java.security.SecureRandom
 import java.util.Locale
 import java.util.UUID
 
@@ -76,7 +75,8 @@ data class JoinedHouseholdResult(
  */
 class HouseholdSyncService(
     private val db: FirebaseFirestore?,
-    private val auth: FirebaseAuth? = null
+    private val auth: FirebaseAuth? = null,
+    private val functions: FirebaseFunctions? = null
 ) {
     constructor(context: Context) : this(
         db = runCatching {
@@ -84,10 +84,10 @@ class HouseholdSyncService(
                 context.applicationContext.getString(R.string.firestore_database_id)
             )
         }.getOrNull(),
-        auth = runCatching { Firebase.auth }.getOrNull()
+        auth = runCatching { Firebase.auth }.getOrNull(),
+        functions = runCatching { FirebaseFunctions.getInstance("us-central1") }.getOrNull()
     )
 
-    private val secureRandom = SecureRandom()
 
     private fun requireDb(): FirebaseFirestore =
         db ?: throw IllegalStateException("Firebase is not configured.")
@@ -96,18 +96,11 @@ class HouseholdSyncService(
         auth?.currentUser?.uid?.takeIf { it.isNotBlank() }
             ?: throw IllegalStateException("User must be signed in with Google.")
 
+    private fun requireFunctions(): FirebaseFunctions =
+        functions ?: throw IllegalStateException("Firebase Cloud Functions are not configured.")
+
     private fun householdDoc(hid: String) = requireDb().collection("households").document(hid)
-    private fun tokenDoc(code: String) = requireDb().collection("pairingTokens").document(code)
     private fun legacyUserDoc(uid: String) = requireDb().collection("users").document(uid)
-
-    private fun generateSixDigitCode(): String =
-        (100000 + secureRandom.nextInt(900000)).toString()
-
-    private fun generateSecret(): String {
-        val bytes = ByteArray(12)
-        secureRandom.nextBytes(bytes)
-        return bytes.joinToString("") { "%02x".format(it) }
-    }
 
     private fun sha256(input: String): String {
         val md = MessageDigest.getInstance("SHA-256")
@@ -509,7 +502,8 @@ class HouseholdSyncService(
     }
 
     /**
-     * Generates a real single-use 6-digit pairing token with 5-minute TTL on Firestore.
+     * Creates an invitation through the trusted backend. The secret is returned only
+     * to this manager and is never stored in a client-readable Firestore document.
      */
     suspend fun createPairingToken(
         householdId: String,
@@ -518,46 +512,48 @@ class HouseholdSyncService(
     ): Result<PairingTokenRecord> {
         return try {
             val uid = requireUserId()
-            if (householdId.isBlank()) return Result.failure(IllegalStateException("Household not ready."))
-            val normalizedRole = if (defaultRole == DeviceRole.MEMBER) DeviceRole.MEMBER else DeviceRole.MANAGER
-            val secret = generateSecret()
-            val expiresAt = System.currentTimeMillis() + CrossDeviceEngine.PAIRING_TTL_MS
-
-            var chosenCode = generateSixDigitCode()
-            // Avoid colliding with any existing token doc (calling set() on an existing doc triggers update rules -> PERMISSION_DENIED)
-            var foundUnusedCode = false
-            for (attempt in 0 until 6) {
-                val snap = runCatching { tokenDoc(chosenCode).get().await() }.getOrNull()
-                if (snap == null || !snap.exists()) {
-                    foundUnusedCode = true
-                    break
-                }
-                chosenCode = generateSixDigitCode()
+            if (householdId.isBlank()) {
+                return Result.failure(IllegalStateException("Household not ready."))
             }
-            if (!foundUnusedCode) {
-                chosenCode = generateSixDigitCode()
+            val normalizedRole = if (defaultRole == DeviceRole.MEMBER) {
+                DeviceRole.MEMBER
+            } else {
+                DeviceRole.MANAGER
             }
-
-            tokenDoc(chosenCode).set(
-                mapOf(
-                    "householdId" to householdId,
-                    "householdName" to householdName.ifBlank { "Focus Group" }.take(80),
-                    "createdByUid" to uid,
-                    "defaultRole" to normalizedRole.name,
-                    "tokenSecret" to secret,
-                    "expiresAtEpochMs" to expiresAt,
-                    "used" to false,
-                    "usedByUid" to "",
-                    "usedByDeviceId" to "",
-                    "createdAt" to FieldValue.serverTimestamp()
+            val response = requireFunctions()
+                .getHttpsCallable("createHouseholdPairingToken")
+                .call(
+                    mapOf(
+                        "householdId" to householdId,
+                        "householdName" to householdName.ifBlank { "Focus Group" }.take(80),
+                        "defaultRole" to normalizedRole.name
+                    )
                 )
-            ).await()
+                .await()
+            val payload = response.data as? Map<*, *>
+                ?: throw IllegalStateException("Invalid invitation response.")
+            val code = payload["code"] as? String
+                ?: throw IllegalStateException("Invitation code missing.")
+            val secret = payload["secret"] as? String
+                ?: throw IllegalStateException("Invitation secret missing.")
+            val expiresAt = (payload["expiresAtEpochMs"] as? Number)?.toLong()
+                ?: throw IllegalStateException("Invitation expiry missing.")
+            val resolvedHouseholdId = payload["householdId"] as? String
+                ?: throw IllegalStateException("Household identifier missing.")
+            val resolvedHouseholdName = payload["householdName"] as? String ?: "Focus Group"
+
+            if (!code.matches(Regex("^[0-9]{6}$")) ||
+                !secret.matches(Regex("^[a-fA-F0-9]{64}$")) ||
+                expiresAt <= System.currentTimeMillis()
+            ) {
+                throw IllegalStateException("Backend returned an invalid invitation.")
+            }
 
             Result.success(
                 PairingTokenRecord(
-                    code = chosenCode,
-                    householdId = householdId,
-                    householdName = householdName.ifBlank { "Focus Group" },
+                    code = code,
+                    householdId = resolvedHouseholdId,
+                    householdName = resolvedHouseholdName,
                     createdByUid = uid,
                     defaultRole = normalizedRole.name,
                     tokenSecret = secret,
@@ -577,7 +573,10 @@ class HouseholdSyncService(
         return try {
             val clean = code.filter { it.isDigit() }
             if (clean.length != 6) return Result.success(Unit)
-            tokenDoc(clean).delete().await()
+            requireFunctions()
+                .getHttpsCallable("revokeHouseholdPairingToken")
+                .call(mapOf("code" to clean))
+                .await()
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
@@ -587,8 +586,8 @@ class HouseholdSyncService(
     }
 
     /**
-     * Real atomic pairing handshake: validates token (QR URI or 6-digit code), marks token used,
-     * joins household atomically, registers this real device, and persists activeHouseholdId.
+     * QR and manual redemption both require the 256-bit secret and are performed
+     * by a server-side transaction protected by Firebase Authentication and App Check.
      */
     suspend fun redeemPairingTokenAndJoin(
         rawInput: String,
@@ -601,68 +600,29 @@ class HouseholdSyncService(
             val uid = requireUserId()
             val parsed = CrossDeviceEngine.parsePairingInput(rawInput)
                 ?: return Result.failure(IllegalArgumentException("INVALID_CODE"))
+            val secret = parsed.secret?.takeIf { it.matches(Regex("^[a-fA-F0-9]{64}$")) }
+                ?: return Result.failure(IllegalArgumentException("INVALID_SECRET"))
 
-            val tRef = tokenDoc(parsed.code)
-            val tSnap = tRef.get().await()
-            if (!tSnap.exists()) {
-                return Result.failure(IllegalArgumentException("INVALID_CODE"))
+            val response = requireFunctions()
+                .getHttpsCallable("redeemHouseholdPairingToken")
+                .call(mapOf("code" to parsed.code, "secret" to secret))
+                .await()
+            val payload = response.data as? Map<*, *>
+                ?: throw IllegalStateException("Invalid invitation redemption response.")
+            val targetHid = payload["householdId"] as? String
+                ?: throw IllegalStateException("Household identifier missing.")
+            val householdName = payload["householdName"] as? String ?: "Focus Group"
+            val assignedRole = payload["assignedRole"] as? String
+                ?: throw IllegalStateException("Assigned role missing.")
+            if (assignedRole !in setOf(DeviceRole.MANAGER.name, DeviceRole.MEMBER.name)) {
+                throw IllegalStateException("Invalid assigned household role.")
             }
-            val token = tSnap.toObject(PairingTokenRecord::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
-                ?: return Result.failure(IllegalArgumentException("INVALID_CODE"))
 
-            val now = System.currentTimeMillis()
-            val validation = CrossDeviceEngine.validateTokenRedemption(token, parsed.secret, now)
-            if (validation != TokenValidationResult.VALID) {
-                return Result.failure(IllegalStateException(validation.name))
-            }
-
-            val targetHid = token.householdId
+            // The server adds this UID to the household atomically before device registration.
             val hhRef = householdDoc(targetHid)
-
-            // Step 1: Atomic WriteBatch — claim token + add uid to household memberUids (and managerUids if MANAGER)
-            // Note: Security rules verify getAfter(pairingTokens/{code}).used == true && usedByUid == uid!
-            // Build updated member lists using a pre-read if already member; otherwise we read safely or rely on token claim.
-            val currentHhSnap = runCatching { hhRef.get().await() }.getOrNull()
-            val existingMembers = (currentHhSnap?.get("memberUids") as? List<*>)
-                ?.filterIsInstance<String>()
-                ?.toMutableList()
-                ?: mutableListOf()
-            val existingManagers = (currentHhSnap?.get("managerUids") as? List<*>)
-                ?.filterIsInstance<String>()
-                ?.toMutableList()
-                ?: mutableListOf()
-
-            if (!existingMembers.contains(uid)) existingMembers.add(uid)
-            val assignedRole = if (token.defaultRole == DeviceRole.MANAGER.name) {
-                if (!existingManagers.contains(uid)) existingManagers.add(uid)
-                DeviceRole.MANAGER.name
-            } else {
-                DeviceRole.MEMBER.name
-            }
-
-            val batch = requireDb().batch()
-            batch.update(
-                tRef,
-                mapOf(
-                    "used" to true,
-                    "usedByUid" to uid,
-                    "usedByDeviceId" to deviceId
-                )
-            )
-            // Use arrayUnion so joining works even when caller isn't yet in memberUids (cannot pre-read household doc)!
-            val hhUpdates = mutableMapOf<String, Any>(
-                "memberUids" to FieldValue.arrayUnion(uid),
-                "lastJoinTokenCode" to parsed.code,
-                "updatedAt" to FieldValue.serverTimestamp()
-            )
-            if (token.defaultRole == DeviceRole.MANAGER.name) {
-                hhUpdates["managerUids"] = FieldValue.arrayUnion(uid)
-            }
-            batch.update(hhRef, hhUpdates)
-            batch.commit().await()
-
-            // Step 2: Now caller IS a verified member of targetHid -> create real device document!
-            val modelName = "${Build.MANUFACTURER} ${Build.MODEL}".trim().ifBlank { "Android Device" }.take(80)
+            val now = System.currentTimeMillis()
+            val modelName = "${Build.MANUFACTURER} ${Build.MODEL}".trim()
+                .ifBlank { "Android Device" }.take(80)
             val resolvedName = deviceName.trim().ifBlank { modelName }.take(80)
             hhRef.collection("devices").document(deviceId).set(
                 mapOf(
@@ -688,7 +648,6 @@ class HouseholdSyncService(
                 )
             ).await()
 
-            // Persist activeHouseholdId on user profile
             runCatching {
                 legacyUserDoc(uid).update(
                     mapOf(
@@ -701,7 +660,7 @@ class HouseholdSyncService(
             Result.success(
                 JoinedHouseholdResult(
                     householdId = targetHid,
-                    householdName = token.householdName.ifBlank { "Focus Group" },
+                    householdName = householdName,
                     assignedRole = assignedRole
                 )
             )
