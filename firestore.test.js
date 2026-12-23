@@ -389,6 +389,55 @@ test("Governance rules enforce timeRequests cap, manager-only approval, and appe
     targetGroupId: "family_all_devices",
   }));
 
+  // Audit logs are append-only and must be attributed to the caller's own active device.
+  const tamperRef = member.collection("households").doc(hhId).collection("tamperEvents");
+  const tamperBase = {
+    eventType: "CLOCK_DRIFT",
+    deviceId: "dev_bob",
+    detail: "System clock changed",
+    severity: "WARNING",
+    createdAt: past,
+  };
+  await assertSucceeds(tamperRef.doc("tamper_owned").set(tamperBase));
+  await assertFails(tamperRef.doc("tamper_spoof").set({
+    ...tamperBase,
+    deviceId: "dev_alice",
+  }));
+
+  const overrideRef = member.collection("households").doc(hhId).collection("overrideLogs");
+  const overrideBase = {
+    packageId: "com.example.video",
+    durationMinutes: 5,
+    reason: "Test extension",
+    deviceId: "dev_bob",
+    createdAt: past,
+  };
+  await assertSucceeds(overrideRef.doc("override_owned").set(overrideBase));
+  await assertFails(overrideRef.doc("override_spoof").set({
+    ...overrideBase,
+    deviceId: "dev_alice",
+  }));
+
+  const ackRef = member.collection("households").doc(hhId).collection("policyAcks");
+  const ackBase = {
+    policyId: "pol_test",
+    packageId: "com.example.video",
+    deviceId: "dev_bob",
+    deviceName: "Member Phone",
+    version: 1,
+    state: "ENFORCED",
+    transport: "FIRESTORE",
+    reason: "",
+    accessibilityEnabled: true,
+    ackAtEpochMs: Date.now(),
+    updatedAt: past,
+  };
+  await assertSucceeds(ackRef.doc("ack_owned").set(ackBase));
+  await assertFails(ackRef.doc("ack_spoof").set({
+    ...ackBase,
+    deviceId: "dev_alice",
+  }));
+
   // Usage events must be attributed to an active device owned by the caller.
   const householdEvents = member.collection("households").doc(hhId).collection("usageEvents");
   const usageEventBase = {
@@ -466,6 +515,40 @@ test("Governance rules enforce timeRequests cap, manager-only approval, and appe
     updatedAt: past,
   }));
 
+  // Only managers can create strict household focus sessions or escalate a flexible session.
+  const focusSessions = member.collection("households").doc(hhId).collection("focusSessions");
+  const focusBase = {
+    title: "Member focus",
+    durationMinutes: 30,
+    remainingSeconds: 1800,
+    status: "ACTIVE",
+    blockedPackages: ["com.example.video"],
+    allowedEssentials: [],
+    strictMode: false,
+    crossDevice: true,
+    participatingDeviceIds: ["dev_bob"],
+    startedAtEpochMs: Date.now() - 1000,
+    endsAtEpochMs: Date.now() + 1800000,
+    createdAt: past,
+    updatedAt: past,
+  };
+  await assertSucceeds(focusSessions.doc("flexible_member").set(focusBase));
+  await assertFails(focusSessions.doc("strict_member").set({
+    ...focusBase,
+    strictMode: true,
+  }));
+  await assertFails(focusSessions.doc("flexible_member").update({
+    strictMode: true,
+    updatedAt: new Date(),
+  }));
+  const managerFocus = manager.collection("households").doc(hhId).collection("focusSessions");
+  await assertSucceeds(managerFocus.doc("strict_manager").set({
+    ...focusBase,
+    title: "Manager strict focus",
+    strictMode: true,
+    participatingDeviceIds: ["dev_alice", "dev_bob"],
+  }));
+
   // Shared extension quotas and active grants are manager-owned.
   const extensionStateRef = manager.collection("households").doc(hhId)
     .collection("extensionState").doc("current");
@@ -501,6 +584,24 @@ test("Governance rules enforce timeRequests cap, manager-only approval, and appe
       createdAtEpochMs: Date.now() - 4000,
       expiresAtEpochMs: Date.now() + 3600000,
       idempotencyKey: "idem_1",
+      createdAt: past,
+    })
+  );
+
+  await assertFails(
+    member.collection("households").doc(hhId).collection("timeRequests").doc("tr_spoof_device").set({
+      householdId: hhId,
+      requesterUid: BOB_UID,
+      requesterDeviceId: "dev_alice",
+      requesterDeviceName: "Manager Phone",
+      requestedMinutes: 30,
+      reason: "Spoofed device",
+      status: "PENDING",
+      targetPackageId: "",
+      targetAppLabel: "",
+      createdAtEpochMs: Date.now() - 4000,
+      expiresAtEpochMs: Date.now() + 3600000,
+      idempotencyKey: "idem_spoof",
       createdAt: past,
     })
   );
