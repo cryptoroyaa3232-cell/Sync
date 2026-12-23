@@ -18,7 +18,7 @@ Review basis: Android Developers security guidance, Firebase App Check and Fires
 2. **Android backup and migration**
    - `android:allowBackup` is disabled.
    - Legacy backup rules and Android 12+ cloud/device-transfer rules exclude all app-private storage domains.
-   - The app's own password-protected AES-GCM `.syncbak` export/import remains the supported backup path. Users must explicitly create and protect their own portable backup.
+   - The app's own password-protected AES-GCM `.syncbak` export/import remains the supported backup path. New portable backups default to PBKDF2-HMAC-SHA256 with 600,000 iterations; older supported files remain importable, while imports are capped at 1,000,000 iterations and validated salt/IV sizes. Users must explicitly create and protect their own portable backup.
 
 3. **Firebase App Check**
    - Release builds install the Play Integrity provider.
@@ -26,21 +26,21 @@ Review basis: Android Developers security guidance, Firebase App Check and Fires
    - App Check is initialized in the Application class before app code uses Firebase.
    - The app's Gradle build now fails when `google-services.json` is missing instead of silently producing a Firebase-incomplete build.
 
-3a. **LAN pairing KDF**
+4. **LAN pairing KDF**
    - LAN pairing now derives its AES-256 key with PBKDF2-HMAC-SHA256 at 600,000 iterations (up from 12,000).
    - LAN protocol version was bumped to v3 and its session-key domain separator changed. Both devices must install the same protocol version before LAN pairing; mixed v2/v3 devices are intentionally rejected.
 
-4. **External import boundary**
+5. **External import boundary**
    - Shared/imported payloads are restricted to the supported JSON/CSV/plain-text MIME types.
    - Both text extras and content-provider streams are capped at `ExternalTimeSyncEngine.MAX_PAYLOAD_BYTES` (512,000 bytes).
    - URI imports must use `content://`; the display filename is sanitized before it is passed into UI state.
 
-5. **Firestore pairing-token lifetime**
+6. **Firestore pairing-token lifetime**
    - New pairing-token documents are constrained by Rules to a future expiry no more than six minutes after server request time to tolerate up to one minute of client clock skew; the app's normal token TTL remains five minutes.
    - Non-creator reads are limited to active, unused tokens inside that short window. Creators can still inspect their own tokens and check missing IDs for collision handling.
    - Emulator test cases were added for expired and used token reads.
 
-6. **Build pipeline**
+7. **Build pipeline**
    - GitHub Actions now requests only `contents: read`.
    - Third-party actions used by the build workflow are pinned to full commit SHAs.
    - Release signing secrets must be either all present or all absent; when present, the upload keystore is decoded, checked for the expected `upload` alias, and given restrictive file permissions.
