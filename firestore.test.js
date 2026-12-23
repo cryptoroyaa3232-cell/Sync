@@ -749,3 +749,55 @@ test("Pairing tokens and rate limits are server-only", async () => {
   await assertFails(tokenRef.update({ used: true, usedByUid: ALICE_UID }));
   await assertFails(tokenRef.delete());
 });
+
+test("Managers cannot add or promote household members through direct Firestore writes", async () => {
+  const manager = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const past = new Date(Date.now() - 5000);
+  const hhId = "hh_membership_server_only";
+
+  await assertSucceeds(
+    manager.collection("households").doc(hhId).set({
+      name: "Family",
+      ownerUid: ALICE_UID,
+      memberUids: [ALICE_UID, BOB_UID],
+      managerUids: [ALICE_UID],
+      createdAt: past,
+      updatedAt: past,
+    })
+  );
+
+  // A manager cannot add an arbitrary UID without the server-side invite flow.
+  await assertFails(
+    manager.collection("households").doc(hhId).update({
+      memberUids: [ALICE_UID, BOB_UID, "mallory_789"],
+      updatedAt: new Date(),
+    })
+  );
+
+  // A manager cannot promote an existing member by directly editing managerUids.
+  await assertFails(
+    manager.collection("households").doc(hhId).update({
+      managerUids: [ALICE_UID, BOB_UID],
+      updatedAt: new Date(),
+    })
+  );
+
+  // A manager can still revoke an existing member and demote that member atomically.
+  await assertSucceeds(
+    manager.collection("households").doc(hhId).update({
+      memberUids: [ALICE_UID],
+      managerUids: [ALICE_UID],
+      updatedAt: new Date(),
+    })
+  );
+
+  // The household owner cannot be removed from its own household.
+  await assertFails(
+    manager.collection("households").doc(hhId).update({
+      memberUids: [],
+      managerUids: [],
+      updatedAt: new Date(),
+    })
+  );
+});
+
