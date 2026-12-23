@@ -1,6 +1,7 @@
+# IDE and local Gradle state
 *.iml
-.gradle
-.kotlin
+.gradle/
+.kotlin/
 /local.properties
 /.idea/caches
 /.idea/libraries
@@ -9,12 +10,40 @@
 /.idea/navEditor.xml
 /.idea/assetWizardSettings.xml
 .DS_Store
-/build
-/captures
-.externalNativeBuild
-.cxx
+/build/
+/captures/
+.externalNativeBuild/
+.cxx/
 local.properties
-.env
-debug.keystore
 .android-preview/
 *-debug.log
+
+# Local environment and API credentials
+.env
+.env.*
+!.env.example
+**/.env
+**/.env.*
+!**/.env.example
+
+# Firebase client and service credentials
+**/google-services.json
+**/*service-account*.json
+**/serviceAccount*.json
+**/*firebase-adminsdk*.json
+
+# Android signing material and private keys
+*.jks
+*.keystore
+*.p12
+*.pfx
+*.privatekey
+
+# Firebase CLI / local JavaScript artifacts
+.firebase/
+firebase-debug.log
+firestore-debug.log
+ui-debug.log
+database-debug.log
+node_modules/
+npm-debug.log*
