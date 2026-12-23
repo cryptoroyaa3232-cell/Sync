@@ -644,6 +644,21 @@ test("Governance rules enforce timeRequests cap, manager-only approval, and appe
     })
   );
 
+  // A member cannot forge a manager actor role on otherwise ordinary ledger events.
+  await assertFails(
+    member.collection("households").doc(hhId).collection("timeLedger").doc("led_spoof_role").set({
+      householdId: hhId,
+      eventType: "TIMER_STARTED",
+      actorUid: BOB_UID,
+      actorRole: "MANAGER",
+      previousBalanceMinutes: 0,
+      deltaMinutes: 0,
+      newBalanceMinutes: 0,
+      eventEpochMs: Date.now() - 1000,
+      serverTimestamp: past,
+    })
+  );
+
   // Append-only ledger: manager creates, nobody can edit/delete, member cannot spoof approval
   const ledgerRef = manager.collection("households").doc(hhId).collection("timeLedger").doc("led_1");
   await assertSucceeds(
