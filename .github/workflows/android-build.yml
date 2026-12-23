@@ -7,7 +7,44 @@ on:
     branches: [ main, master ]
   workflow_dispatch:
 
+permissions:
+  contents: read
+
+concurrency:
+  group: android-ci-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
+  firebase-security-tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v5
+
+      - name: Set up Node.js 22
+        uses: actions/setup-node@v5
+        with:
+          node-version: "22"
+
+      - name: Set up Java 25 for Firebase Emulator
+        uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: "25"
+
+      - name: Install pinned root test dependencies
+        run: npm install --no-package-lock --ignore-scripts --no-audit --no-fund
+
+      - name: Install Cloud Functions dependencies
+        run: npm install --prefix functions --no-package-lock --ignore-scripts --no-audit --no-fund
+
+      - name: Validate Cloud Functions entrypoint syntax
+        run: node --check functions/index.js
+
+      - name: Run server-side security unit tests and Firestore Rules Emulator tests
+        run: npm run test:security
+
   build-and-test:
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -48,13 +85,25 @@ jobs:
           except (OSError, json.JSONDecodeError, KeyError, TypeError) as exc:
               raise SystemExit(f"Invalid google-services.json: {exc}")
 
+          web_oauth_clients = [
+              oauth.get("client_id")
+              for item in clients
+              for oauth in item.get("oauth_client", [])
+              if oauth.get("client_type") == 3 and oauth.get("client_id")
+          ]
+
           if not project_id or expected_package not in packages:
               raise SystemExit(
                   "google-services.json does not contain the expected Android package "
                   "com.aistudio.focussync.kqxmpv."
               )
+          if not web_oauth_clients:
+              raise SystemExit(
+                  "google-services.json is missing a Web OAuth client (client_type=3); "
+                  "Google Credential Manager sign-in cannot be configured."
+              )
 
-          print("Firebase Android configuration restored and validated.")
+          print("Firebase Android package and Web OAuth client configuration validated.")
           PY
 
       - name: Set up JDK 21
@@ -110,12 +159,21 @@ jobs:
           STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: |
+          set -euo pipefail
+
           if [ -n "$KEYSTORE_BASE64" ] && [ -n "$STORE_PASSWORD" ] && [ -n "$KEY_PASSWORD" ]; then
-            printf '%s' "$KEYSTORE_BASE64" | tr -d '[:space:]' | base64 -d > my-upload-key.jks
+            printf '%s' "$KEYSTORE_BASE64" | tr -d '[:space:]' | base64 --decode > my-upload-key.jks
+            test -s my-upload-key.jks
+            keytool -list -keystore my-upload-key.jks -storepass "$STORE_PASSWORD" -alias upload > /dev/null
             echo "enabled=true" >> "$GITHUB_OUTPUT"
+            echo "Release signing keystore validated."
           else
             echo "enabled=false" >> "$GITHUB_OUTPUT"
-            echo "Release signing secrets not set; skipping signed release APK/AAB."
+            echo "::warning::Release signing secrets are incomplete. Signed release APK/AAB were not built."
+            {
+              echo "## Release build not produced"
+              echo "The CI run only validates the debug build. Add RELEASE_KEYSTORE_BASE64, STORE_PASSWORD, and KEY_PASSWORD before creating a production release."
+            } >> "$GITHUB_STEP_SUMMARY"
           fi
 
       - name: Make Gradle wrapper executable
@@ -155,6 +213,30 @@ jobs:
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: ./gradlew :app:bundleRelease --no-daemon --stacktrace -Dorg.gradle.jvmargs="-Xmx3g -Dfile.encoding=UTF-8"
 
+      - name: Verify release signatures and generate checksums
+        if: steps.release_key.outputs.enabled == 'true'
+        run: |
+          set -euo pipefail
+          APK="$(find app/build/outputs/apk/release -maxdepth 1 -name '*.apk' -print -quit)"
+          AAB="$(find app/build/outputs/bundle/release -maxdepth 1 -name '*.aab' -print -quit)"
+          test -n "$APK" && test -s "$APK"
+          test -n "$AAB" && test -s "$AAB"
+          "$ANDROID_HOME/build-tools/37.0.0/apksigner" verify --verbose "$APK"
+          jarsigner -verify "$AAB" > /dev/null
+          mkdir -p release-verification
+          sha256sum "$APK" "$AAB" > release-verification/SHA256SUMS
+          "$ANDROID_HOME/build-tools/37.0.0/apksigner" verify --print-certs "$APK" > release-verification/apk-certificate.txt
+          keytool -printcert -jarfile "$AAB" > release-verification/aab-certificate.txt
+          cat release-verification/SHA256SUMS
+
+      - name: Upload release verification evidence
+        if: steps.release_key.outputs.enabled == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: Focus-Release-Verification
+          path: release-verification/*
+          if-no-files-found: error
+
       - name: Upload Release AAB
         if: steps.release_key.outputs.enabled == 'true'
         uses: actions/upload-artifact@v4
@@ -168,3 +250,13 @@ jobs:
 
       - name: Run Android Lint
         run: ./gradlew :app:lintDebug --no-daemon --stacktrace -Dorg.gradle.jvmargs="-Xmx3g -Dfile.encoding=UTF-8"
+
+      - name: Upload Android Lint report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: Android-Lint-Report
+          path: |
+            app/build/reports/lint-results-debug.html
+            app/build/intermediates/lint_intermediate_text_report/debug/lintReportDebug/lint-results-debug.txt
+          if-no-files-found: warn

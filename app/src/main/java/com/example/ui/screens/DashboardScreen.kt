@@ -320,20 +320,22 @@ fun DashboardScreen(
         previewScenarioId?.let { DynamicDashboardEngine.specFor(it) } ?: autoScenarioSpec
     }
     val isPreviewMode = previewScenarioId != null && previewScenarioId != autoScenarioSpec.id
-    val dynamicChartModel = remember(displayedSpec, dashboardSignals, isPreviewMode, topAppsList, devices) {
+    val dynamicChartModelForScenario = remember(dashboardSignals, autoScenarioSpec.id, topAppsList, devices) {
         val deviceShares = devices.take(4).map { d ->
             val label = d.deviceName.ifBlank { d.model.ifBlank { d.id.take(6) } }
             val value = if (d.todayUsageMinutes > 0L) d.todayUsageMinutes
             else if (d.status == DeviceStatus.ONLINE.name) 1L else 0L
             label to value
         }
-        DynamicDashboardEngine.buildChartModel(
-            spec = displayedSpec,
-            signals = dashboardSignals,
-            isPreview = isPreviewMode,
-            topApps = topAppsList,
-            deviceShares = deviceShares,
-        )
+        ({ scenario: com.example.domain.DashboardScenarioSpec ->
+            DynamicDashboardEngine.buildChartModel(
+                spec = scenario,
+                signals = dashboardSignals,
+                isPreview = scenario.id != autoScenarioSpec.id,
+                topApps = topAppsList,
+                deviceShares = deviceShares,
+            )
+        })
     }
 
     val listState = androidx.compose.foundation.lazy.rememberLazyListState()
@@ -725,7 +727,8 @@ fun DashboardScreen(
         item(key = "dynamic_dashboard_hero") {
             DynamicDashboardHeroCard(
                 spec = displayedSpec,
-                model = dynamicChartModel,
+                modelForScenario = dynamicChartModelForScenario,
+                activeAutoScenarioId = autoScenarioSpec.id,
                 isPreview = isPreviewMode,
                 isFa = isFa,
                 onOpenScenarioBrowser = {
@@ -991,7 +994,7 @@ fun DashboardScreen(
                     Spacer(modifier = Modifier.height(14.dp))
                     com.example.ui.components.DynamicDashboardChart(
                         chartType = com.example.domain.DashboardChartType.HOURLY_PEAK_BARS,
-                        model = dynamicChartModel,
+                        model = dynamicChartModelForScenario(displayedSpec),
                         accent = tokens.primary,
                         isFa = isFa,
                         compact = false,

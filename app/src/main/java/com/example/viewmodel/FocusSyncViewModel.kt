@@ -94,6 +94,7 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import org.json.JSONObject
 import java.util.Calendar
+import java.util.TimeZone
 
 enum class FocusSyncTab {
     DASHBOARD, DEVICES, LIMITS, FOCUS, ANALYTICS, SETTINGS
@@ -1928,6 +1929,16 @@ class FocusSyncViewModel(
         viewModelScope.launch {
             val isFa = preferences.value.language == AppLanguage.FA
             val store = extensionQuotaStore ?: return@launch
+            if (_activeHouseholdId.value.isNotBlank() &&
+                !CrossDeviceEngine.isManagerRole(preferences.value.deviceRole)
+            ) {
+                _bannerMessage.value = if (isFa) {
+                    "فقط مدیر خانواده می‌تواند سقف سهمیه تمدید را تغییر دهد."
+                } else {
+                    "Only a household manager can edit shared extension limits."
+                }
+                return@launch
+            }
             val res = store.tryUpdateWeeklyQuotas(newLimits)
             _bannerMessage.value = res.fold(
                 onSuccess = { updated ->
@@ -1947,8 +1958,12 @@ class FocusSyncViewModel(
         }
     }
 
-    private fun syncExtensionStateOut(updated: ExtensionQuotaState) {
+    private fun syncExtensionStateLanOnly(updated: ExtensionQuotaState) {
         runCatching { onLocalExtensionsChangedForLanPush?.invoke(updated) }
+    }
+
+    private fun syncExtensionStateOut(updated: ExtensionQuotaState) {
+        syncExtensionStateLanOnly(updated)
         if (isCloudAuthenticated && householdService != null && canSyncCloud()) {
             val hid = _activeHouseholdId.value
             viewModelScope.launch {
@@ -1970,29 +1985,33 @@ class FocusSyncViewModel(
             val devId = _currentDeviceId.value.ifBlank { "local" }
             val online = canSyncCloud()
             val store = extensionQuotaStore
-            if (store != null) {
-                when (val attempt = store.tryGrantExtension(packageId, tier, reason)) {
-                    is GrantExtensionResult.Success -> {
-                        val loggedMin = if (tier.isUnlimitedForDay) 1440L else tier.durationMinutes
-                        repository.logEmergencyOverride(packageId, loggedMin, reason.ifBlank { tier.labelEn }, devId, isOnline = online)
-                        syncExtensionStateOut(attempt.updatedState)
-                        appContext?.let { ctx ->
-                            EnforcementScheduler.scheduleExtensionExpiry(ctx, packageId, attempt.extension.expiresAtEpochMs)
-                            AppBlockingService.refreshIfRunning(ctx)
-                        }
-                        _shieldApp.value = null
-                        _bannerMessage.value = if (isFa) {
-                            "تمدید ${tier.labelFa} برای امروز فعال شد."
-                        } else {
-                            "${tier.labelEn} extension granted."
-                        }
-                    }
+
+            if (store == null) {
+                val loggedMin = if (tier.isUnlimitedForDay) 1440L else tier.durationMinutes
+                val result = repository.logEmergencyOverride(
+                    packageId,
+                    loggedMin,
+                    reason,
+                    devId,
+                    isOnline = online
+                )
+                if (result.isSuccess) _shieldApp.value = null
+                return@launch
+            }
+
+            val householdId = _activeHouseholdId.value
+            val service = householdService
+            if (isCloudAuthenticated && service != null && online && householdId.isNotBlank()) {
+                // Keep the local offline quota guard, but do not persist a cloud-household
+                // grant until the server has atomically approved and stored it.
+                when (store.previewGrantExtension(packageId, tier, reason)) {
                     GrantExtensionResult.AlreadyUsedToday -> {
                         _bannerMessage.value = if (isFa) {
                             "سهمیه تمدید یک‌باره امروز برای این برنامه استفاده شده است."
                         } else {
                             "Today's one-time extension was already used for this app."
                         }
+                        return@launch
                     }
                     GrantExtensionResult.WeeklyQuotaExhausted -> {
                         _bannerMessage.value = if (isFa) {
@@ -2000,16 +2019,110 @@ class FocusSyncViewModel(
                         } else {
                             "Weekly quota for this extension tier is exhausted."
                         }
+                        return@launch
                     }
+                    is GrantExtensionResult.Success -> Unit
                 }
+
+                val serverDeviceId = _currentDeviceId.value
+                    .ifBlank { prefsStore.getOrCreateDeviceId() }
+                val serverResult = service.grantHouseholdExtension(
+                    householdId = householdId,
+                    deviceId = serverDeviceId,
+                    packageId = packageId,
+                    tier = tier,
+                    reason = reason,
+                    timeZoneId = TimeZone.getDefault().id
+                )
+
+                serverResult.fold(
+                    onSuccess = { authoritative ->
+                        // Keep any previously used offline quota while applying the server's
+                        // authoritative grant and shared quota state.
+                        store.mergeRemoteState(authoritative)
+                        val latest = store.getState()
+                        syncExtensionStateLanOnly(latest)
+                        val granted = latest.activeExtensions[packageId]
+                            ?: authoritative.activeExtensions[packageId]
+                        if (granted == null) {
+                            _lastActionSyncError.value = "Server approved an extension but returned no active grant."
+                            return@fold
+                        }
+
+                        val loggedMin = if (tier.isUnlimitedForDay) 1440L else tier.durationMinutes
+                        repository.logEmergencyOverride(
+                            packageId,
+                            loggedMin,
+                            reason.ifBlank { tier.labelEn },
+                            serverDeviceId,
+                            isOnline = true
+                        )
+                        appContext?.let { ctx ->
+                            EnforcementScheduler.scheduleExtensionExpiry(ctx, packageId, granted.expiresAtEpochMs)
+                            AppBlockingService.refreshIfRunning(ctx)
+                        }
+                        _shieldApp.value = null
+                        _bannerMessage.value = if (isFa) {
+                            "تمدید ${tier.labelFa} با تأیید سرور فعال شد."
+                        } else {
+                            "${tier.labelEn} extension approved by the server."
+                        }
+                    },
+                    onFailure = { error ->
+                        _lastActionSyncError.value = error.message ?: "Extension approval failed"
+                        _bannerMessage.value = if (isFa) {
+                            "تمدید از طرف سرور تأیید نشد: ${error.message.orEmpty()}"
+                        } else {
+                            "Server did not approve this extension: ${error.message.orEmpty()}"
+                        }
+                    }
+                )
                 return@launch
             }
 
-            // Fallback path when running unit tests without Android DataStore
-            val loggedMin = if (tier.isUnlimitedForDay) 1440L else tier.durationMinutes
-            val res = repository.logEmergencyOverride(packageId, loggedMin, reason, devId, isOnline = online)
-            if (res.isSuccess) {
-                _shieldApp.value = null
+            // Offline/local and personal-account mode keep the existing on-device grant flow.
+            when (val attempt = store.tryGrantExtension(packageId, tier, reason)) {
+                is GrantExtensionResult.Success -> {
+                    val loggedMin = if (tier.isUnlimitedForDay) 1440L else tier.durationMinutes
+                    repository.logEmergencyOverride(
+                        packageId,
+                        loggedMin,
+                        reason.ifBlank { tier.labelEn },
+                        devId,
+                        isOnline = online
+                    )
+                    syncExtensionStateLanOnly(attempt.updatedState)
+                    if (isCloudAuthenticated && service != null && online && householdId.isBlank()) {
+                        val cloudResult = service.pushUserExtensionState(currentUserId, attempt.updatedState)
+                        cloudResult.onFailure { error ->
+                            _lastActionSyncError.value = error.message ?: "Extension sync failed"
+                        }
+                    }
+                    appContext?.let { ctx ->
+                        EnforcementScheduler.scheduleExtensionExpiry(ctx, packageId, attempt.extension.expiresAtEpochMs)
+                        AppBlockingService.refreshIfRunning(ctx)
+                    }
+                    _shieldApp.value = null
+                    _bannerMessage.value = if (isFa) {
+                        "تمدید ${tier.labelFa} برای امروز فعال شد."
+                    } else {
+                        "${tier.labelEn} extension granted."
+                    }
+                }
+                GrantExtensionResult.AlreadyUsedToday -> {
+                    _bannerMessage.value = if (isFa) {
+                        "سهمیه تمدید یک‌باره امروز برای این برنامه استفاده شده است."
+                    } else {
+                        "Today's one-time extension was already used for this app."
+                    }
+                }
+                GrantExtensionResult.WeeklyQuotaExhausted -> {
+                    _bannerMessage.value = if (isFa) {
+                        "سهمیه هفتگی این سطح تمدید به پایان رسیده است."
+                    } else {
+                        "Weekly quota for this extension tier is exhausted."
+                    }
+                }
             }
         }
     }

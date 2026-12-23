@@ -47,6 +47,28 @@ class ExtensionQuotaStore(private val context: Context) {
 
     suspend fun getState(): ExtensionQuotaState = stateFlow.first()
 
+    /**
+     * Computes a local preview without persisting it. Household-connected devices use this
+     * only to preserve their local offline quota guard before requesting server approval.
+     */
+    suspend fun previewGrantExtension(
+        packageId: String,
+        tier: ExtensionTier,
+        reason: String,
+        nowWallMs: Long = System.currentTimeMillis(),
+        baseOffsetMinutes: Long = 0L
+    ): GrantExtensionResult {
+        val current = getState()
+        return ExtensionQuotaManager.tryGrantExtension(
+            current,
+            packageId,
+            tier,
+            reason,
+            nowWallMs,
+            baseOffsetMinutes = baseOffsetMinutes
+        )
+    }
+
     suspend fun tryGrantExtension(
         packageId: String,
         tier: ExtensionTier,

@@ -346,6 +346,7 @@ data class SharedQuota(
     val consumedMinutes: Long = 0L,
     val consumedLaunches: Long = 0L,
     val deviceUsageMap: Map<String, Long> = emptyMap(),
+    val writerDeviceId: String = "",
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
 )

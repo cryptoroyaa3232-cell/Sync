@@ -8,11 +8,11 @@ import com.example.data.model.BackupKdfMode
 import com.example.data.model.BackupRestoreMode
 import com.example.data.model.BackupSection
 import com.example.data.model.RuleProfile
+import com.example.network.LanCrypto
 import org.json.JSONArray
 import org.json.JSONObject
 import java.security.KeyStore
 import java.security.SecureRandom
-import java.util.Base64
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
@@ -211,15 +211,14 @@ object CryptoBackupEngine {
             cipher.updateAAD(buildEnvelopeAad(schema, kdfName, safeIterations, sectionNames))
             val ciphertext = cipher.doFinal(plaintext)
 
-            val enc = Base64.getEncoder()
             val envelope = BackupEnvelope(
                 schemaVersion = schema,
                 cryptoAlgorithm = "AES-256-GCM",
                 kdf = kdfName,
                 iterations = safeIterations,
-                saltB64 = enc.encodeToString(salt),
-                ivB64 = enc.encodeToString(iv),
-                ciphertextB64 = enc.encodeToString(ciphertext),
+                saltB64 = LanCrypto.base64Encode(salt),
+                ivB64 = LanCrypto.base64Encode(iv),
+                ciphertextB64 = LanCrypto.base64Encode(ciphertext),
                 exportedAtEpochMs = nowEpochMs,
                 appVersion = appVersion,
                 includedSections = sectionNames,
@@ -240,15 +239,14 @@ object CryptoBackupEngine {
         val sanitized = redactSensitiveFields(rawPayload)
         val plaintext = sanitized.toString().toByteArray(Charsets.UTF_8)
         val (iv, ciphertext) = provider.wrapOrEncrypt(plaintext)
-        val enc = Base64.getEncoder()
         val envelope = BackupEnvelope(
             schemaVersion = BackupEnvelope.CURRENT_SCHEMA_VERSION,
             cryptoAlgorithm = "AES-256-GCM",
             kdf = BackupKdfMode.ANDROID_KEYSTORE.name,
             iterations = 0,
             saltB64 = "",
-            ivB64 = enc.encodeToString(iv),
-            ciphertextB64 = enc.encodeToString(ciphertext),
+            ivB64 = LanCrypto.base64Encode(iv),
+            ciphertextB64 = LanCrypto.base64Encode(ciphertext),
             exportedAtEpochMs = nowEpochMs,
             appVersion = appVersion,
             includedSections = includedSections.map { it.name },
@@ -297,10 +295,9 @@ object CryptoBackupEngine {
     ): Result<DecryptedBackup> = runCatching {
         require(rawText.length <= (MAX_BACKUP_BYTES * 4L) / 3L + 8192L) { "Backup file too large" }
         val env = parseEnvelope(rawText).getOrThrow()
-        val dec = Base64.getDecoder()
-        val iv = dec.decode(env.ivB64)
+        val iv = LanCrypto.base64Decode(env.ivB64)
         require(iv.size == GCM_IV_BYTES) { "Invalid IV length" }
-        val ciphertext = dec.decode(env.ciphertextB64)
+        val ciphertext = LanCrypto.base64Decode(env.ciphertextB64)
         require(ciphertext.size >= GCM_TAG_BITS / 8 && ciphertext.size <= MAX_BACKUP_BYTES) { "Invalid ciphertext size" }
         val plaintextBytes = when (env.kdf) {
             BackupKdfMode.PBKDF2_HMAC_SHA256.name -> {
@@ -308,7 +305,7 @@ object CryptoBackupEngine {
                 require(env.saltB64.isNotBlank() && env.iterations in MIN_PBKDF2_ITERATIONS..MAX_PBKDF2_ITERATIONS) {
                     "Invalid KDF parameters"
                 }
-                val salt = dec.decode(env.saltB64)
+                val salt = LanCrypto.base64Decode(env.saltB64)
                 require(salt.size >= SALT_BYTES) { "Invalid salt length" }
                 val pwCopy = password.copyOf()
                 val key = try {

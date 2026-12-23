@@ -169,7 +169,8 @@ fun SlimPermissionNoticeBar(
 @Composable
 fun DynamicDashboardHeroCard(
     spec: DashboardScenarioSpec,
-    model: DynamicChartModel,
+    modelForScenario: (DashboardScenarioSpec) -> DynamicChartModel,
+    activeAutoScenarioId: DashboardScenarioId,
     isPreview: Boolean,
     isFa: Boolean,
     onOpenScenarioBrowser: () -> Unit,
@@ -181,6 +182,7 @@ fun DynamicDashboardHeroCard(
     val mode = LocalPerformanceMode.current
     val reduceMotion = LocalReduceMotion.current
     val accent = resolveDashboardAccent(spec.accentKind)
+    val currentModel = remember(spec, modelForScenario) { modelForScenario(spec) }
 
     FocusCard(
         modifier = modifier
@@ -236,7 +238,7 @@ fun DynamicDashboardHeroCard(
                     color = tokens.warning.copy(alpha = 0.14f),
                 ) {
                     Text(
-                        text = if (model.isSampleData) {
+                        text = if (currentModel.isSampleData) {
                             if (isFa) "پیش‌نمایش نمونه" else "Sample preview"
                         } else {
                             if (isFa) "پیش‌نمایش" else "Preview"
@@ -270,14 +272,23 @@ fun DynamicDashboardHeroCard(
                     fadeOut(FocusMotion.microTween(mode, reduceMotion))
             },
             label = "dynamic_dashboard_state",
-        ) { _ ->
+        ) { targetScenarioId ->
+            val targetSpec = remember(targetScenarioId) {
+                DynamicDashboardEngine.specFor(targetScenarioId)
+            }
+            val targetModel = remember(targetSpec, modelForScenario) {
+                modelForScenario(targetSpec)
+            }
+            val targetIsPreview = targetScenarioId != activeAutoScenarioId
+            val targetAccent = resolveDashboardAccent(targetSpec.accentKind)
+
             Column(
                 modifier = Modifier.fillMaxWidth(),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
                     Text(
-                        text = if (isFa) spec.titleFa else spec.titleEn,
+                        text = if (isFa) targetSpec.titleFa else targetSpec.titleEn,
                         style = MaterialTheme.typography.titleLarge,
                         fontWeight = FontWeight.Bold,
                         color = tokens.textPrimary,
@@ -285,7 +296,7 @@ fun DynamicDashboardHeroCard(
                         overflow = TextOverflow.Ellipsis,
                     )
                     Text(
-                        text = if (isFa) spec.insightFa else spec.insightEn,
+                        text = if (isFa) targetSpec.insightFa else targetSpec.insightEn,
                         style = MaterialTheme.typography.bodySmall,
                         color = tokens.textSecondary,
                         maxLines = 2,
@@ -295,20 +306,20 @@ fun DynamicDashboardHeroCard(
 
                 // Primary minimalist chart
                 DynamicDashboardChart(
-                    chartType = spec.primaryChart,
-                    model = model,
-                    accent = accent,
+                    chartType = targetSpec.primaryChart,
+                    model = targetModel,
+                    accent = targetAccent,
                     isFa = isFa,
-                    compact = spec.secondaryChart != null && spec.primaryChart != com.example.domain.DashboardChartType.BALANCE_RING,
+                    compact = targetSpec.secondaryChart != null && targetSpec.primaryChart != com.example.domain.DashboardChartType.BALANCE_RING,
                 )
 
                 // Optional calm secondary chart separated by subtle hairline
-                if (spec.secondaryChart != null) {
+                if (targetSpec.secondaryChart != null) {
                     FocusRowDivider(startIndent = 0.dp, endIndent = 0.dp)
                     DynamicDashboardChart(
-                        chartType = spec.secondaryChart,
-                        model = model,
-                        accent = accent,
+                        chartType = targetSpec.secondaryChart,
+                        model = targetModel,
+                        accent = targetAccent,
                         isFa = isFa,
                         compact = true,
                     )
@@ -321,7 +332,7 @@ fun DynamicDashboardHeroCard(
                         .height(IntrinsicSize.Max),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    model.stats.take(3).forEach { stat ->
+                    targetModel.stats.take(3).forEach { stat ->
                         EqualStatTile(
                             item = stat,
                             isFa = isFa,
@@ -343,7 +354,7 @@ fun DynamicDashboardHeroCard(
                         onClick = onPrimaryAction,
                         shape = RoundedCornerShape(FocusRadius.pill),
                         colors = ButtonDefaults.buttonColors(
-                            containerColor = accent,
+                            containerColor = targetAccent,
                             contentColor = MaterialTheme.colorScheme.onPrimary,
                         ),
                         contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
@@ -353,14 +364,14 @@ fun DynamicDashboardHeroCard(
                             .testTag("dynamic_dashboard_primary_action"),
                     ) {
                         Text(
-                            text = if (isFa) spec.actionLabelFa else spec.actionLabelEn,
+                            text = if (isFa) targetSpec.actionLabelFa else targetSpec.actionLabelEn,
                             style = MaterialTheme.typography.labelLarge,
                             fontWeight = FontWeight.SemiBold,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )
                     }
-                    if (isPreview) {
+                    if (targetIsPreview) {
                         OutlinedButton(
                             onClick = onResetToAuto,
                             shape = RoundedCornerShape(FocusRadius.pill),

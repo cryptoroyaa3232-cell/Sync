@@ -179,6 +179,7 @@ test("Owner can manage profile, devices, policies, and shared quotas", async () 
         consumedMinutes: 35,
         consumedLaunches: 4,
         deviceUsageMap: { dev_1: 15, dev_2: 20 },
+        writerDeviceId: "dev_1",
         createdAt: past,
         updatedAt: past,
       })
@@ -307,6 +308,266 @@ test("Governance rules enforce timeRequests cap, manager-only approval, and appe
     })
   );
 
+  await testEnv.withSecurityRulesDisabled(async (context) => {
+    const devicesRef = context.firestore()
+      .collection("households").doc(hhId).collection("devices");
+    await devicesRef.doc("dev_alice").set({
+      ownerUid: ALICE_UID,
+      deviceName: "Manager Phone",
+      model: "Android Test",
+      platform: "ANDROID",
+      appVersion: "2.0.0",
+      role: "MANAGER",
+      status: "ONLINE",
+      todayUsageMinutes: 0,
+      policyVersion: 1,
+      locked: false,
+      revoked: false,
+      lastSeenAt: past,
+      createdAt: past,
+      updatedAt: past,
+    });
+    await devicesRef.doc("dev_bob").set({
+      ownerUid: BOB_UID,
+      deviceName: "Member Phone",
+      model: "Android Test",
+      platform: "ANDROID",
+      appVersion: "2.0.0",
+      role: "MEMBER",
+      status: "ONLINE",
+      todayUsageMinutes: 0,
+      policyVersion: 1,
+      locked: false,
+      revoked: false,
+      lastSeenAt: past,
+      createdAt: past,
+      updatedAt: past,
+    });
+  });
+
+  // Members cannot add themselves or other accounts to household membership.
+  await assertFails(
+    member.collection("households").doc(hhId).update({
+      memberUids: ["alice_123", "bob_456", "mallory_789"],
+      updatedAt: new Date(),
+    })
+  );
+
+  // A member cannot issue commands against another member or manager device,
+  // and cannot forge a manager role. A member may use the allowed self-targeted actions.
+  const commands = member.collection("households").doc(hhId).collection("commands");
+  const commandBase = {
+    issuerUid: BOB_UID,
+    issuerRole: "MEMBER",
+    targetDeviceId: "dev_alice",
+    commandType: "BLOCK_APP",
+    payload: "com.example.blocked",
+    policyVersion: 1,
+    status: "PENDING",
+    failureReason: "",
+    executedAtEpochMs: 0,
+    signatureHash: "a".repeat(64),
+    expiresAtEpochMs: Date.now() + 300000,
+    createdAt: past,
+    updatedAt: past,
+  };
+  await assertFails(commands.doc("cmd_cross_device").set(commandBase));
+  await assertFails(commands.doc("cmd_spoof_manager").set({
+    ...commandBase,
+    issuerRole: "MANAGER",
+    commandType: "LOCK_DEVICE",
+  }));
+  await assertSucceeds(commands.doc("cmd_self_block").set({
+    ...commandBase,
+    targetDeviceId: "dev_bob",
+    commandType: "BLOCK_APP",
+  }));
+  await assertFails(commands.doc("cmd_member_group_spoof").set({
+    ...commandBase,
+    targetDeviceId: "dev_bob",
+    commandType: "BLOCK_APP",
+    targetGroupId: "family_all_devices",
+  }));
+
+  // Audit logs are append-only and must be attributed to the caller's own active device.
+  const tamperRef = member.collection("households").doc(hhId).collection("tamperEvents");
+  const tamperBase = {
+    eventType: "CLOCK_DRIFT",
+    deviceId: "dev_bob",
+    detail: "System clock changed",
+    severity: "WARNING",
+    createdAt: past,
+  };
+  await assertSucceeds(tamperRef.doc("tamper_owned").set(tamperBase));
+  await assertFails(tamperRef.doc("tamper_spoof").set({
+    ...tamperBase,
+    deviceId: "dev_alice",
+  }));
+
+  const overrideRef = member.collection("households").doc(hhId).collection("overrideLogs");
+  const overrideBase = {
+    packageId: "com.example.video",
+    durationMinutes: 5,
+    reason: "Test extension",
+    deviceId: "dev_bob",
+    createdAt: past,
+  };
+  await assertSucceeds(overrideRef.doc("override_owned").set(overrideBase));
+  await assertFails(overrideRef.doc("override_spoof").set({
+    ...overrideBase,
+    deviceId: "dev_alice",
+  }));
+
+  const ackRef = member.collection("households").doc(hhId).collection("policyAcks");
+  const ackBase = {
+    policyId: "pol_test",
+    packageId: "com.example.video",
+    deviceId: "dev_bob",
+    deviceName: "Member Phone",
+    version: 1,
+    state: "ENFORCED",
+    transport: "FIRESTORE",
+    reason: "",
+    accessibilityEnabled: true,
+    ackAtEpochMs: Date.now(),
+    updatedAt: past,
+  };
+  await assertSucceeds(ackRef.doc("ack_owned").set(ackBase));
+  await assertFails(ackRef.doc("ack_spoof").set({
+    ...ackBase,
+    deviceId: "dev_alice",
+  }));
+
+  // Usage events must be attributed to an active device owned by the caller.
+  const householdEvents = member.collection("households").doc(hhId).collection("usageEvents");
+  const usageEventBase = {
+    sessionId: "sess_bob_2026",
+    idempotencyKey: "event_bob_1",
+    deviceId: "dev_alice",
+    packageId: "com.example.video",
+    dateKey: "2026-12-23",
+    durationSeconds: 600,
+    monotonicElapsedMs: 600000,
+    launchCount: 1,
+    hourOfDay: 14,
+    createdAt: past,
+  };
+  await assertFails(householdEvents.doc("evt_spoof").set(usageEventBase));
+  await assertSucceeds(householdEvents.doc("evt_owned").set({
+    ...usageEventBase,
+    idempotencyKey: "event_bob_2",
+    deviceId: "dev_bob",
+  }));
+
+  // Members may create quotas only for their own active device.
+  const ownQuotaRef = member.collection("households").doc(hhId)
+    .collection("sharedQuotas").doc("2026-12-23_com.example.self");
+  await assertSucceeds(ownQuotaRef.set({
+    dateKey: "2026-12-23",
+    packageId: "com.example.self",
+    consumedMinutes: 30,
+    consumedLaunches: 0,
+    deviceUsageMap: { dev_bob: 30 },
+    writerDeviceId: "dev_bob",
+    createdAt: past,
+    updatedAt: past,
+  }));
+  await assertFails(member.collection("households").doc(hhId)
+    .collection("sharedQuotas").doc("2026-12-23_com.example.spoof").set({
+      dateKey: "2026-12-23",
+      packageId: "com.example.spoof",
+      consumedMinutes: 30,
+      consumedLaunches: 0,
+      deviceUsageMap: { dev_alice: 30 },
+      writerDeviceId: "dev_alice",
+      createdAt: past,
+      updatedAt: past,
+    }));
+  
+  // Shared quota writes may only change the writing device's own map entry.
+  const quotaRef = member.collection("households").doc(hhId)
+    .collection("sharedQuotas").doc("2026-12-23_com.example.video");
+  await testEnv.withSecurityRulesDisabled(async (context) => {
+    await context.firestore()
+      .collection("households").doc(hhId)
+      .collection("sharedQuotas").doc("2026-12-23_com.example.video")
+      .set({
+        dateKey: "2026-12-23",
+        packageId: "com.example.video",
+        consumedMinutes: 70,
+        consumedLaunches: 0,
+        deviceUsageMap: { dev_alice: 20, dev_bob: 50 },
+        writerDeviceId: "dev_alice",
+        createdAt: past,
+        updatedAt: past,
+      });
+  });
+  await assertSucceeds(quotaRef.update({
+    consumedMinutes: 75,
+    deviceUsageMap: { dev_alice: 20, dev_bob: 55 },
+    writerDeviceId: "dev_bob",
+    updatedAt: past,
+  }));
+  await assertFails(quotaRef.update({
+    consumedMinutes: 575,
+    deviceUsageMap: { dev_alice: 520, dev_bob: 55 },
+    writerDeviceId: "dev_bob",
+    updatedAt: past,
+  }));
+
+  // Only managers can create strict household focus sessions or escalate a flexible session.
+  const focusSessions = member.collection("households").doc(hhId).collection("focusSessions");
+  const focusBase = {
+    title: "Member focus",
+    durationMinutes: 30,
+    remainingSeconds: 1800,
+    status: "ACTIVE",
+    blockedPackages: ["com.example.video"],
+    allowedEssentials: [],
+    strictMode: false,
+    crossDevice: true,
+    participatingDeviceIds: ["dev_bob"],
+    startedAtEpochMs: Date.now() - 1000,
+    endsAtEpochMs: Date.now() + 1800000,
+    createdAt: past,
+    updatedAt: past,
+  };
+  await assertSucceeds(focusSessions.doc("flexible_member").set(focusBase));
+  await assertFails(focusSessions.doc("strict_member").set({
+    ...focusBase,
+    strictMode: true,
+  }));
+  await assertFails(focusSessions.doc("flexible_member").update({
+    strictMode: true,
+    updatedAt: new Date(),
+  }));
+  const managerFocus = manager.collection("households").doc(hhId).collection("focusSessions");
+  await assertSucceeds(managerFocus.doc("strict_manager").set({
+    ...focusBase,
+    title: "Manager strict focus",
+    strictMode: true,
+    participatingDeviceIds: ["dev_alice", "dev_bob"],
+  }));
+
+  // Shared extension quotas and active grants are manager-owned.
+  const extensionStateRef = manager.collection("households").doc(hhId)
+    .collection("extensionState").doc("current");
+  const validExtensionState = {
+    weekKey: "2026-W52",
+    weeklyLimits: { MIN_5: 5, MIN_10: 3, MIN_30: 2, HOUR_1: 1, UNLIMITED_TODAY: 1 },
+    lastEditedEpochMs: Date.now(),
+    usedThisWeek: {},
+    activeExtensionsJson: "[]",
+    oneTimeUsedJson: "{}",
+    updatedAt: past,
+  };
+  await assertSucceeds(extensionStateRef.set(validExtensionState));
+  await assertFails(member.collection("households").doc(hhId)
+    .collection("extensionState").doc("current").update({
+      weeklyLimits: { MIN_5: 50 },
+      updatedAt: past,
+    }));
+
   // Member can create valid PENDING request (<= 120m)
   const reqRef = member.collection("households").doc(hhId).collection("timeRequests").doc("tr_1");
   await assertSucceeds(
@@ -323,6 +584,24 @@ test("Governance rules enforce timeRequests cap, manager-only approval, and appe
       createdAtEpochMs: Date.now() - 4000,
       expiresAtEpochMs: Date.now() + 3600000,
       idempotencyKey: "idem_1",
+      createdAt: past,
+    })
+  );
+
+  await assertFails(
+    member.collection("households").doc(hhId).collection("timeRequests").doc("tr_spoof_device").set({
+      householdId: hhId,
+      requesterUid: BOB_UID,
+      requesterDeviceId: "dev_alice",
+      requesterDeviceName: "Manager Phone",
+      requestedMinutes: 30,
+      reason: "Spoofed device",
+      status: "PENDING",
+      targetPackageId: "",
+      targetAppLabel: "",
+      createdAtEpochMs: Date.now() - 4000,
+      expiresAtEpochMs: Date.now() + 3600000,
+      idempotencyKey: "idem_spoof",
       createdAt: past,
     })
   );
@@ -362,6 +641,21 @@ test("Governance rules enforce timeRequests cap, manager-only approval, and appe
       transactionId: "tx_1",
       decidedAtEpochMs: Date.now() - 1000,
       decidedAt: past,
+    })
+  );
+
+  // A member cannot forge a manager actor role on otherwise ordinary ledger events.
+  await assertFails(
+    member.collection("households").doc(hhId).collection("timeLedger").doc("led_spoof_role").set({
+      householdId: hhId,
+      eventType: "TIMER_STARTED",
+      actorUid: BOB_UID,
+      actorRole: "MANAGER",
+      previousBalanceMinutes: 0,
+      deltaMinutes: 0,
+      newBalanceMinutes: 0,
+      eventEpochMs: Date.now() - 1000,
+      serverTimestamp: past,
     })
   );
 
@@ -409,6 +703,100 @@ test("Governance rules enforce timeRequests cap, manager-only approval, and appe
       targetDeviceIds: [],
       createdAt: past,
       updatedAt: past,
+    })
+  );
+});
+
+
+
+test("Pairing tokens and rate limits are server-only", async () => {
+  const alice = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const tokenRef = alice.collection("pairingTokens").doc("123456");
+
+  await assertFails(tokenRef.get());
+  await assertFails(alice.collection("pairingTokens").get());
+  await assertFails(tokenRef.set({
+    householdId: "hh_test",
+    householdName: "Test",
+    createdByUid: ALICE_UID,
+    defaultRole: "MEMBER",
+    secretHash: "a".repeat(64),
+    expiresAtEpochMs: Date.now() + 300000,
+    used: false,
+    createdAt: new Date(),
+  }));
+  await assertFails(
+    alice.collection("pairingRateLimits").doc("guess_counter").get()
+  );
+  await assertFails(
+    alice.collection("pairingRateLimits").doc("guess_counter").set({
+      attempts: 1,
+      windowStartedAtMs: Date.now(),
+    })
+  );
+
+  // Seed a token with emulator/admin privileges to verify clients cannot mutate or revoke it.
+  await testEnv.withSecurityRulesDisabled(async (context) => {
+    await context.firestore().collection("pairingTokens").doc("123456").set({
+      householdId: "hh_test",
+      createdByUid: ALICE_UID,
+      secretHash: "a".repeat(64),
+      expiresAtEpochMs: Date.now() + 300000,
+      used: false,
+    });
+  });
+
+  await assertFails(tokenRef.update({ used: true, usedByUid: ALICE_UID }));
+  await assertFails(tokenRef.delete());
+});
+
+test("Managers cannot add or promote household members through direct Firestore writes", async () => {
+  const manager = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const past = new Date(Date.now() - 5000);
+  const hhId = "hh_membership_server_only";
+
+  await assertSucceeds(
+    manager.collection("households").doc(hhId).set({
+      name: "Family",
+      ownerUid: ALICE_UID,
+      memberUids: [ALICE_UID, BOB_UID],
+      managerUids: [ALICE_UID],
+      createdAt: past,
+      updatedAt: past,
+    })
+  );
+
+  // A manager cannot add an arbitrary UID without the server-side invite flow.
+  await assertFails(
+    manager.collection("households").doc(hhId).update({
+      memberUids: [ALICE_UID, BOB_UID, "mallory_789"],
+      updatedAt: new Date(),
+    })
+  );
+
+  // A manager cannot promote an existing member by directly editing managerUids.
+  await assertFails(
+    manager.collection("households").doc(hhId).update({
+      managerUids: [ALICE_UID, BOB_UID],
+      updatedAt: new Date(),
+    })
+  );
+
+  // A manager can still revoke an existing member and demote that member atomically.
+  await assertSucceeds(
+    manager.collection("households").doc(hhId).update({
+      memberUids: [ALICE_UID],
+      managerUids: [ALICE_UID],
+      updatedAt: new Date(),
+    })
+  );
+
+  // The household owner cannot be removed from its own household.
+  await assertFails(
+    manager.collection("households").doc(hhId).update({
+      memberUids: [],
+      managerUids: [],
+      updatedAt: new Date(),
     })
   );
 });

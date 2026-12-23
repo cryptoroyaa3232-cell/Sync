@@ -59,6 +59,16 @@ service cloud.firestore {
         request.auth.uid in get(householdPath(hid)).data.managerUids;
     }
 
+    function ownsActiveDevice(hid, deviceId) {
+      let devicePath = /databases/$(database)/documents/households/$(hid)/devices/$(deviceId);
+      return isSignedIn() &&
+        isValidId(deviceId) &&
+        exists(devicePath) &&
+        get(devicePath).data.ownerUid == request.auth.uid &&
+        get(devicePath).data.status != 'REVOKED' &&
+        get(devicePath).data.get('revoked', false) == false;
+    }
+
     function isValidUserProfile(data, userId) {
       return data.userId == userId &&
         isValidString(data.displayName, 1, 100) &&
@@ -138,7 +148,23 @@ service cloud.firestore {
     }
 
     function isValidAppPolicy(data) {
-      return isValidString(data.packageId, 1, 150) &&
+      return data.keys().hasAll([
+          'packageId', 'appLabel', 'category', 'listType', 'dailyLimitMinutes',
+          'weeklyLimitMinutes', 'sharedQuota', 'targetDeviceIds', 'maxLaunchesPerDay',
+          'minCooldownMinutes', 'breakIntervalMinutes', 'breakDurationMinutes',
+          'scheduleStartMin', 'scheduleEndMin', 'scheduleDaysMask', 'holidayExempt',
+          'strictLocked', 'enabled', 'version', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'packageId', 'appLabel', 'category', 'listType', 'dailyLimitMinutes',
+          'weeklyLimitMinutes', 'sharedQuota', 'targetDeviceIds', 'targetGroupId',
+          'maxLaunchesPerDay', 'minCooldownMinutes', 'breakIntervalMinutes',
+          'breakDurationMinutes', 'scheduleStartMin', 'scheduleEndMin',
+          'scheduleDaysMask', 'holidayExempt', 'strictLocked', 'enabled', 'version',
+          'updatedByDeviceId', 'mutationId', 'isDeleted', 'clientUpdatedAtEpochMs',
+          'createdAt', 'updatedAt'
+        ]) &&
+        isValidString(data.packageId, 1, 150) &&
         isValidString(data.appLabel, 1, 100) &&
         data.category in ['SOCIAL', 'MESSAGING', 'GAMES', 'ENTERTAINMENT', 'VIDEO', 'BROWSERS', 'EDUCATION', 'WORK', 'FINANCE', 'HEALTH', 'OTHER'] &&
         data.listType in ['LIMITED', 'ALWAYS_ALLOWED', 'ALWAYS_BLOCKED', 'FOCUS_ALLOWED'] &&
@@ -169,9 +195,12 @@ service cloud.firestore {
     function isValidSharedQuota(data) {
       return isValidString(data.dateKey, 10, 10) &&
         isValidString(data.packageId, 1, 150) &&
+        isValidString(data.writerDeviceId, 1, 128) &&
         data.consumedMinutes is int && data.consumedMinutes >= 0 && data.consumedMinutes <= 10000 &&
         data.consumedLaunches is int && data.consumedLaunches >= 0 && data.consumedLaunches <= 2000 &&
-        (!('deviceUsageMap' in data) || (data.deviceUsageMap is map && data.deviceUsageMap.size() <= 50)) &&
+        data.deviceUsageMap is map &&
+        data.deviceUsageMap.size() <= 50 &&
+        data.writerDeviceId in data.deviceUsageMap.keys() &&
         isValidTimestamp(data.createdAt) &&
         isValidTimestamp(data.updatedAt);
     }
@@ -221,7 +250,17 @@ service cloud.firestore {
     }
 
     function isValidFocusSession(data) {
-      return isValidString(data.title, 1, 80) &&
+      return data.keys().hasAll([
+          'title', 'durationMinutes', 'remainingSeconds', 'status', 'blockedPackages',
+          'allowedEssentials', 'strictMode', 'crossDevice', 'participatingDeviceIds',
+          'startedAtEpochMs', 'endsAtEpochMs', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'title', 'durationMinutes', 'remainingSeconds', 'status', 'blockedPackages',
+          'allowedEssentials', 'strictMode', 'crossDevice', 'participatingDeviceIds',
+          'startedAtEpochMs', 'endsAtEpochMs', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidString(data.title, 1, 80) &&
         data.durationMinutes is int && data.durationMinutes >= 1 && data.durationMinutes <= 480 &&
         data.remainingSeconds is int && data.remainingSeconds >= 0 && data.remainingSeconds <= 28800 &&
         data.status in ['ACTIVE', 'PAUSED', 'COMPLETED', 'CANCELLED'] &&
@@ -373,33 +412,16 @@ service cloud.firestore {
         isValidTimestamp(data.updatedAt);
     }
 
-    // ------------------------------------------------------------------
-    // Short-lived single-use Pairing Tokens (NO list allowed — anti-brute-force)
-    // ------------------------------------------------------------------
+    // Pairing invitations are server-only. Callable Cloud Functions perform
+    // authenticated, App Check protected, rate-limited create/redeem/revoke operations.
+    // The Admin SDK bypasses these rules; all Android clients are denied direct access.
     match /pairingTokens/{code} {
-      allow get: if isSignedIn() && code.matches('^[0-9]{6}$');
-      allow list: if false;
-      allow create: if isSignedIn() &&
-        isValidPairingToken(incoming(), code) &&
-        incoming().createdByUid == request.auth.uid &&
-        incoming().used == false &&
-        incoming().expiresAtEpochMs <= request.time.toMillis() + 86400000 &&
-        isHouseholdManager(incoming().householdId);
-      allow update: if isSignedIn() &&
-        existing().used == false &&
-        incoming().used == true &&
-        incoming().usedByUid == request.auth.uid &&
-        incoming().householdId == existing().householdId &&
-        incoming().householdName == existing().householdName &&
-        incoming().createdByUid == existing().createdByUid &&
-        incoming().defaultRole == existing().defaultRole &&
-        incoming().tokenSecret == existing().tokenSecret &&
-        incoming().expiresAtEpochMs == existing().expiresAtEpochMs &&
-        incoming().createdAt == existing().createdAt &&
-        request.time.toMillis() <= existing().expiresAtEpochMs &&
-        incoming().diff(existing()).affectedKeys().hasOnly(['used', 'usedByUid', 'usedByDeviceId']);
-      allow delete: if isSignedIn() &&
-        (existing().createdByUid == request.auth.uid || isHouseholdManager(existing().householdId));
+      allow read, write: if false;
+    }
+
+    // Server-maintained abuse-prevention counters. Never accessible to clients.
+    match /pairingRateLimits/{limitId} {
+      allow read, write: if false;
     }
 
     // ------------------------------------------------------------------
@@ -414,34 +436,20 @@ service cloud.firestore {
         incoming().ownerUid == request.auth.uid &&
         request.auth.uid in incoming().memberUids &&
         request.auth.uid in incoming().managerUids;
+      // New membership and manager grants are server-only (callable invitation flow).
+      // A manager may rename the household or revoke/demote existing members, but cannot
+      // add arbitrary UIDs, promote another account, or remove the household owner.
       allow update: if isSignedIn() && isValidId(householdId) &&
         isValidHousehold(incoming()) &&
         incoming().ownerUid == existing().ownerUid &&
         incoming().createdAt == existing().createdAt &&
-        (
-          // Manager updating household name or removing/promoting members
-          (request.auth.uid in existing().managerUids &&
-            incoming().diff(existing()).affectedKeys().hasOnly(['name', 'memberUids', 'managerUids', 'updatedAt'])) ||
-          // New member joining atomically via a valid, unexpired, single-use pairing token
-          (incoming().diff(existing()).affectedKeys().hasOnly(['memberUids', 'managerUids', 'lastJoinTokenCode', 'updatedAt']) &&
-            incoming().lastJoinTokenCode is string &&
-            incoming().lastJoinTokenCode.matches('^[0-9]{6}$') &&
-            exists(/databases/$(database)/documents/pairingTokens/$(incoming().lastJoinTokenCode)) &&
-            get(/databases/$(database)/documents/pairingTokens/$(incoming().lastJoinTokenCode)).data.used == false &&
-            getAfter(/databases/$(database)/documents/pairingTokens/$(incoming().lastJoinTokenCode)).data.used == true &&
-            getAfter(/databases/$(database)/documents/pairingTokens/$(incoming().lastJoinTokenCode)).data.usedByUid == request.auth.uid &&
-            getAfter(/databases/$(database)/documents/pairingTokens/$(incoming().lastJoinTokenCode)).data.householdId == householdId &&
-            incoming().memberUids.hasAll(existing().memberUids) &&
-            request.auth.uid in incoming().memberUids &&
-            incoming().memberUids.size() <= existing().memberUids.size() + 1 &&
-            (
-              (get(/databases/$(database)/documents/pairingTokens/$(incoming().lastJoinTokenCode)).data.defaultRole == 'MANAGER' &&
-                incoming().managerUids.hasAll(existing().managerUids) &&
-                request.auth.uid in incoming().managerUids &&
-                incoming().managerUids.size() <= existing().managerUids.size() + 1) ||
-              (incoming().managerUids == existing().managerUids)
-            ))
-        );
+        request.auth.uid in existing().managerUids &&
+        existing().memberUids.hasAll(incoming().memberUids) &&
+        existing().managerUids.hasAll(incoming().managerUids) &&
+        incoming().memberUids.hasAll(incoming().managerUids) &&
+        existing().ownerUid in incoming().memberUids &&
+        existing().ownerUid in incoming().managerUids &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['name', 'memberUids', 'managerUids', 'updatedAt']);
       allow delete: if isSignedIn() && existing().ownerUid == request.auth.uid;
 
       match /devices/{deviceId} {
@@ -517,25 +525,47 @@ service cloud.firestore {
         allow create, update: if isHouseholdMember(householdId) && isValidId(ackId) &&
           isValidPolicyAck(incoming()) &&
           (isHouseholdManager(householdId) ||
-            (exists(/databases/$(database)/documents/households/$(householdId)/devices/$(incoming().deviceId)) &&
-              get(/databases/$(database)/documents/households/$(householdId)/devices/$(incoming().deviceId)).data.ownerUid == request.auth.uid));
+            ownsActiveDevice(householdId, incoming().deviceId));
         allow delete: if isHouseholdManager(householdId) && isValidId(ackId);
       }
 
       match /sharedQuotas/{quotaId} {
         allow list, get: if isHouseholdMember(householdId);
-        allow create: if isHouseholdMember(householdId) && isValidId(quotaId) && isValidSharedQuota(incoming());
+        allow create: if isHouseholdMember(householdId) && isValidId(quotaId) &&
+          isValidSharedQuota(incoming()) &&
+          ownsActiveDevice(householdId, incoming().writerDeviceId) &&
+          incoming().deviceUsageMap.keys().hasOnly([incoming().writerDeviceId]) &&
+          incoming().deviceUsageMap[incoming().writerDeviceId] is int &&
+          incoming().deviceUsageMap[incoming().writerDeviceId] >= 0 &&
+          incoming().deviceUsageMap[incoming().writerDeviceId] <= 1440 &&
+          incoming().consumedMinutes == incoming().deviceUsageMap[incoming().writerDeviceId];
         allow update: if isHouseholdMember(householdId) && isValidId(quotaId) &&
           isValidSharedQuota(incoming()) &&
           incoming().createdAt == existing().createdAt &&
           incoming().dateKey == existing().dateKey &&
-          incoming().packageId == existing().packageId;
+          incoming().packageId == existing().packageId &&
+          ownsActiveDevice(householdId, incoming().writerDeviceId) &&
+          incoming().deviceUsageMap[incoming().writerDeviceId] is int &&
+          incoming().deviceUsageMap[incoming().writerDeviceId] >= 0 &&
+          incoming().deviceUsageMap[incoming().writerDeviceId] <= 1440 &&
+          existing().deviceUsageMap.get(incoming().writerDeviceId, 0) is int &&
+          existing().deviceUsageMap.get(incoming().writerDeviceId, 0) >= 0 &&
+          existing().deviceUsageMap.get(incoming().writerDeviceId, 0) <= 1440 &&
+          incoming().deviceUsageMap.keys().hasAll(existing().deviceUsageMap.keys()) &&
+          incoming().deviceUsageMap.diff(existing().deviceUsageMap).affectedKeys().hasOnly([incoming().writerDeviceId]) &&
+          incoming().consumedMinutes ==
+            existing().consumedMinutes -
+              existing().deviceUsageMap.get(incoming().writerDeviceId, 0) +
+              incoming().deviceUsageMap[incoming().writerDeviceId] &&
+          incoming().consumedLaunches == existing().consumedLaunches;
         allow delete: if isHouseholdManager(householdId) && isValidId(quotaId);
       }
 
       match /usageEvents/{eventId} {
         allow list, get: if isHouseholdMember(householdId);
-        allow create: if isHouseholdMember(householdId) && isValidId(eventId) && isValidUsageEvent(incoming());
+        allow create: if isHouseholdMember(householdId) && isValidId(eventId) &&
+          isValidUsageEvent(incoming()) &&
+          ownsActiveDevice(householdId, incoming().deviceId);
         allow update: if false;
         allow delete: if isHouseholdManager(householdId) && isValidId(eventId);
       }
@@ -546,10 +576,15 @@ service cloud.firestore {
           isValidRemoteCommand(incoming()) &&
           incoming().issuerUid == request.auth.uid &&
           incoming().status == 'PENDING' &&
-          (isHouseholdManager(householdId) ||
-            incoming().commandType in ['SYNC_NOW', 'PING', 'BLOCK_APP', 'UNBLOCK_APP'] ||
-            (incoming().issuerRole == 'MEMBER' &&
-              get(/databases/$(database)/documents/households/$(householdId)/devices/$(incoming().targetDeviceId)).data.ownerUid == request.auth.uid));
+          (
+            (isHouseholdManager(householdId) && incoming().issuerRole in ['PRIMARY', 'MANAGER']) ||
+            (
+              incoming().issuerRole == 'MEMBER' &&
+              incoming().commandType in ['SYNC_NOW', 'PING', 'BLOCK_APP', 'UNBLOCK_APP'] &&
+              (!('targetGroupId' in incoming()) || incoming().targetGroupId == '') &&
+              ownsActiveDevice(householdId, incoming().targetDeviceId)
+            )
+          );
         allow update: if isHouseholdMember(householdId) && isValidId(commandId) &&
           isValidRemoteCommand(incoming()) &&
           !(existing().status in ['EXECUTED', 'FAILED', 'EXPIRED']) &&
@@ -567,12 +602,15 @@ service cloud.firestore {
 
       match /focusSessions/{sessionId} {
         allow list, get: if isHouseholdMember(householdId);
-        allow create: if isHouseholdMember(householdId) && isValidId(sessionId) && isValidFocusSession(incoming());
+        allow create: if isHouseholdMember(householdId) && isValidId(sessionId) &&
+          isValidFocusSession(incoming()) &&
+          (isHouseholdManager(householdId) || incoming().strictMode == false);
         allow update: if isHouseholdMember(householdId) && isValidId(sessionId) &&
           isValidFocusSession(incoming()) &&
           !(existing().status in ['COMPLETED', 'CANCELLED']) &&
           incoming().createdAt == existing().createdAt &&
-          (isHouseholdManager(householdId) || !existing().strictMode);
+          (isHouseholdManager(householdId) ||
+            (existing().strictMode == false && incoming().strictMode == false));
         allow delete: if isHouseholdManager(householdId) && isValidId(sessionId);
       }
 
@@ -586,14 +624,18 @@ service cloud.firestore {
 
       match /tamperEvents/{eventId} {
         allow list, get: if isHouseholdMember(householdId);
-        allow create: if isHouseholdMember(householdId) && isValidId(eventId) && isValidTamperEvent(incoming());
+        allow create: if isHouseholdMember(householdId) && isValidId(eventId) &&
+          isValidTamperEvent(incoming()) &&
+          (isHouseholdManager(householdId) || ownsActiveDevice(householdId, incoming().deviceId));
         allow update: if false;
         allow delete: if isHouseholdManager(householdId) && isValidId(eventId);
       }
 
       match /overrideLogs/{logId} {
         allow list, get: if isHouseholdMember(householdId);
-        allow create: if isHouseholdMember(householdId) && isValidId(logId) && isValidOverrideLog(incoming());
+        allow create: if isHouseholdMember(householdId) && isValidId(logId) &&
+          isValidOverrideLog(incoming()) &&
+          (isHouseholdManager(householdId) || ownsActiveDevice(householdId, incoming().deviceId));
         allow update: if false;
         allow delete: if isHouseholdManager(householdId) && isValidId(logId);
       }
@@ -613,7 +655,8 @@ service cloud.firestore {
           isValidTimeRequest(incoming()) &&
           incoming().householdId == householdId &&
           incoming().requesterUid == request.auth.uid &&
-          incoming().status == 'PENDING';
+          incoming().status == 'PENDING' &&
+          ownsActiveDevice(householdId, incoming().requesterDeviceId);
         allow update: if isHouseholdMember(householdId) && isValidId(requestId) &&
           isValidTimeRequest(incoming()) &&
           incoming().householdId == existing().householdId &&
@@ -627,11 +670,14 @@ service cloud.firestore {
             (isHouseholdManager(householdId) &&
               incoming().status in ['APPROVED', 'REJECTED', 'EXPIRED'] &&
               incoming().decidedByUid == request.auth.uid &&
+              isValidString(incoming().decidedByDeviceId, 1, 128) &&
+              ownsActiveDevice(householdId, incoming().decidedByDeviceId) &&
               incoming().diff(existing()).affectedKeys().hasOnly(['status', 'decidedAtEpochMs', 'decidedByUid', 'decidedByDeviceId', 'decisionNote', 'transactionId', 'decidedAt'])) ||
             // Requester can only cancel their own PENDING request
             (existing().requesterUid == request.auth.uid &&
               incoming().status == 'CANCELLED' &&
               incoming().decidedByUid == request.auth.uid &&
+              ownsActiveDevice(householdId, incoming().requesterDeviceId) &&
               incoming().diff(existing()).affectedKeys().hasOnly(['status', 'decidedAtEpochMs', 'decidedByUid', 'decidedAt']))
           );
         allow delete: if isHouseholdManager(householdId) && isValidId(requestId);
@@ -644,7 +690,12 @@ service cloud.firestore {
           isValidLedgerEvent(incoming()) &&
           incoming().householdId == householdId &&
           incoming().actorUid == request.auth.uid &&
-          (isHouseholdManager(householdId) || !(incoming().eventType in ['TIME_GRANTED', 'TIME_CORRECTION', 'REQUEST_APPROVED', 'REQUEST_REJECTED', 'DEVICE_REVOKED']));
+          (
+            (isHouseholdManager(householdId) && incoming().actorRole in ['PRIMARY', 'MANAGER']) ||
+            (!isHouseholdManager(householdId) &&
+              incoming().actorRole == 'MEMBER' &&
+              !(incoming().eventType in ['TIME_GRANTED', 'TIME_CORRECTION', 'REQUEST_APPROVED', 'REQUEST_REJECTED', 'DEVICE_REVOKED']))
+          );
         allow update, delete: if false;
       }
 
@@ -654,7 +705,8 @@ service cloud.firestore {
         allow create: if isHouseholdMember(householdId) && isValidId(profileId) &&
           isValidRuleProfile(incoming()) &&
           incoming().householdId == householdId &&
-          incoming().isSystemPreset == false;
+          incoming().isSystemPreset == false &&
+          (isHouseholdManager(householdId) || incoming().ownerUid == request.auth.uid);
         allow update: if isHouseholdMember(householdId) && isValidId(profileId) &&
           isValidRuleProfile(incoming()) &&
           incoming().householdId == existing().householdId &&
@@ -671,15 +723,16 @@ service cloud.firestore {
           isValidDeviceHealth(incoming()) &&
           incoming().householdId == householdId &&
           (isHouseholdManager(householdId) ||
-            (exists(/databases/$(database)/documents/households/$(householdId)/devices/$(deviceId)) &&
-              get(/databases/$(database)/documents/households/$(householdId)/devices/$(deviceId)).data.ownerUid == request.auth.uid));
+            ownsActiveDevice(householdId, deviceId));
         allow delete: if isHouseholdManager(householdId) && isValidId(deviceId);
       }
 
       // Synced weekly extension quotas, active grants, and quota caps
       match /extensionState/{docId} {
         allow list, get: if isHouseholdMember(householdId);
-        allow create, update: if isHouseholdMember(householdId) &&
+        // Weekly quota configuration and shared active grants are manager-owned.
+        // Members request grants through the App Check protected callable function.
+        allow create, update: if isHouseholdManager(householdId) &&
           docId == 'current' &&
           isValidExtensionState(incoming());
         allow delete: if isHouseholdManager(householdId) && isValidId(docId);
@@ -741,7 +794,10 @@ service cloud.firestore {
       match /focusSessions/{sessionId} {
         allow list, get, delete: if isOwner(userId) && isValidId(sessionId);
         allow create: if isOwner(userId) && isValidId(sessionId) && isValidFocusSession(incoming());
-        allow update: if isOwner(userId) && isValidId(sessionId) && isValidFocusSession(incoming()) && incoming().createdAt == existing().createdAt;
+        allow update: if isOwner(userId) && isValidId(sessionId) &&
+          existing().status in ['ACTIVE', 'PAUSED'] &&
+          isValidFocusSession(incoming()) &&
+          incoming().createdAt == existing().createdAt;
       }
 
       match /goals/{goalId} {

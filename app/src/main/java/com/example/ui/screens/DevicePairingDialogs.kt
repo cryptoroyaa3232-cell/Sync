@@ -264,6 +264,45 @@ fun InviteDeviceDialog(
                             }
                         }
 
+                        Surface(
+                            shape = RoundedCornerShape(FocusRadius.md),
+                            color = MaterialTheme.colorScheme.surfaceContainerLow,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(FocusRadius.md))
+                                .clickable {
+                                    clipboard.setText(AnnotatedString(token.tokenSecret))
+                                    Toast.makeText(
+                                        context,
+                                        if (isFa) "رمز امنیتی کپی شد" else "Security secret copied",
+                                        Toast.LENGTH_SHORT
+                                    ).show()
+                                }
+                                .testTag("invite_secret_card")
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Text(
+                                    text = if (isFa) "رمز امنیتی اتصال دستی (۲۵۶ بیت)" else "Manual pairing security secret (256-bit)",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = tokens.textSecondary
+                                )
+                                Text(
+                                    text = token.tokenSecret.chunked(32).joinToString("\n"),
+                                    style = MaterialTheme.typography.bodySmall.copy(fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace),
+                                    color = tokens.textPrimary,
+                                    maxLines = 2
+                                )
+                                Text(
+                                    text = if (isFa) "برای اتصال دستی، این رمز را همراه کد ۶ رقمی وارد کنید. برای کپی ضربه بزنید." else "Enter this secret with the six-digit code for manual pairing. Tap to copy.",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = tokens.textSecondary
+                                )
+                            }
+                        }
+
                         LinearProgressIndicator(
                             progress = { progress },
                             modifier = Modifier
@@ -324,6 +363,7 @@ fun JoinHouseholdDialog(
     val tokens = LocalGlassTokens.current
     var modeTab by remember { mutableIntStateOf(0) } // 0 = QR, 1 = 6-digit code
     var codeInput by remember { mutableStateOf("") }
+    var secretInput by remember { mutableStateOf("") }
     var deviceName by remember {
         mutableStateOf("${Build.MANUFACTURER} ${Build.MODEL}".trim().ifBlank { "My Phone" })
     }
@@ -413,6 +453,22 @@ fun JoinHouseholdDialog(
                         shape = RoundedCornerShape(FocusRadius.pill),
                         modifier = Modifier.fillMaxWidth().testTag("join_code_input")
                     )
+                    OutlinedTextField(
+                        value = secretInput,
+                        onValueChange = {
+                            secretInput = it.filter { ch -> ch.isDigit() || ch.lowercaseChar() in 'a'..'f' }
+                                .take(64)
+                            onClearError()
+                        },
+                        label = { Text(if (isFa) "رمز امنیتی ۶۴ کاراکتری" else "64-character security secret") },
+                        supportingText = {
+                            Text(if (isFa) "این رمز را از سازنده دعوت دریافت کنید." else "Get this secret from the person who created the invite.")
+                        },
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Ascii),
+                        shape = RoundedCornerShape(FocusRadius.pill),
+                        modifier = Modifier.fillMaxWidth().testTag("join_secret_input")
+                    )
                 }
 
                 if (isBusy) {
@@ -441,8 +497,8 @@ fun JoinHouseholdDialog(
         confirmButton = {
             if (modeTab == 1) {
                 Button(
-                    onClick = { onJoin(codeInput, deviceName) },
-                    enabled = !isBusy && codeInput.length == 6,
+                    onClick = { onJoin("$codeInput:$secretInput", deviceName) },
+                    enabled = !isBusy && codeInput.length == 6 && secretInput.length == 64,
                     shape = RoundedCornerShape(FocusRadius.pill),
                     colors = ButtonDefaults.buttonColors(containerColor = tokens.primary),
                     modifier = Modifier.testTag("join_confirm_button")

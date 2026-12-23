@@ -60,14 +60,6 @@ object NotificationHelper {
         }
     }
 
-    private fun hasPostPermission(context: Context): Boolean {
-        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            ContextCompat.checkSelfPermission(
-                context,
-                android.Manifest.permission.POST_NOTIFICATIONS
-            ) == PackageManager.PERMISSION_GRANTED
-        } else true
-    }
 
     fun buildProtectionNotification(context: Context, title: String, body: String): Notification {
         ensureChannels(context)
@@ -94,7 +86,12 @@ object NotificationHelper {
 
     fun showAlert(context: Context, channelId: String, notificationId: Int, title: String, body: String) {
         ensureChannels(context)
-        if (!hasPostPermission(context)) return
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            ContextCompat.checkSelfPermission(
+                context,
+                android.Manifest.permission.POST_NOTIFICATIONS
+            ) != PackageManager.PERMISSION_GRANTED
+        ) return
         val openIntent = Intent(context, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
         }
@@ -115,7 +112,11 @@ object NotificationHelper {
                 else NotificationCompat.PRIORITY_DEFAULT
             )
             .build()
-        runCatching { NotificationManagerCompat.from(context).notify(notificationId, notification) }
+        try {
+            NotificationManagerCompat.from(context).notify(notificationId, notification)
+        } catch (_: SecurityException) {
+            // Permission may be revoked after the explicit runtime check.
+        }
     }
 
     /**
@@ -134,7 +135,12 @@ object NotificationHelper {
         isFa: Boolean
     ) {
         ensureChannels(context)
-        if (!hasPostPermission(context)) return
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            ContextCompat.checkSelfPermission(
+                context,
+                android.Manifest.permission.POST_NOTIFICATIONS
+            ) != PackageManager.PERMISSION_GRANTED
+        ) return
 
         val title = if (isFa) {
             "$remainingMinutes دقیقه تا قفل شدن $appLabel"
@@ -233,7 +239,11 @@ object NotificationHelper {
             )
         }
 
-        runCatching { NotificationManagerCompat.from(context).notify(notificationId, builder.build()) }
+        try {
+            NotificationManagerCompat.from(context).notify(notificationId, builder.build())
+        } catch (_: SecurityException) {
+            // Permission may be revoked after the explicit runtime check.
+        }
     }
 
     private fun buildQuickExtendPendingIntent(
@@ -271,7 +281,12 @@ object NotificationHelper {
         body: String
     ) {
         ensureChannels(context)
-        if (!hasPostPermission(context)) return
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            ContextCompat.checkSelfPermission(
+                context,
+                android.Manifest.permission.POST_NOTIFICATIONS
+            ) != PackageManager.PERMISSION_GRANTED
+        ) return
         val openIntent = Intent(context, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
         }
@@ -290,7 +305,11 @@ object NotificationHelper {
             .setAutoCancel(true)
             .setPriority(NotificationCompat.PRIORITY_DEFAULT)
             .build()
-        runCatching { NotificationManagerCompat.from(context).notify(notificationId, notification) }
+        try {
+            NotificationManagerCompat.from(context).notify(notificationId, notification)
+        } catch (_: SecurityException) {
+            // Permission may be revoked after the explicit runtime check.
+        }
     }
 
     /**
@@ -308,7 +327,12 @@ object NotificationHelper {
         limitMinutesToday: Long
     ) {
         ensureChannels(context)
-        if (!hasPostPermission(context)) return
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            ContextCompat.checkSelfPermission(
+                context,
+                android.Manifest.permission.POST_NOTIFICATIONS
+            ) != PackageManager.PERMISSION_GRANTED
+        ) return
         val shieldIntent = Intent(context, BlockShieldActivity::class.java).apply {
             addFlags(
                 Intent.FLAG_ACTIVITY_NEW_TASK or
@@ -346,6 +370,10 @@ object NotificationHelper {
             .setPriority(NotificationCompat.PRIORITY_HIGH)
             .setCategory(NotificationCompat.CATEGORY_ALARM)
             .build()
-        runCatching { NotificationManagerCompat.from(context).notify(notifId, notification) }
+        try {
+            NotificationManagerCompat.from(context).notify(notifId, notification)
+        } catch (_: SecurityException) {
+            // Permission may be revoked after the explicit runtime check.
+        }
     }
 }
