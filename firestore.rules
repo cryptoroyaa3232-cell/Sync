@@ -138,7 +138,23 @@ service cloud.firestore {
     }
 
     function isValidAppPolicy(data) {
-      return isValidString(data.packageId, 1, 150) &&
+      return data.keys().hasAll([
+          'packageId', 'appLabel', 'category', 'listType', 'dailyLimitMinutes',
+          'weeklyLimitMinutes', 'sharedQuota', 'targetDeviceIds', 'maxLaunchesPerDay',
+          'minCooldownMinutes', 'breakIntervalMinutes', 'breakDurationMinutes',
+          'scheduleStartMin', 'scheduleEndMin', 'scheduleDaysMask', 'holidayExempt',
+          'strictLocked', 'enabled', 'version', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'packageId', 'appLabel', 'category', 'listType', 'dailyLimitMinutes',
+          'weeklyLimitMinutes', 'sharedQuota', 'targetDeviceIds', 'targetGroupId',
+          'maxLaunchesPerDay', 'minCooldownMinutes', 'breakIntervalMinutes',
+          'breakDurationMinutes', 'scheduleStartMin', 'scheduleEndMin',
+          'scheduleDaysMask', 'holidayExempt', 'strictLocked', 'enabled', 'version',
+          'updatedByDeviceId', 'mutationId', 'isDeleted', 'clientUpdatedAtEpochMs',
+          'createdAt', 'updatedAt'
+        ]) &&
+        isValidString(data.packageId, 1, 150) &&
         isValidString(data.appLabel, 1, 100) &&
         data.category in ['SOCIAL', 'MESSAGING', 'GAMES', 'ENTERTAINMENT', 'VIDEO', 'BROWSERS', 'EDUCATION', 'WORK', 'FINANCE', 'HEALTH', 'OTHER'] &&
         data.listType in ['LIMITED', 'ALWAYS_ALLOWED', 'ALWAYS_BLOCKED', 'FOCUS_ALLOWED'] &&
@@ -221,7 +237,17 @@ service cloud.firestore {
     }
 
     function isValidFocusSession(data) {
-      return isValidString(data.title, 1, 80) &&
+      return data.keys().hasAll([
+          'title', 'durationMinutes', 'remainingSeconds', 'status', 'blockedPackages',
+          'allowedEssentials', 'strictMode', 'crossDevice', 'participatingDeviceIds',
+          'startedAtEpochMs', 'endsAtEpochMs', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'title', 'durationMinutes', 'remainingSeconds', 'status', 'blockedPackages',
+          'allowedEssentials', 'strictMode', 'crossDevice', 'participatingDeviceIds',
+          'startedAtEpochMs', 'endsAtEpochMs', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidString(data.title, 1, 80) &&
         data.durationMinutes is int && data.durationMinutes >= 1 && data.durationMinutes <= 480 &&
         data.remainingSeconds is int && data.remainingSeconds >= 0 && data.remainingSeconds <= 28800 &&
         data.status in ['ACTIVE', 'PAUSED', 'COMPLETED', 'CANCELLED'] &&
@@ -405,25 +431,7 @@ service cloud.firestore {
           // Manager updating household name or removing/promoting members
           (request.auth.uid in existing().managerUids &&
             incoming().diff(existing()).affectedKeys().hasOnly(['name', 'memberUids', 'managerUids', 'updatedAt'])) ||
-          // New member joining atomically via a valid, unexpired, single-use pairing token
-          (incoming().diff(existing()).affectedKeys().hasOnly(['memberUids', 'managerUids', 'lastJoinTokenCode', 'updatedAt']) &&
-            incoming().lastJoinTokenCode is string &&
-            incoming().lastJoinTokenCode.matches('^[0-9]{6}$') &&
-            exists(/databases/$(database)/documents/pairingTokens/$(incoming().lastJoinTokenCode)) &&
-            get(/databases/$(database)/documents/pairingTokens/$(incoming().lastJoinTokenCode)).data.used == false &&
-            getAfter(/databases/$(database)/documents/pairingTokens/$(incoming().lastJoinTokenCode)).data.used == true &&
-            getAfter(/databases/$(database)/documents/pairingTokens/$(incoming().lastJoinTokenCode)).data.usedByUid == request.auth.uid &&
-            getAfter(/databases/$(database)/documents/pairingTokens/$(incoming().lastJoinTokenCode)).data.householdId == householdId &&
-            incoming().memberUids.hasAll(existing().memberUids) &&
-            request.auth.uid in incoming().memberUids &&
-            incoming().memberUids.size() <= existing().memberUids.size() + 1 &&
-            (
-              (get(/databases/$(database)/documents/pairingTokens/$(incoming().lastJoinTokenCode)).data.defaultRole == 'MANAGER' &&
-                incoming().managerUids.hasAll(existing().managerUids) &&
-                request.auth.uid in incoming().managerUids &&
-                incoming().managerUids.size() <= existing().managerUids.size() + 1) ||
-              (incoming().managerUids == existing().managerUids)
-            ))
+false
         );
       allow delete: if isSignedIn() && existing().ownerUid == request.auth.uid;
 
@@ -724,7 +732,10 @@ service cloud.firestore {
       match /focusSessions/{sessionId} {
         allow list, get, delete: if isOwner(userId) && isValidId(sessionId);
         allow create: if isOwner(userId) && isValidId(sessionId) && isValidFocusSession(incoming());
-        allow update: if isOwner(userId) && isValidId(sessionId) && isValidFocusSession(incoming()) && incoming().createdAt == existing().createdAt;
+        allow update: if isOwner(userId) && isValidId(sessionId) &&
+          existing().status in ['ACTIVE', 'PAUSED'] &&
+          isValidFocusSession(incoming()) &&
+          incoming().createdAt == existing().createdAt;
       }
 
       match /goals/{goalId} {
