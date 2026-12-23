@@ -709,7 +709,9 @@ service cloud.firestore {
       // Synced weekly extension quotas, active grants, and quota caps
       match /extensionState/{docId} {
         allow list, get: if isHouseholdMember(householdId);
-        allow create, update: if isHouseholdMember(householdId) &&
+        // Weekly quota configuration and shared active grants are manager-owned.
+        // Members request grants through the App Check protected callable function.
+        allow create, update: if isHouseholdManager(householdId) &&
           docId == 'current' &&
           isValidExtensionState(incoming());
         allow delete: if isHouseholdManager(householdId) && isValidId(docId);
