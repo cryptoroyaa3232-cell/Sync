@@ -712,8 +712,7 @@ service cloud.firestore {
           isValidDeviceHealth(incoming()) &&
           incoming().householdId == householdId &&
           (isHouseholdManager(householdId) ||
-            (exists(/databases/$(database)/documents/households/$(householdId)/devices/$(deviceId)) &&
-              get(/databases/$(database)/documents/households/$(householdId)/devices/$(deviceId)).data.ownerUid == request.auth.uid));
+            ownsActiveDevice(householdId, deviceId));
         allow delete: if isHouseholdManager(householdId) && isValidId(deviceId);
       }
 
