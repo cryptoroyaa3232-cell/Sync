@@ -427,6 +427,14 @@ exports.grantHouseholdExtension = onCall(
       success: true,
       extension: grant.extension,
       weekKey: grant.weekKey,
+      state: {
+        weekKey: grant.weekKey,
+        weeklyLimits: grant.weeklyLimits,
+        lastEditedEpochMs: grant.lastEditedEpochMs,
+        usedThisWeek: grant.usedThisWeek,
+        activeExtensionsJson: grant.activeExtensionsJson,
+        oneTimeUsedJson: grant.oneTimeUsedJson,
+      },
     };
   }
 );
