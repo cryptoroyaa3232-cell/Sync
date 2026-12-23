@@ -369,7 +369,18 @@ service cloud.firestore {
     // ------------------------------------------------------------------
     match /pairingTokens/{code} {
       allow get: if isSignedIn() &&
-        code.matches('^[0-9]{6}
+        code.matches('^[0-9]{6}$') &&
+        (
+          // A missing document may be checked by the creator for collision handling.
+          resource == null ||
+          // The creator may inspect their own token to avoid code collisions.
+          resource.data.createdByUid == request.auth.uid ||
+          // Other signed-in users can only read an active, unused short-lived token.
+          (resource.data.used == false &&
+            resource.data.expiresAtEpochMs is int &&
+            request.time.toMillis() <= resource.data.expiresAtEpochMs &&
+            resource.data.expiresAtEpochMs <= request.time.toMillis() + 360000)
+        );
       allow list: if false;
       allow create: if isSignedIn() &&
         isValidPairingToken(incoming(), code) &&
