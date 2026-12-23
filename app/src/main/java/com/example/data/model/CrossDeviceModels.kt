@@ -200,10 +200,21 @@ object CrossDeviceEngine {
         providedSecret: String?,
         nowEpochMs: Long
     ): TokenValidationResult {
-        if (token.householdId.isBlank()) return TokenValidationResult.INVALID_CODE
+        if (token.householdId.isBlank() || !token.code.matches(Regex("^[0-9]{6}$"))) {
+            return TokenValidationResult.INVALID_CODE
+        }
         if (token.used) return TokenValidationResult.ALREADY_USED
         if (token.isExpired(nowEpochMs)) return TokenValidationResult.EXPIRED
-        if (!providedSecret.isNullOrBlank() && token.tokenSecret.isNotBlank() && providedSecret != token.tokenSecret) {
+        val expectedSecret = token.tokenSecret
+        val suppliedSecret = providedSecret.orEmpty()
+        if (
+            !expectedSecret.matches(Regex("^[a-fA-F0-9]{64}$")) ||
+            !suppliedSecret.matches(Regex("^[a-fA-F0-9]{64}$")) ||
+            !java.security.MessageDigest.isEqual(
+                expectedSecret.lowercase().toByteArray(Charsets.US_ASCII),
+                suppliedSecret.lowercase().toByteArray(Charsets.US_ASCII)
+            )
+        ) {
             return TokenValidationResult.INVALID_SECRET
         }
         return TokenValidationResult.VALID
