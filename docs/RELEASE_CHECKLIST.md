@@ -6,6 +6,7 @@
 
 - [x] Native Android application using Kotlin and Jetpack Compose.
 - [x] Application ID and current version recorded: `com.aistudio.focussync.kqxmpv`, `2.0.0 (2)`.
+- [x] Google Play target API policy baseline: the app targets API 37; Google Play's requirement for new apps and updates from 31 August 2026 is API 36 or higher. Re-check the Play Console policy when submitting.
 - [x] Manifest declares `allowBackup=false`.
 - [x] Global cleartext traffic is disabled; loopback HTTP is separately scoped in `network_security_config.xml`.
 - [x] Release build enables R8/ProGuard minification and resource shrinking.
@@ -16,7 +17,7 @@
 
 ## Blocking gates
 
-- [ ] **Android Lint:** latest run reported 19 errors and 112 warnings. Resolve all errors and triage security/privacy-related warnings; do not suppress checks just to turn CI green.
+- [ ] **Android Lint:** the first PR run reported 19 errors and 112 warnings. Several targeted fixes are now committed on the release branch; confirm the latest CI Lint report shows zero errors and triage security/privacy-related warnings. Do not suppress checks just to turn CI green.
 - [ ] **Production signing:** create and securely back up a dedicated production upload key. Add `RELEASE_KEYSTORE_BASE64`, `STORE_PASSWORD`, and `KEY_PASSWORD` as GitHub Actions secrets. Validate alias `upload`. Never use the debug key.
 - [ ] **Firebase App Check:** integrate and initialize App Check, configure Play Integrity, and enforce it for production Firebase services after staging validation.
 - [ ] **Google sign-in:** confirm Google provider is enabled, Web OAuth client is correct, OAuth consent is ready, and SHA-1/SHA-256 fingerprints for the actual release signer are registered. Test fresh sign-in and account chooser on physical Google Play Services devices.
