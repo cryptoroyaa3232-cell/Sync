@@ -1,5 +1,8 @@
 name: Focus Android Build
 
+permissions:
+  contents: read
+
 on:
   push:
     branches: [ main, master ]
@@ -14,7 +17,7 @@ jobs:
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v5
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
 
       - name: Restore Firebase Android configuration
         env:
@@ -58,13 +61,13 @@ jobs:
           PY
 
       - name: Set up JDK 21
-        uses: actions/setup-java@v5
+        uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5
         with:
           distribution: temurin
           java-version: '21'
 
       - name: Set up Android SDK
-        uses: android-actions/setup-android@v3
+        uses: android-actions/setup-android@9fc6c4e9069bf8d3d10b2204b1fb8f6ef7065407 # v3
         with:
           packages: platform-tools
 
@@ -81,7 +84,7 @@ jobs:
           ls -la "$SDK_ROOT/platforms" "$SDK_ROOT/build-tools"
 
       - name: Setup Gradle
-        uses: gradle/actions/setup-gradle@v4
+        uses: gradle/actions/setup-gradle@ed408507eac070d1f99cc633dbcf757c94c7933a # v4
 
       - name: Restore stable debug keystore
         env:
@@ -110,12 +113,22 @@ jobs:
           STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: |
+          set -euo pipefail
+
           if [ -n "$KEYSTORE_BASE64" ] && [ -n "$STORE_PASSWORD" ] && [ -n "$KEY_PASSWORD" ]; then
-            printf '%s' "$KEYSTORE_BASE64" | tr -d '[:space:]' | base64 -d > my-upload-key.jks
+            printf '%s' "$KEYSTORE_BASE64" | tr -d '[:space:]' | base64 --decode > my-upload-key.jks
+            test -s my-upload-key.jks
+            chmod 600 my-upload-key.jks
+            keytool -list -keystore my-upload-key.jks \
+              -storepass "$STORE_PASSWORD" -alias upload > /dev/null
             echo "enabled=true" >> "$GITHUB_OUTPUT"
-          else
+            echo "Release signing keystore validated."
+          elif [ -z "$KEYSTORE_BASE64" ] && [ -z "$STORE_PASSWORD" ] && [ -z "$KEY_PASSWORD" ]; then
             echo "enabled=false" >> "$GITHUB_OUTPUT"
             echo "Release signing secrets not set; skipping signed release APK/AAB."
+          else
+            echo "::error::Release signing configuration is incomplete. Set all three release secrets or leave all three unset."
+            exit 1
           fi
 
       - name: Make Gradle wrapper executable
@@ -125,11 +138,12 @@ jobs:
         run: ./gradlew :app:assembleDebug --no-daemon --stacktrace -Dorg.gradle.jvmargs="-Xmx3g -Dfile.encoding=UTF-8"
 
       - name: Upload Debug APK
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: Focus-Debug-APK
           path: app/build/outputs/apk/debug/*.apk
           if-no-files-found: error
+          retention-days: 7
 
       - name: Build Release APK
         if: steps.release_key.outputs.enabled == 'true'
@@ -141,11 +155,12 @@ jobs:
 
       - name: Upload Release APK
         if: steps.release_key.outputs.enabled == 'true'
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: Focus-Release-APK
           path: app/build/outputs/apk/release/*.apk
           if-no-files-found: warn
+          retention-days: 7
 
       - name: Build Release AAB (Google Play)
         if: steps.release_key.outputs.enabled == 'true'
@@ -157,11 +172,12 @@ jobs:
 
       - name: Upload Release AAB
         if: steps.release_key.outputs.enabled == 'true'
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: Focus-Release-AAB
           path: app/build/outputs/bundle/release/*.aab
           if-no-files-found: warn
+          retention-days: 7
 
       - name: Run unit and Robolectric tests
         run: ./gradlew :app:testDebugUnitTest --no-daemon --stacktrace -Dorg.gradle.jvmargs="-Xmx3g -Dfile.encoding=UTF-8"
