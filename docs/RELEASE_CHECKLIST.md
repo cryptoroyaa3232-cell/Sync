@@ -17,13 +17,13 @@
 
 ## Blocking gates
 
-- [ ] **Android Lint:** the first PR run reported 19 errors and 112 warnings. Several targeted fixes are now committed on the release branch; confirm the latest CI Lint report shows zero errors and triage security/privacy-related warnings. Do not suppress checks just to turn CI green.
-- [ ] **Production signing:** create and securely back up a dedicated production upload key. Add `RELEASE_KEYSTORE_BASE64`, `STORE_PASSWORD`, and `KEY_PASSWORD` as GitHub Actions secrets. Validate alias `upload`. Never use the debug key.
-- [ ] **Firebase App Check:** integrate and initialize App Check, configure Play Integrity, and enforce it for production Firebase services after staging validation.
-- [ ] **Pairing abuse protection (security blocker):** the current household invite uses a 6-digit document ID; Firestore permits any signed-in user to `get` any matching code, and the manual-code flow supplies no `tokenSecret` while client validation accepts a blank secret. Move redemption behind a server-side rate-limited endpoint or redesign the manual code to carry high entropy and require the secret; add negative/rate-limit tests before enabling cross-account household pairing in production.
+- [ ] **Android Lint:** the first PR run reported 19 errors and 112 warnings. A later CI run on 23 December 2026 passed Lint after targeted fixes; confirm the latest commit's run remains green and review any new warnings. Do not suppress checks just to turn CI green.
+- [ ] **Production signing:** retain and securely back up the existing dedicated production upload key. Add/map it to GitHub Actions as `RELEASE_KEYSTORE_BASE64`, with `STORE_PASSWORD` and `KEY_PASSWORD`. Validate that its alias is `upload`. Do not generate or substitute a new signing key, and never use the debug key. The current CI run reported these expected secret variables as incomplete, so no signed release APK/AAB has been produced.
+- [ ] **Firebase App Check console setup:** code now initializes Play Integrity in Release and a debug-only provider in Debug; callable invite functions enforce App Check. Register the production app/certificate with Firebase App Check, configure Play Integrity and the debug token securely, validate traffic metrics, then enable enforcement for the intended Firebase services.
+- [ ] **Deploy and verify hardened household pairing:** create/revoke/redeem now run through App Check protected callable Functions; the raw 256-bit secret is never stored, manual redemption requires it, direct client access to token/rate-limit collections is denied, and membership is updated atomically on the server. Deploy the new Functions and Firestore rules to staging/production and test abuse, expiry, wrong secret, replay, and rate-limit paths.
 - [ ] **Google sign-in:** confirm Google provider is enabled, Web OAuth client is correct, OAuth consent is ready, and SHA-1/SHA-256 fingerprints for the actual release signer are registered. Test fresh sign-in and account chooser on physical Google Play Services devices.
-- [ ] **Firestore rules:** run `firestore.test.js` against the Firestore Emulator, review every collection and role transition, deploy the reviewed rules to the production project, and verify deployed rules/version.
-- [ ] **CI coverage:** add the Firestore rules emulator test suite to a reproducible CI job with locked Node dependencies. It is not currently part of Android CI.
+- [ ] **Firestore rules:** the emulator test suite is now part of a separate Firebase security CI job and passed once on 23 December 2026; re-confirm on the latest commit, review every collection and role transition, deploy the reviewed rules to staging/production, and verify deployed rules/version.
+- [ ] **CI reproducibility:** direct root/Functions npm dependencies are pinned and tested in CI. Commit an npm lockfile and switch CI to `npm ci` before production so transitive dependencies are locked as well.
 - [ ] **Privacy policy:** publish a reachable privacy policy describing usage data, app/package inventory, account identifiers, device/household data, telemetry/tamper logs, retention, deletion, sharing, and Gemini processing as applicable.
 - [ ] **Google Play Data safety:** complete declarations from production data flows; accurately disclose Usage Access, Accessibility, overlay, notifications, camera (if used), and cloud sync.
 - [ ] **Permission review:** verify each special permission is requested only when the related feature is enabled, has an in-app explanation, and degrades safely when denied.
@@ -32,6 +32,8 @@
 - [ ] **Store readiness:** finalize app name, icon, screenshots, feature graphic, content rating, support contact, changelog, and staged rollout/rollback plan.
 
 ## Required GitHub Actions secrets
+
+The existing production signing configuration in `app/build.gradle.kts` uses alias `upload`. It is not necessary to create another keystore. The failed CI check means the exact environment names below were not all supplied to the workflow; map the already existing key and its credentials to those names.
 
 ### Android CI
 - `GOOGLE_SERVICES_JSON_BASE64`
@@ -46,4 +48,4 @@ The CI workflow's debug artifact is not a production deliverable. The signed rel
 
 ## Release go/no-go
 
-A release is **GO** only when every blocking gate above is complete, the signed release workflow succeeds, Firebase production controls are verified, and the APK/AAB have passed device-level QA. Otherwise keep the version in internal testing.
+A release is **GO** only when every blocking gate above is complete, the signed release workflow succeeds using the existing upload key, Firebase production controls and deployed callable functions are verified, and the APK/AAB have passed device-level QA. Otherwise keep the version in internal testing.
