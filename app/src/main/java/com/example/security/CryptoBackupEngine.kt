@@ -217,8 +217,8 @@ object CryptoBackupEngine {
                 kdf = kdfName,
                 iterations = safeIterations,
                 saltB64 = LanCrypto.base64Encode(salt),
-                ivB64 = enc.encodeToString(iv),
-                ciphertextB64 = enc.encodeToString(ciphertext),
+                ivB64 = LanCrypto.base64Encode(iv),
+                ciphertextB64 = LanCrypto.base64Encode(ciphertext),
                 exportedAtEpochMs = nowEpochMs,
                 appVersion = appVersion,
                 includedSections = sectionNames,
@@ -245,8 +245,8 @@ object CryptoBackupEngine {
             kdf = BackupKdfMode.ANDROID_KEYSTORE.name,
             iterations = 0,
             saltB64 = "",
-            ivB64 = enc.encodeToString(iv),
-            ciphertextB64 = enc.encodeToString(ciphertext),
+            ivB64 = LanCrypto.base64Encode(iv),
+            ciphertextB64 = LanCrypto.base64Encode(ciphertext),
             exportedAtEpochMs = nowEpochMs,
             appVersion = appVersion,
             includedSections = includedSections.map { it.name },
@@ -297,7 +297,7 @@ object CryptoBackupEngine {
         val env = parseEnvelope(rawText).getOrThrow()
         val iv = LanCrypto.base64Decode(env.ivB64)
         require(iv.size == GCM_IV_BYTES) { "Invalid IV length" }
-        val ciphertext = dec.decode(env.ciphertextB64)
+        val ciphertext = LanCrypto.base64Decode(env.ciphertextB64)
         require(ciphertext.size >= GCM_TAG_BITS / 8 && ciphertext.size <= MAX_BACKUP_BYTES) { "Invalid ciphertext size" }
         val plaintextBytes = when (env.kdf) {
             BackupKdfMode.PBKDF2_HMAC_SHA256.name -> {
@@ -305,7 +305,7 @@ object CryptoBackupEngine {
                 require(env.saltB64.isNotBlank() && env.iterations in MIN_PBKDF2_ITERATIONS..MAX_PBKDF2_ITERATIONS) {
                     "Invalid KDF parameters"
                 }
-                val salt = dec.decode(env.saltB64)
+                val salt = LanCrypto.base64Decode(env.saltB64)
                 require(salt.size >= SALT_BYTES) { "Invalid salt length" }
                 val pwCopy = password.copyOf()
                 val key = try {
