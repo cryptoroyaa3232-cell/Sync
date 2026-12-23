@@ -2,7 +2,7 @@
 
 Sync is a native Android digital-wellbeing and focus application built with Kotlin and Jetpack Compose. It combines local-first usage enforcement with optional Firebase-backed account and cross-device features.
 
-> **Release status:** Pre-release. The debug build and JVM/Robolectric tests passed in CI on 23 December 2026, but the latest CI run reported Android Lint errors. A signed production build has not yet been produced. See [the release checklist](docs/RELEASE_CHECKLIST.md).
+> **Release status:** Pre-release. The repository has a release-preparation draft PR. Android CI has previously passed debug build, Unit/Robolectric tests, and Lint; the new Firebase security-test job also passed once, and is being re-run after subsequent rule/test hardening. No signed release artifact has been produced because the expected GitHub Actions release-signing secrets were not all available in the CI run. See [the release checklist](docs/RELEASE_CHECKLIST.md).
 
 ## Capabilities
 
@@ -33,8 +33,18 @@ The current application ID is `com.aistudio.focussync.kqxmpv`. The current Gradl
 4. Download the matching `google-services.json` and place it at `app/google-services.json`. Do **not** commit this file.
 5. Confirm the Firestore database ID matches `app/src/main/res/values/firebase_applet_config.xml` and `firebase.json`.
 6. Review and deploy `firestore.rules` to the intended Firebase project. Never deploy permissive test rules to production.
+7. Deploy the server-side pairing functions from `functions/` using the Firebase CLI. These functions use the named Firestore database ID configured in this repository and require a billing-enabled Firebase project (Cloud Functions deployment may require the Blaze plan).
+8. Register the Android app for Firebase App Check, configure Play Integrity, register the release signing certificate's SHA-256 fingerprint, and verify debug-provider setup on development devices. The Android app initializes Play Integrity for Release and the debug provider for Debug.
 
-The CI workflow validates the Android package and the presence of a Web OAuth client in the Firebase configuration. That check does not prove that the correct SHA fingerprints, OAuth consent configuration, Authentication provider, Firestore database, billing limits, or production rules are configured in the Firebase console.
+The CI workflow validates the Android package and the presence of a Web OAuth client in the Firebase configuration. That check does not prove that the correct SHA fingerprints, OAuth consent configuration, Authentication provider, Firestore database, billing limits, App Check enforcement, or deployed production rules are configured in the Firebase console.
+
+### App Check and household pairing
+
+- Release builds initialize the Play Integrity App Check provider; Debug builds load the debug provider from a debug-only dependency. Register the Debug token shown in Logcat in Firebase Console for the development app only. Never commit or distribute a debug token.
+- The three household invitation operations are callable Cloud Functions with App Check enforcement enabled: create, revoke, and redeem. They store only a SHA-256 hash of the invitation secret in Firestore and consume invitations atomically.
+- Manual invitation entry requires both the six-digit code and the 64-character hexadecimal secret. The six-digit code alone is intentionally rejected.
+- After deploying Functions, configure Firestore TTL policies for the `expireAt` field in `pairingTokens` and `pairingRateLimits`. TTL cleanup is housekeeping; expiry is also enforced in application logic.
+- Do not enable broad Firestore App Check enforcement until the Firebase Console metrics show legitimate traffic is attested. Callable Functions are already configured with `enforceAppCheck: true`.
 
 ### Optional Gemini configuration
 
@@ -62,14 +72,15 @@ On Windows, use `gradlew.bat` instead of `./gradlew`.
 
 ### Firestore rules tests
 
-The repository includes `firestore.test.js`. It uses Node's built-in test runner, `@firebase/rules-unit-testing`, the Firebase client SDK, and the Firestore Emulator. Install the required local development packages, then run:
+The repository includes Firebase Rules Emulator tests and pure Node.js tests for invite validation, constant-time secret comparison, and rate-limit logic. The Firebase security CI job installs the pinned direct dependencies and runs both suites:
 
 ```bash
-npm install --no-save firebase-tools firebase @firebase/rules-unit-testing
-npx firebase emulators:exec --only firestore --project demo-no-project "node --test firestore.test.js"
+npm install --no-package-lock --ignore-scripts --no-audit --no-fund
+npm install --prefix functions --no-package-lock --ignore-scripts --no-audit --no-fund
+npm run test:security
 ```
 
-These rules tests are not currently part of the Android Gradle CI workflow. Passing Android unit tests does not mean the Firestore rules tests have passed.
+The same command is available locally with Node.js 22 and Java 25. The Firestore Emulator uses the test project ID `demo-no-project` and the checked-in `firestore.rules`. Direct dependencies are pinned in `package.json` and `functions/package.json`; a committed npm lockfile is still a reproducibility improvement to complete before production.
 
 ## GitHub Actions
 
@@ -84,11 +95,11 @@ The signed release workflow additionally requires:
 
 | Secret | Purpose |
 | --- | --- |
-| `RELEASE_KEYSTORE_BASE64` | Base64-encoded production upload keystore |
+| `RELEASE_KEYSTORE_BASE64` | Base64-encoded existing production upload keystore (do not generate a replacement if the app already has a production signing key) |
 | `STORE_PASSWORD` | Keystore password |
 | `KEY_PASSWORD` | Key password for alias `upload` |
 
-Keep the release keystore and passwords offline in a secure backup. Never reuse the debug keystore for production distribution. A lost production signing key can prevent future updates unless the app is enrolled in a supported managed signing arrangement.
+Keep the release keystore and passwords offline in a secure backup. Never reuse the debug keystore for production distribution. The current Gradle config expects alias `upload`; the CI workflow must receive all three release secrets under the exact names above. A signing configuration in Gradle alone does not make the key available to GitHub Actions. Never paste the keystore or passwords into issues, pull requests, or chat.
 
 ## Creating a signed release
 
