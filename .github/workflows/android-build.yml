@@ -213,6 +213,30 @@ jobs:
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: ./gradlew :app:bundleRelease --no-daemon --stacktrace -Dorg.gradle.jvmargs="-Xmx3g -Dfile.encoding=UTF-8"
 
+      - name: Verify release signatures and generate checksums
+        if: steps.release_key.outputs.enabled == 'true'
+        run: |
+          set -euo pipefail
+          APK="$(find app/build/outputs/apk/release -maxdepth 1 -name '*.apk' -print -quit)"
+          AAB="$(find app/build/outputs/bundle/release -maxdepth 1 -name '*.aab' -print -quit)"
+          test -n "$APK" && test -s "$APK"
+          test -n "$AAB" && test -s "$AAB"
+          "$ANDROID_HOME/build-tools/37.0.0/apksigner" verify --verbose "$APK"
+          jarsigner -verify "$AAB" > /dev/null
+          mkdir -p release-verification
+          sha256sum "$APK" "$AAB" > release-verification/SHA256SUMS
+          "$ANDROID_HOME/build-tools/37.0.0/apksigner" verify --print-certs "$APK" > release-verification/apk-certificate.txt
+          keytool -printcert -jarfile "$AAB" > release-verification/aab-certificate.txt
+          cat release-verification/SHA256SUMS
+
+      - name: Upload release verification evidence
+        if: steps.release_key.outputs.enabled == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: Focus-Release-Verification
+          path: release-verification/*
+          if-no-files-found: error
+
       - name: Upload Release AAB
         if: steps.release_key.outputs.enabled == 'true'
         uses: actions/upload-artifact@v4
