@@ -28,7 +28,7 @@ Before enabling public accounts or cross-device sync:
 4. Configure provider quotas, budget alerts, abuse monitoring, and data-retention/deletion procedures.
 5. Confirm that household membership and role changes cannot be forged by a client, and test the pairing-token lifecycle under the emulator.
 
-As inspected on 23 December 2026, App Check dependencies are commented out in the Android build file and no App Check initialization is present in the main activity. Treat App Check as a production hardening requirement, not an already completed control.
+The release-preparation branch now includes the Play Integrity provider for Release builds and the debug provider for Debug builds, initialized by the application class before Firebase features are used. Callable functions for invitation create/revoke/redeem and extension grants enforce App Check in code. Firebase Console registration, release certificate SHA-256 association, debug-token registration, and production enforcement rollout are still deployment tasks.
 
 ## Household invitation security
 
@@ -40,6 +40,8 @@ The earlier client-side flow exposed short six-digit invitation documents to any
 - Both QR and manual redemption require the full secret. A six-digit code alone is rejected.
 - Redemption uses a Firestore transaction to mark the token used and add the member/manager role atomically.
 - Failed redemption attempts are rate-limited per account and, when available, per request IP. Only hashes of those identifiers are stored.
+- Shared extension grants are also server-authoritative: members cannot write the shared `extensionState/current` document directly. The callable verifies household membership and active device ownership, checks the manager-configured weekly tier limits and once-per-app-per-day rule, then derives and stores the expiry on the server.
+- Weekly quota configuration remains manager-only. Strict focus sessions and command permissions are role-checked by Firestore Rules. Device usage, health, acknowledgements, tamper and override records are tied to the active device owner where applicable.
 
 These controls are **implemented in the branch**, but must not be considered active in production until the updated Firestore rules and Cloud Functions are deployed to the correct Firebase project and tested there. App Check enforcement for callable functions is configured in source; console registration and Play Integrity rollout remain deployment steps.
 
