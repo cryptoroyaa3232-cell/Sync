@@ -529,16 +529,27 @@ service cloud.firestore {
         allow create: if isHouseholdMember(householdId) && isValidId(quotaId) &&
           isValidSharedQuota(incoming()) &&
           ownsActiveDevice(householdId, incoming().writerDeviceId) &&
-          incoming().deviceUsageMap.keys().hasOnly([incoming().writerDeviceId]);
+          incoming().deviceUsageMap.keys().hasOnly([incoming().writerDeviceId]) &&
+          incoming().deviceUsageMap[incoming().writerDeviceId] is int &&
+          incoming().deviceUsageMap[incoming().writerDeviceId] >= 0 &&
+          incoming().deviceUsageMap[incoming().writerDeviceId] <= 1440 &&
+          incoming().consumedMinutes == incoming().deviceUsageMap[incoming().writerDeviceId];
         allow update: if isHouseholdMember(householdId) && isValidId(quotaId) &&
           isValidSharedQuota(incoming()) &&
           incoming().createdAt == existing().createdAt &&
           incoming().dateKey == existing().dateKey &&
           incoming().packageId == existing().packageId &&
           ownsActiveDevice(householdId, incoming().writerDeviceId) &&
-          incoming().writerDeviceId == existing().writerDeviceId &&
+          incoming().deviceUsageMap[incoming().writerDeviceId] is int &&
+          incoming().deviceUsageMap[incoming().writerDeviceId] >= 0 &&
+          incoming().deviceUsageMap[incoming().writerDeviceId] <= 1440 &&
           incoming().deviceUsageMap.keys().hasAll(existing().deviceUsageMap.keys()) &&
-          incoming().deviceUsageMap.diff(existing().deviceUsageMap).affectedKeys().hasOnly([incoming().writerDeviceId]);
+          incoming().deviceUsageMap.diff(existing().deviceUsageMap).affectedKeys().hasOnly([incoming().writerDeviceId]) &&
+          incoming().consumedMinutes ==
+            existing().consumedMinutes -
+              existing().deviceUsageMap.get(incoming().writerDeviceId, 0) +
+              incoming().deviceUsageMap[incoming().writerDeviceId] &&
+          incoming().consumedLaunches == existing().consumedLaunches;
         allow delete: if isHouseholdManager(householdId) && isValidId(quotaId);
       }
 
