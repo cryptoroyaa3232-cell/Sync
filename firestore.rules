@@ -59,6 +59,16 @@ service cloud.firestore {
         request.auth.uid in get(householdPath(hid)).data.managerUids;
     }
 
+    function ownsActiveDevice(hid, deviceId) {
+      let devicePath = /databases/$(database)/documents/households/$(hid)/devices/$(deviceId);
+      return isSignedIn() &&
+        isValidId(deviceId) &&
+        exists(devicePath) &&
+        get(devicePath).data.ownerUid == request.auth.uid &&
+        get(devicePath).data.status != 'REVOKED' &&
+        get(devicePath).data.get('revoked', false) == false;
+    }
+
     function isValidUserProfile(data, userId) {
       return data.userId == userId &&
         isValidString(data.displayName, 1, 100) &&
@@ -185,9 +195,12 @@ service cloud.firestore {
     function isValidSharedQuota(data) {
       return isValidString(data.dateKey, 10, 10) &&
         isValidString(data.packageId, 1, 150) &&
+        isValidString(data.writerDeviceId, 1, 128) &&
         data.consumedMinutes is int && data.consumedMinutes >= 0 && data.consumedMinutes <= 10000 &&
         data.consumedLaunches is int && data.consumedLaunches >= 0 && data.consumedLaunches <= 2000 &&
-        (!('deviceUsageMap' in data) || (data.deviceUsageMap is map && data.deviceUsageMap.size() <= 50)) &&
+        data.deviceUsageMap is map &&
+        data.deviceUsageMap.size() <= 50 &&
+        data.writerDeviceId in data.deviceUsageMap.keys() &&
         isValidTimestamp(data.createdAt) &&
         isValidTimestamp(data.updatedAt);
     }
@@ -513,18 +526,27 @@ service cloud.firestore {
 
       match /sharedQuotas/{quotaId} {
         allow list, get: if isHouseholdMember(householdId);
-        allow create: if isHouseholdMember(householdId) && isValidId(quotaId) && isValidSharedQuota(incoming());
+        allow create: if isHouseholdMember(householdId) && isValidId(quotaId) &&
+          isValidSharedQuota(incoming()) &&
+          ownsActiveDevice(householdId, incoming().writerDeviceId) &&
+          incoming().deviceUsageMap.keys().hasOnly([incoming().writerDeviceId]);
         allow update: if isHouseholdMember(householdId) && isValidId(quotaId) &&
           isValidSharedQuota(incoming()) &&
           incoming().createdAt == existing().createdAt &&
           incoming().dateKey == existing().dateKey &&
-          incoming().packageId == existing().packageId;
+          incoming().packageId == existing().packageId &&
+          ownsActiveDevice(householdId, incoming().writerDeviceId) &&
+          incoming().writerDeviceId == existing().writerDeviceId &&
+          incoming().deviceUsageMap.keys().hasAll(existing().deviceUsageMap.keys()) &&
+          incoming().deviceUsageMap.diff(existing().deviceUsageMap).affectedKeys().hasOnly([incoming().writerDeviceId]);
         allow delete: if isHouseholdManager(householdId) && isValidId(quotaId);
       }
 
       match /usageEvents/{eventId} {
         allow list, get: if isHouseholdMember(householdId);
-        allow create: if isHouseholdMember(householdId) && isValidId(eventId) && isValidUsageEvent(incoming());
+        allow create: if isHouseholdMember(householdId) && isValidId(eventId) &&
+          isValidUsageEvent(incoming()) &&
+          ownsActiveDevice(householdId, incoming().deviceId);
         allow update: if false;
         allow delete: if isHouseholdManager(householdId) && isValidId(eventId);
       }
@@ -535,10 +557,14 @@ service cloud.firestore {
           isValidRemoteCommand(incoming()) &&
           incoming().issuerUid == request.auth.uid &&
           incoming().status == 'PENDING' &&
-          (isHouseholdManager(householdId) ||
-            incoming().commandType in ['SYNC_NOW', 'PING', 'BLOCK_APP', 'UNBLOCK_APP'] ||
-            (incoming().issuerRole == 'MEMBER' &&
-              get(/databases/$(database)/documents/households/$(householdId)/devices/$(incoming().targetDeviceId)).data.ownerUid == request.auth.uid));
+          (
+            (isHouseholdManager(householdId) && incoming().issuerRole in ['PRIMARY', 'MANAGER']) ||
+            (
+              incoming().issuerRole == 'MEMBER' &&
+              incoming().commandType in ['SYNC_NOW', 'PING', 'BLOCK_APP', 'UNBLOCK_APP'] &&
+              ownsActiveDevice(householdId, incoming().targetDeviceId)
+            )
+          );
         allow update: if isHouseholdMember(householdId) && isValidId(commandId) &&
           isValidRemoteCommand(incoming()) &&
           !(existing().status in ['EXECUTED', 'FAILED', 'EXPIRED']) &&
