@@ -94,6 +94,7 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import org.json.JSONObject
 import java.util.Calendar
+import java.util.TimeZone
 
 enum class FocusSyncTab {
     DASHBOARD, DEVICES, LIMITS, FOCUS, ANALYTICS, SETTINGS
@@ -1928,6 +1929,16 @@ class FocusSyncViewModel(
         viewModelScope.launch {
             val isFa = preferences.value.language == AppLanguage.FA
             val store = extensionQuotaStore ?: return@launch
+            if (_activeHouseholdId.value.isNotBlank() &&
+                !CrossDeviceEngine.isManagerRole(preferences.value.deviceRole)
+            ) {
+                _bannerMessage.value = if (isFa) {
+                    "فقط مدیر خانواده می‌تواند سقف سهمیه تمدید را تغییر دهد."
+                } else {
+                    "Only a household manager can edit shared extension limits."
+                }
+                return@launch
+            }
             val res = store.tryUpdateWeeklyQuotas(newLimits)
             _bannerMessage.value = res.fold(
                 onSuccess = { updated ->
@@ -1947,8 +1958,12 @@ class FocusSyncViewModel(
         }
     }
 
-    private fun syncExtensionStateOut(updated: ExtensionQuotaState) {
+    private fun syncExtensionStateLanOnly(updated: ExtensionQuotaState) {
         runCatching { onLocalExtensionsChangedForLanPush?.invoke(updated) }
+    }
+
+    private fun syncExtensionStateOut(updated: ExtensionQuotaState) {
+        syncExtensionStateLanOnly(updated)
         if (isCloudAuthenticated && householdService != null && canSyncCloud()) {
             val hid = _activeHouseholdId.value
             viewModelScope.launch {
@@ -1975,7 +1990,29 @@ class FocusSyncViewModel(
                     is GrantExtensionResult.Success -> {
                         val loggedMin = if (tier.isUnlimitedForDay) 1440L else tier.durationMinutes
                         repository.logEmergencyOverride(packageId, loggedMin, reason.ifBlank { tier.labelEn }, devId, isOnline = online)
-                        syncExtensionStateOut(attempt.updatedState)
+                        // LAN peers can still receive the local state; cloud household
+                        // grants are computed and persisted by the App Check callable backend.
+                        syncExtensionStateLanOnly(attempt.updatedState)
+                        if (isCloudAuthenticated && householdService != null && canSyncCloud()) {
+                            val householdId = _activeHouseholdId.value
+                            val cloudResult = if (householdId.isNotBlank()) {
+                                val serverDeviceId = _currentDeviceId.value
+                                    .ifBlank { prefsStore.getOrCreateDeviceId() }
+                                householdService.grantHouseholdExtension(
+                                    householdId = householdId,
+                                    deviceId = serverDeviceId,
+                                    packageId = packageId,
+                                    tier = tier,
+                                    reason = reason,
+                                    timeZoneId = TimeZone.getDefault().id
+                                )
+                            } else {
+                                householdService.pushUserExtensionState(currentUserId, attempt.updatedState)
+                            }
+                            cloudResult.onFailure { error ->
+                                _lastActionSyncError.value = error.message ?: "Extension sync failed"
+                            }
+                        }
                         appContext?.let { ctx ->
                             EnforcementScheduler.scheduleExtensionExpiry(ctx, packageId, attempt.extension.expiresAtEpochMs)
                             AppBlockingService.refreshIfRunning(ctx)
