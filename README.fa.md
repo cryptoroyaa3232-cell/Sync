@@ -35,6 +35,23 @@ Sync یک اپلیکیشن بومی اندروید در حوزه سلامت دی
 
 Sync ابزار کمکی است، نه جایگزین اراده یا تصمیم‌گیری شخصی. این برنامه دید بهتری از میزان استفاده، محدودیت‌ها، یادآورها و امکان مدیریت دستگاه‌های متصل را در اختیار کاربر قرار می‌دهد.
 
+## تصاویر محیط برنامه
+
+<p align="center">
+  <img src="docs/assets/readme/home-dashboard.webp" width="300" alt="داشبورد اصلی Sync و وضعیت دستگاه محلی" />
+</p>
+<p align="center"><sub>داشبورد اصلی و نمای کلی دستگاه محلی</sub></p>
+
+<p align="center">
+  <img src="docs/assets/readme/weekly-usage-and-top-apps.webp" width="300" alt="نمودار مصرف هفتگی و برنامه‌های پرمصرف" />
+</p>
+<p align="center"><sub>آمار هفتگی زمان استفاده و فهرست برنامه‌های پرمصرف</sub></p>
+
+<p align="center">
+  <img src="docs/assets/readme/usage-calendar-fa-dark.webp" width="300" alt="تقویم مصرف فارسی در پوسته تیره" />
+</p>
+<p align="center"><sub>تقویم مصرف · رابط فارسی · پوسته تیره</sub></p>
+
 ### Sync در یک نگاه
 
 | نیاز | امکانات Sync |
