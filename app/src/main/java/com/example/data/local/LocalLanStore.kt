@@ -200,9 +200,9 @@ class LocalLanStore(private val context: Context) {
         }
     }
 
-    private suspend fun <T> editPreferences(
-        transform: suspend (MutablePreferences) -> T
-    ): T {
+    private suspend fun editPreferences(
+        transform: suspend (MutablePreferences) -> Unit
+    ): Preferences {
         ensureSensitivePreferencesEncrypted()
         return context.lanAndAiDataStore.edit(transform)
     }
