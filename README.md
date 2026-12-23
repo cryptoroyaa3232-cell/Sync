@@ -1,169 +1,225 @@
 # Sync — Digital Wellbeing & Focus for Android
 
+[![Android CI](https://github.com/cryptoroyaa3232-cell/Sync/actions/workflows/android-build.yml/badge.svg?branch=main)](https://github.com/cryptoroyaa3232-cell/Sync/actions/workflows/android-build.yml)
+![Platform](https://img.shields.io/badge/platform-Android%207.0%2B-3DDC84?logo=android&logoColor=white)
+![Language](https://img.shields.io/badge/language-Kotlin-7F52FF?logo=kotlin&logoColor=white)
+![UI](https://img.shields.io/badge/UI-Jetpack%20Compose-4285F4)
+
 **Make your screen time intentional. Protect your focus. Take control of your digital habits.**
 
-Sync is a native Android digital-wellbeing application that helps you understand and manage how you use your phone. It brings app-usage limits, shared time quotas, focus sessions, device controls, and usage insights into one Android experience.
+Sync is a native Android digital-wellbeing application that combines app-usage monitoring, flexible screen-time rules, focus sessions, connected-device controls, and usage insights. It is designed to help people turn intentions such as “spend less time in this app” or “protect this study period” into practical, configurable rules.
 
-Built with **Kotlin** and **Jetpack Compose**, Sync combines on-device enforcement with optional Firebase-powered services for connected devices and shared experiences.
+Built with **Kotlin** and **Jetpack Compose**, Sync combines local on-device enforcement with optional Firebase and local-network synchronization.
 
-[فارسی](README.fa.md)
+**Languages:** [English](README.md) · [فارسی](README.fa.md)
 
 ---
 
-## What Sync is designed to do
+## Product overview
 
-Phones make it easy to stay connected, but they can also make it easy to lose time. Sync is designed to help turn screen-time intentions into practical rules: choose the apps you want to manage, define limits and schedules, create focus sessions, and review how your time is spent.
+Phones are essential tools, but unplanned app switching and endless scrolling can quietly take time away from study, work, rest, and relationships. Sync gives users a set of tools to understand their usage, define boundaries, and manage focus.
 
-Sync is not intended to replace personal discipline or make decisions on your behalf. It provides tools that help make digital habits more visible and manageable.
+Sync does not replace personal discipline or make life decisions for the user. It provides visibility, rules, reminders, and connected-device features that can support healthier digital habits.
 
-## Features
+## Main capabilities
 
-### App usage and limits
-- Monitor app usage and review usage information.
-- Configure daily and weekly app quotas.
-- Set app policies, schedules, and allowed or blocked app lists.
-- Apply rules locally, with support for shared quotas and connected devices where configured.
-- Use focus sessions to create dedicated time for work, study, or rest.
+### Usage monitoring and app limits
+- Read app-usage information through Android's Usage Stats APIs after the user grants Usage Access.
+- Configure daily and weekly time quotas.
+- Set launch-count limits, cooldown periods, break intervals, and day/time schedules.
+- Choose limited, always-allowed, always-blocked, and focus-allowed app policies.
+- Target selected devices and use shared quotas when connected-device features are configured.
+- Evaluate cached rules locally so core enforcement can continue under the configured offline policy.
 
-### Shared devices and household controls
-- Connect Android devices to shared experiences.
-- Manage shared app policies and device groups.
-- Request additional time and review time-related activity.
-- Use device-health information and remote-device status where connected features are enabled.
+### Focus and wellbeing
+- Create timed focus sessions with selected blocked and allowed apps.
+- Configure strict focus behavior and bedtime windows.
+- Track focus goals and usage goals.
+- Review usage summaries, trends, and calendar-style activity views.
+- Use performance modes to adjust local enforcement cadence and motion intensity.
 
-### Insights and Android integration
-- Review usage trends through analytics and calendar-style usage views.
-- Use the native Android home-screen widget.
-- Access supported controls through the Android Quick Settings tile.
-- Configure the app with Persian or English interface language.
-- Choose light or dark appearance.
+### Connected devices and household controls
+- Pair devices over a local network.
+- Use Firebase Authentication and Cloud Firestore for optional account and household features.
+- Manage connected devices, groups, policies, and shared app quotas.
+- Use supported remote commands, device status, and shared focus workflows.
+- Request additional time and review time-governance history.
+- Work with reusable rule profiles and device-health information.
 
-### Backup and data handling
-- The project includes encrypted backup and restore functionality.
-- Local application data uses Android's Room database.
-- Connected and synchronization features use Firebase services when configured.
+Connected features require a correctly configured Firebase project or a successful local-network pairing flow. They are not available merely because the source repository is public.
 
-> **Implementation note:** Some advanced capabilities are implemented in the source but still require verification on physical Android devices, launchers, or multiple phones. See [Feature Implementation Status](docs/FEATURE_IMPLEMENTATION_STATUS.md) for the current engineering status. Do not interpret a listed implementation as a claim that every device-specific behavior has been fully verified.
+### Android integration and experience
+- Native small and medium home-screen widgets.
+- A Quick Settings tile for shared-time status.
+- Notifications, enforcement shield, and Android scheduling integrations.
+- Persian and English interface strings.
+- Light and dark themes.
+- Configurable haptic feedback and reduced-motion behavior.
+- GitHub Releases update checking.
 
-## Built with
+### Optional tools
+- **Gemini assistant:** user-configured Google Gemini API keys, model selection, natural-language planning, and structured action proposals. Proposed changes require user confirmation in the controller.
+- **External time management:** import JSON/CSV rules, receive shared files, or fetch a configured HTTPS JSON feed.
+- **Encrypted backup:** portable password-based backups and device-local Android Keystore backups.
 
-- **Kotlin** — application language
-- **Jetpack Compose** — native Android UI
-- **Room** — local database
-- **Firebase Authentication & Cloud Firestore** — optional account and synchronization infrastructure
-- **Gradle** — build system
+The Android Digital Wellbeing App Timer is **not** a supported external source. The Android public API does not expose that data, and the integration reports it as unsupported rather than claiming a false connection.
 
-Sync is a native Android application. Its main interface is built with Jetpack Compose rather than an embedded WebView.
+See the detailed [feature catalog](docs/FEATURES.md) for a capability-by-capability overview.
 
-## Project status
+## Technology
+
+| Area | Implementation |
+|---|---|
+| Language | Kotlin |
+| UI | Jetpack Compose and Material 3 |
+| Local database | Room (current schema version 5) |
+| Preferences | AndroidX DataStore |
+| Authentication | Firebase Authentication |
+| Cloud data | Cloud Firestore |
+| Local device sync | Android NSD/mDNS and the Sync LAN protocol |
+| LAN message encryption | AES-256-GCM with freshness/nonce checks |
+| Backup | AES-256-GCM; PBKDF2-HMAC-SHA256 in portable password mode |
+| AI integration | Direct Google Gemini API calls using a user-supplied key |
+| Build | Gradle Kotlin DSL and version catalog |
+
+The project is a native Android application; its main interface is not rendered inside an embedded WebView.
+
+## Project structure
+
+\`\`\`text
+.
+├── app/
+│   ├── src/main/java/com/example/
+│   │   ├── ai/             # Gemini assistant
+│   │   ├── data/           # Local stores, models, Firebase repositories
+│   │   ├── domain/         # Policy, quota, time, dashboard and performance engines
+│   │   ├── enforcement/    # Usage monitoring and app blocking
+│   │   ├── externaltime/   # JSON/CSV and HTTPS policy sources
+│   │   ├── network/        # LAN discovery, protocol and cryptography
+│   │   ├── security/       # Backup, PIN and biometric helpers
+│   │   ├── ui/             # Screens, components, theme, haptics, localization
+│   │   ├── update/         # GitHub Releases update checks
+│   │   ├── viewmodel/      # UI and workflow orchestration
+│   │   └── widget/         # Home widget and Quick Settings tile
+│   └── src/test/           # JVM and Robolectric tests
+├── docs/                   # Architecture, feature, build, privacy and QA guides
+├── .github/workflows/      # Android build, tests and lint
+├── firestore.rules         # Firestore authorization rules
+├── firestore.test.js       # Firestore Rules Emulator tests
+├── firebase.json           # Firestore Emulator and rules configuration
+└── gradle/libs.versions.toml
+\`\`\`
+
+For the full module map and data-flow diagrams, read [Architecture](docs/ARCHITECTURE.md).
+
+## Current project status
 
 <details>
-<summary><strong>Development status and release notes</strong></summary>
+<summary><strong>Development and release status — read before distributing an APK</strong></summary>
 
-This repository is public for source-code review and development. The current default branch should be treated as a **development build**, not as a statement that a production release is ready.
+This repository is public for source-code inspection and development. The current \`main\` branch should be treated as a **development build**, not as a statement that a production release is ready.
 
-Some advanced functionality still requires physical-device testing. Firebase-backed functionality also depends on the Firebase project configuration and deployed backend rules. Build success alone does not verify real-world multi-device behavior, permission flows, data handling, or production service configuration.
+Some advanced capabilities have automated domain tests but still require physical-device, launcher, OEM, or two-phone verification. Firebase-backed features also depend on a real Firebase project, the named Firestore database, correctly deployed rules, and verified Authentication settings.
 
-Before distributing a production build, complete device testing, Firebase configuration and security review, privacy disclosures, and the release checklist maintained by the project.
+The current \`main\` branch:
+- Includes Firestore client/rules code and Firestore Rules Emulator tests.
+- Does **not** include a checked-in \`functions/\` directory or Cloud Functions deployment configuration.
+- Does **not** initialize a Firebase App Check provider.
+- Does not include \`google-services.json\`, production credentials, or an npm lockfile for the Firestore test dependencies.
+- Still needs a complete published privacy policy, final store declarations, and physical-device QA.
+
+There is also a branding mismatch to resolve before release: the repository is branded **Sync**, while the Android app label and \`metadata.json\` currently use **Focus**.
+
+See the [release checklist](docs/RELEASE_CHECKLIST.md) and [implementation status reports](docs/INDEX.md). A successful build or CI run alone does not establish production readiness.
 
 </details>
 
-## Getting started
+## Quick start
 
 ### Requirements
 
-- Android Studio with a compatible Android Gradle Plugin
-- JDK 21
-- Android SDK Platform 37 / Build Tools 37.0.0
-- An Android device or emulator running **Android 7.0 (API 24) or newer**
+- Android Studio with a compatible Android Gradle Plugin.
+- JDK 21.
+- Android SDK Platform 37 and Build Tools 37.0.0.
+- Android 7.0 / API 24 or newer.
 
-The current application ID is:
+Current app metadata:
 
-`com.aistudio.focussync.kqxmpv`
+- Application ID: \`com.aistudio.focussync.kqxmpv\`
+- Version name: \`2.0.0\`
+- Version code: \`2\`
 
-The current version metadata is **2.0.0 (versionCode 2)**.
+### Clone
 
-### Clone the repository
-
-```bash
+\`\`\`bash
 git clone https://github.com/cryptoroyaa3232-cell/Sync.git
 cd Sync
-```
+\`\`\`
 
-### Configure Firebase (for connected features)
+### Configure Firebase (optional for local-only development)
 
-The repository does not include a project's private Firebase configuration. To use Firebase-backed features:
+For Firebase-backed features, register an Android app with the exact application ID, configure Authentication, create the named Firestore database, and place the matching \`google-services.json\` at \`app/google-services.json\`.
 
-1. Create a Firebase project.
-2. Register an Android app with the application ID shown above.
-3. Enable and configure the Firebase services used by the app.
-4. Download the matching `google-services.json` and place it in `app/google-services.json`.
-5. Review the Firebase configuration and Firestore rules for your own project before deploying.
+The config file is intentionally not part of this repository. Do not commit it or any private credentials. Follow [Firebase setup](docs/FIREBASE_SETUP.md).
 
-Keep private credentials and signing materials out of source control. Never commit service-account keys, keystores, passwords, or local `.env` files.
+### Build a Debug APK
 
-### Build
+Linux/macOS:
 
-On macOS or Linux:
-
-```bash
+\`\`\`bash
 ./gradlew :app:assembleDebug
-```
+\`\`\`
 
-On Windows:
+Windows:
 
-```bat
+\`\`\`bat
 gradlew.bat :app:assembleDebug
-```
+\`\`\`
 
-The generated Debug APK is placed under:
+The Debug APK is generated at:
 
-`app/build/outputs/apk/debug/`
+\`app/build/outputs/apk/debug/app-debug.apk\`
 
-### Run tests
+### Run automated checks
 
-```bash
+\`\`\`bash
 ./gradlew :app:testDebugUnitTest
-```
-
-To run Android Lint:
-
-```bash
 ./gradlew :app:lintDebug
-```
+\`\`\`
+
+For Firestore Rules Emulator tests, connected-device tests, and physical-device QA, see [Testing](docs/TESTING.md).
 
 ## Permissions and privacy
 
-Some Sync features need Android special permissions, such as Usage Access, Accessibility, notifications, overlay, exact alarms, or Do Not Disturb access. These permissions are used for their corresponding app functionality and must be granted by the user through Android settings where required.
+Some Sync features require Android special access, including Usage Access, Accessibility, overlay, notifications, exact alarms, Do Not Disturb, foreground-service, camera, and battery-optimization settings. These are sensitive permissions and must be granted by the user where required.
 
-Usage-related information can be sensitive. Review the app's data flows and Firebase configuration before using connected features with real user data. The project still needs a complete, published privacy policy and final distribution disclosures before a public production release. Do not assume that publishing the source repository alone completes those obligations.
+The Accessibility Service listens for window-state changes to support app identification and enforcement. In the strict-protection Tamper Guard path for Android Settings/installer screens, it can read visible text and content descriptions from a limited number of accessibility nodes. The feature and its scope must be understood before enabling it.
+
+When the AI assistant is used, request context can be sent to Google's Gemini API. That context may include the user's prompt, app policies, installed-app information, connected-device details, aggregate usage, tamper count, and an optional image. Review [Privacy and data flows](docs/PRIVACY.md) before enabling connected or AI features.
+
+The repository does not yet contain a complete published privacy policy. Do not distribute the app publicly until the policy, data-retention/deletion practices, and applicable store disclosures are complete.
 
 ## Documentation
 
-- [Feature implementation and verification status](docs/FEATURE_IMPLEMENTATION_STATUS.md)
-- [Haptic implementation status](docs/HAPTIC_IMPLEMENTATION_STATUS.md)
-- [Performance modes implementation status](docs/PERFORMANCE_MODES_IMPLEMENTATION_STATUS.md)
-- [Visual motion implementation status](docs/VISUAL_MOTION_IMPLEMENTATION_STATUS.md)
-- [UI alignment and settings refactor status](docs/UI_ALIGNMENT_SETTINGS_REFACTOR_STATUS.md)
+Start with the [documentation index](docs/INDEX.md).
+
+| Guide | Description |
+|---|---|
+| [Feature catalog](docs/FEATURES.md) | Detailed app capabilities and known boundaries |
+| [Architecture](docs/ARCHITECTURE.md) | Code layout, storage, synchronization, and data flow |
+| [Building](docs/BUILDING.md) | Toolchain, build variants, signing, and CI secrets |
+| [Firebase setup](docs/FIREBASE_SETUP.md) | Authentication, Firestore database, rules, and emulator |
+| [Testing](docs/TESTING.md) | Unit, Robolectric, emulator, instrumentation, and hardware QA |
+| [Android permissions](docs/ANDROID_PERMISSIONS.md) | Permission rationale and platform considerations |
+| [Privacy](docs/PRIVACY.md) | Data categories, destinations, and disclosure requirements |
+| [Security](SECURITY.md) | Credential handling and vulnerability reporting |
+| [Contributing](CONTRIBUTING.md) | Development workflow and pull-request expectations |
+| [Release checklist](docs/RELEASE_CHECKLIST.md) | Required gates before public distribution |
 
 ## Contributing
 
-Issues, testing feedback, and constructive contributions are welcome.
-
-When reporting a bug, include:
-- The Android version and device model.
-- The steps needed to reproduce the issue.
-- What you expected to happen and what actually happened.
-- Relevant logs, after removing account details, tokens, and other private information.
-
-Please do not publish exploitable vulnerability details or credentials in public issues.
-
-## Security
-
-Do not commit passwords, API secrets, signing keys, keystores, Firebase service-account files, or personal data. Treat client-side application code as inspectable: never embed server-only credentials in the APK.
-
-If you discover a security issue, report it privately to the repository owner instead of posting exploit instructions or sensitive details publicly.
+Issues, documentation improvements, device testing, and carefully scoped pull requests are welcome. Read [CONTRIBUTING.md](CONTRIBUTING.md) first. Do not post passwords, API keys, pairing secrets, user exports, or security vulnerabilities in public issues.
 
 ## License
 
-No license file is currently included in this repository. Until a license is added, do not assume that the source code is available for unrestricted reuse, modification, or redistribution.
+There is currently **no LICENSE file** in this repository. Public visibility on GitHub does not grant permission to reuse, modify, or redistribute the code. An explicit license must be added by the project owner before the repository can be presented as open-source software.
