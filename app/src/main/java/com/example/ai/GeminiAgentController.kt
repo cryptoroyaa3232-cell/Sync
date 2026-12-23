@@ -107,11 +107,7 @@ data class GeminiModelInfo(
  * confirmation before execution (zero silent mutations).
  */
 class GeminiAgentController {
-    private val client = OkHttpClient.Builder()
-        .connectTimeout(15, TimeUnit.SECONDS)
-        .readTimeout(40, TimeUnit.SECONDS)
-        .writeTimeout(20, TimeUnit.SECONDS)
-        .build()
+    private val client get() = com.example.network.AppHttpClient.aiLong
 
     companion object {
         const val DEFAULT_MODEL = "gemini-2.5-flash"

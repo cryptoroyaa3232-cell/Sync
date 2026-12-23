@@ -1,7 +1,10 @@
 package com.example.ui.components
 
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -39,14 +42,19 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -61,12 +69,15 @@ import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.data.model.AppLanguage
+import com.example.domain.PerformanceMode
 import com.example.ui.theme.FocusMotion
 import com.example.ui.theme.FocusRadius
 import com.example.ui.theme.LocalAppLanguage
 import com.example.ui.theme.LocalAppStrings
 import com.example.ui.theme.LocalBlurEnabled
 import com.example.ui.theme.LocalGlassTokens
+import com.example.ui.theme.LocalPerformanceMode
+import kotlin.math.abs
 import kotlin.math.roundToInt
 
 data class CapsuleNavItem(
@@ -78,9 +89,49 @@ data class CapsuleNavItem(
 )
 
 /**
- * Lightweight 120 FPS floating capsule navigation bar styled with Obsidian-Slate tokens.
- * Compact centered width leaves comfortable empty space on both sides while reading pager offset
- * strictly inside graphicsLayer for zero recompositions during swiping and tab changes.
+ * Pure-JVM navigation capsule math helper for RTL/LTR drag mapping and clean settlement.
+ */
+object NavCapsuleMath {
+    fun dragFractionFromPointer(
+        pointerX: Float,
+        widthPx: Float,
+        count: Int,
+        isRtl: Boolean
+    ): Float {
+        if (count <= 1 || widthPx <= 0f) return 0f
+        val slotPx = widthPx / count.toFloat()
+        val visualX = if (isRtl) widthPx - pointerX else pointerX
+        return ((visualX / slotPx) - 0.5f).coerceIn(0f, (count - 1).toFloat())
+    }
+
+    fun nearestTab(fraction: Float, count: Int): Int {
+        if (count <= 1) return 0
+        return fraction.roundToInt().coerceIn(0, count - 1)
+    }
+
+    fun indicatorTranslationPx(
+        fraction: Float,
+        slotWidthPx: Float,
+        count: Int,
+        isRtl: Boolean
+    ): Float {
+        if (count <= 1) return 0f
+        val clamped = fraction.coerceIn(0f, (count - 1).toFloat())
+        val rtlSign = if (isRtl) -1f else 1f
+        return slotWidthPx * clamped * rtlSign
+    }
+
+    fun liquidStretchScaleX(velocityFrac: Float, isDragging: Boolean): Float {
+        val base = if (isDragging) 1.045f else 1.0f
+        val extra = (abs(velocityFrac) * 0.08f).coerceIn(0f, 0.04f)
+        return (base + extra).coerceIn(1f, 1.08f)
+    }
+}
+
+/**
+ * Calm, lightweight floating capsule navigation bar with subtle liquid-glass specular finish,
+ * smooth sliding active pill, drag-to-scrub tab switching with boundary haptics, and
+ * tap-active-tab scroll-to-top — keeping the exact compact 58dp height and CircleShape identity.
  */
 @Composable
 fun FloatingNavCapsule(
@@ -91,24 +142,82 @@ fun FloatingNavCapsule(
     reduceMotion: Boolean,
     modifier: Modifier = Modifier,
     onScrubPage: ((Float) -> Unit)? = null,
+    onScrubEnd: ((Int) -> Unit)? = null,
     onScrubCancel: (() -> Unit)? = null,
+    onReselectPage: ((Int) -> Unit)? = null,
     blurEnabled: Boolean = LocalBlurEnabled.current
 ) {
     val tokens = LocalGlassTokens.current
+    val perfMode = LocalPerformanceMode.current
     val haptics = rememberFocusHaptics()
     val density = LocalDensity.current
     val layoutDirection = LocalLayoutDirection.current
+    val isRtl = layoutDirection == LayoutDirection.Rtl
     val capsuleShape = CircleShape
     val innerPillShape = CircleShape
     val isDark = tokens.isDark
     val count = items.size.coerceAtLeast(1)
+    val calmStaticMode = reduceMotion || perfMode == PerformanceMode.ULTRA_BATTERY_SAVER
+    val useLiquidGlass = !calmStaticMode && blurEnabled
 
     var isDragging by remember { mutableStateOf(false) }
     var dragFraction by remember { mutableFloatStateOf(selectedPage.toFloat()) }
+    var lastHoverTab by remember { mutableIntStateOf(selectedPage) }
 
-    val capsuleBg = if (isDark) tokens.glassSurface.copy(alpha = 0.96f) else Color.White.copy(alpha = 0.96f)
-    val activePillBg = tokens.primarySoft
-    val activePillBorder = tokens.primary.copy(alpha = if (isDark) 0.42f else 0.25f)
+    val capsuleBg = when {
+        calmStaticMode -> if (isDark) tokens.glassSurface.copy(alpha = 0.97f) else Color.White.copy(alpha = 0.98f)
+        isDark -> tokens.glassSurface.copy(alpha = 0.84f)
+        else -> Color.White.copy(alpha = 0.86f)
+    }
+    val rimBorderBrush = remember(isDark, tokens.glassBorder, useLiquidGlass) {
+        if (useLiquidGlass) {
+            Brush.verticalGradient(
+                colors = if (isDark) {
+                    listOf(
+                        Color.White.copy(alpha = 0.22f),
+                        tokens.glassBorder.copy(alpha = 0.45f),
+                        Color.White.copy(alpha = 0.05f)
+                    )
+                } else {
+                    listOf(
+                        Color.White.copy(alpha = 0.92f),
+                        tokens.glassBorder.copy(alpha = 0.65f),
+                        Color.Black.copy(alpha = 0.08f)
+                    )
+                }
+            )
+        } else {
+            Brush.verticalGradient(listOf(tokens.glassBorder, tokens.glassBorder))
+        }
+    }
+    val activePillBg = if (useLiquidGlass) {
+        tokens.primarySoft.copy(alpha = if (isDark) 0.82f else 0.90f)
+    } else {
+        tokens.primarySoft
+    }
+    val activePillBorder = Brush.verticalGradient(
+        colors = listOf(
+            if (isDark) Color.White.copy(alpha = if (useLiquidGlass) 0.24f else 0.08f)
+            else Color.White.copy(alpha = if (useLiquidGlass) 0.85f else 0.40f),
+            tokens.primary.copy(alpha = if (isDark) 0.34f else 0.22f)
+        )
+    )
+    val liquidStretchX by animateFloatAsState(
+        targetValue = if (!calmStaticMode && isDragging) 1.055f else 1f,
+        animationSpec = spring(
+            dampingRatio = Spring.DampingRatioMediumBouncy,
+            stiffness = Spring.StiffnessMediumLow
+        ),
+        label = "capsule_pill_stretch_x"
+    )
+    val liquidSquashY by animateFloatAsState(
+        targetValue = if (!calmStaticMode && isDragging) 0.955f else 1f,
+        animationSpec = spring(
+            dampingRatio = Spring.DampingRatioMediumBouncy,
+            stiffness = Spring.StiffnessMediumLow
+        ),
+        label = "capsule_pill_squash_y"
+    )
 
     Box(
         modifier = modifier
@@ -124,41 +233,74 @@ fun FloatingNavCapsule(
                 .height(58.dp)
                 .clip(capsuleShape)
                 .background(color = capsuleBg, shape = capsuleShape)
-                .border(width = 1.dp, color = tokens.glassBorder, shape = capsuleShape)
+                .drawWithCache {
+                    val topSheen = if (useLiquidGlass) {
+                        Brush.verticalGradient(
+                            colors = if (isDark) {
+                                listOf(Color.White.copy(alpha = 0.09f), Color.Transparent)
+                            } else {
+                                listOf(Color.White.copy(alpha = 0.65f), Color.Transparent)
+                            },
+                            startY = 0f,
+                            endY = size.height * 0.46f
+                        )
+                    } else null
+                    val bottomDepth = if (useLiquidGlass && isDark) {
+                        Brush.verticalGradient(
+                            colors = listOf(Color.Transparent, Color.Black.copy(alpha = 0.16f)),
+                            startY = size.height * 0.62f,
+                            endY = size.height
+                        )
+                    } else null
+                    onDrawBehind {
+                        topSheen?.let { drawRect(brush = it) }
+                        bottomDepth?.let { drawRect(brush = it) }
+                        if (useLiquidGlass) {
+                            drawLine(
+                                color = Color.White.copy(alpha = if (isDark) 0.16f else 0.72f),
+                                start = Offset(size.height * 0.55f, 1.dp.toPx()),
+                                end = Offset(size.width - size.height * 0.55f, 1.dp.toPx()),
+                                strokeWidth = 1.dp.toPx()
+                            )
+                        }
+                    }
+                }
+                .border(width = 1.dp, brush = rimBorderBrush, shape = capsuleShape)
                 .testTag("bottom_navigation_bar")
         ) {
             BoxWithConstraints(
                 modifier = Modifier
                     .fillMaxSize()
                     .padding(4.dp)
-                    .pointerInput(count, layoutDirection, onScrubPage != null) {
+                    .pointerInput(count, isRtl, onScrubPage != null) {
                         if (onScrubPage == null) return@pointerInput
                         val widthPx = size.width.toFloat().coerceAtLeast(1f)
-                        val slotPx = widthPx / count
                         try {
                             detectHorizontalDragGestures(
                                 onDragStart = { startOffset ->
                                     isDragging = true
-                                    val visualX = if (layoutDirection == LayoutDirection.Rtl) {
-                                        widthPx - startOffset.x
-                                    } else startOffset.x
-                                    val f = ((visualX / slotPx) - 0.5f).coerceIn(0f, (count - 1).toFloat())
+                                    val f = NavCapsuleMath.dragFractionFromPointer(startOffset.x, widthPx, count, isRtl)
+                                    val hover = NavCapsuleMath.nearestTab(f, count)
                                     dragFraction = f
-                                    onScrubPage?.invoke(f)
+                                    lastHoverTab = hover
+                                    onScrubPage.invoke(f)
                                 },
                                 onHorizontalDrag = { change, _ ->
                                     change.consume()
-                                    val visualX = if (layoutDirection == LayoutDirection.Rtl) {
-                                        widthPx - change.position.x
-                                    } else change.position.x
-                                    val f = ((visualX / slotPx) - 0.5f).coerceIn(0f, (count - 1).toFloat())
+                                    val f = NavCapsuleMath.dragFractionFromPointer(change.position.x, widthPx, count, isRtl)
+                                    val hover = NavCapsuleMath.nearestTab(f, count)
+                                    if (hover != lastHoverTab) {
+                                        lastHoverTab = hover
+                                        haptics.tick()
+                                    }
                                     dragFraction = f
-                                    onScrubPage?.invoke(f)
+                                    onScrubPage.invoke(f)
                                 },
                                 onDragEnd = {
-                                    val target = dragFraction.roundToInt().coerceIn(0, count - 1)
+                                    val target = NavCapsuleMath.nearestTab(dragFraction, count)
                                     isDragging = false
-                                    onSelectPage(target)
+                                    if (onScrubEnd != null) onScrubEnd(target)
+                                    else onSelectPage(target)
                                 },
                                 onDragCancel = {
                                     isDragging = false
@@ -173,9 +315,8 @@ fun FloatingNavCapsule(
             ) {
                 val slotWidth = maxWidth / count
                 val slotWidthPx = with(density) { slotWidth.toPx() }
-                val rtlSign = if (layoutDirection == LayoutDirection.Rtl) -1f else 1f
                 val activeDisplayIndex = if (isDragging) {
-                    dragFraction.roundToInt().coerceIn(0, count - 1)
+                    NavCapsuleMath.nearestTab(dragFraction, count)
                 } else selectedPage
 
                 val hasActiveTab = isDragging || selectedPage in 0 until count
@@ -184,14 +325,32 @@ fun FloatingNavCapsule(
                         .graphicsLayer {
                             alpha = if (hasActiveTab) 1f else 0f
                             val raw = if (isDragging) dragFraction else pageFractionProvider()
-                            val clamped = raw.coerceIn(0f, (count - 1).toFloat())
-                            translationX = slotWidthPx * clamped * rtlSign
+                            translationX = NavCapsuleMath.indicatorTranslationPx(raw, slotWidthPx, count, isRtl)
+                            if (!calmStaticMode) {
+                                scaleX = liquidStretchX
+                                scaleY = liquidSquashY
+                            }
                         }
                         .width(slotWidth)
                         .fillMaxHeight()
                         .clip(innerPillShape)
                         .background(color = activePillBg)
-                        .border(width = 1.dp, color = activePillBorder, shape = innerPillShape)
+                        .drawWithCache {
+                            val pillSheen = if (useLiquidGlass) {
+                                Brush.verticalGradient(
+                                    colors = listOf(
+                                        Color.White.copy(alpha = if (isDark) 0.14f else 0.55f),
+                                        Color.Transparent
+                                    ),
+                                    startY = 0f,
+                                    endY = size.height * 0.55f
+                                )
+                            } else null
+                            onDrawBehind {
+                                pillSheen?.let { drawRect(brush = it) }
+                            }
+                        }
+                        .border(width = 1.dp, brush = activePillBorder, shape = innerPillShape)
                 )
 
                 Row(
@@ -205,15 +364,15 @@ fun FloatingNavCapsule(
                             animationSpec = FocusMotion.fastTween(reduceMotion),
                             label = "nav_tint_${item.pageIndex}"
                         )
-                        val iconPop = remember(item.pageIndex) { androidx.compose.animation.core.Animatable(1f) }
-                        androidx.compose.runtime.LaunchedEffect(selected, reduceMotion) {
-                            if (selected && !reduceMotion) {
+                        val iconPop = remember(item.pageIndex) { Animatable(1f) }
+                        LaunchedEffect(selected, calmStaticMode) {
+                            if (selected && !calmStaticMode) {
                                 iconPop.snapTo(0.86f)
                                 iconPop.animateTo(
                                     targetValue = 1f,
-                                    animationSpec = androidx.compose.animation.core.spring(
-                                        dampingRatio = androidx.compose.animation.core.Spring.DampingRatioMediumBouncy,
-                                        stiffness = androidx.compose.animation.core.Spring.StiffnessMedium
+                                    animationSpec = spring(
+                                        dampingRatio = Spring.DampingRatioMediumBouncy,
+                                        stiffness = Spring.StiffnessMedium
                                     )
                                 )
                             } else {
@@ -231,8 +390,13 @@ fun FloatingNavCapsule(
                                     indication = ripple(bounded = true, color = tokens.primary.copy(alpha = 0.14f)),
                                     role = Role.Tab,
                                     onClick = {
-                                        if (!selected) haptics.tick()
-                                        onSelectPage(item.pageIndex)
+                                        if (selectedPage == item.pageIndex && !isDragging) {
+                                            haptics.tick()
+                                            onReselectPage?.invoke(item.pageIndex)
+                                        } else {
+                                            haptics.tick()
+                                            onSelectPage(item.pageIndex)
+                                        }
                                     }
                                 )
                                 .testTag(item.tag),

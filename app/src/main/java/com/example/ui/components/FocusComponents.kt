@@ -27,6 +27,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -274,9 +275,9 @@ fun FocusToggleSwitch(
     val trackColor by animateColorAsState(
         targetValue = when {
             !enabled -> tokens.textMuted.copy(alpha = 0.28f)
-            checked -> if (tokens.isDark) tokens.primary else tokens.primary
-            tokens.isDark -> Color(0xFF283244)
-            else -> Color(0xFFCBD5E1)
+            checked -> tokens.primary
+            tokens.isDark -> tokens.glassBorder
+            else -> tokens.divider
         },
         animationSpec = FocusMotion.fastTween(reduceMotion),
         label = "focus_switch_track"
@@ -408,7 +409,9 @@ fun FocusScreenHeader(
         verticalAlignment = Alignment.CenterVertically
     ) {
         Column(
-            modifier = Modifier.weight(1f),
+            modifier = Modifier
+                .weight(1f)
+                .padding(end = FocusSpacing.sm),
             verticalArrangement = Arrangement.spacedBy(2.dp)
         ) {
             Text(
@@ -431,7 +434,7 @@ fun FocusScreenHeader(
         }
         Row(
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(4.dp)
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
             trailing()
         }
@@ -509,54 +512,64 @@ fun FocusStatusBadge(
     val reduceMotion = LocalReduceMotion.current
     val interactionSource = remember { MutableInteractionSource() }
     val shape = CircleShape
-    val interactiveMod = if (onClick != null) {
-        Modifier
-            .minimumInteractiveComponentSize()
-            .pressableScale(interactionSource, reduceMotion, targetScale = 0.96f)
-            .clip(shape)
-            .clickable(
-                interactionSource = interactionSource,
-                indication = ripple(bounded = true, color = color.copy(alpha = 0.22f)),
-                onClick = onClick
-            )
-    } else {
-        Modifier.clip(shape)
-    }
-    Surface(
-        modifier = modifier.then(interactiveMod),
-        shape = shape,
-        color = color.copy(alpha = 0.13f),
-        border = BorderStroke(1.dp, color.copy(alpha = 0.20f))
-    ) {
-        Row(
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp)
+    val surfaceContent: @Composable () -> Unit = {
+        Surface(
+            modifier = if (onClick == null) modifier.clip(shape) else Modifier,
+            shape = shape,
+            color = color.copy(alpha = 0.13f),
+            border = BorderStroke(1.dp, color.copy(alpha = 0.20f))
         ) {
-            if (dotColor != null) {
-                Box(
-                    modifier = Modifier
-                        .size(7.dp)
-                        .clip(CircleShape)
-                        .background(dotColor)
+            Row(
+                modifier = Modifier
+                    .heightIn(min = 30.dp)
+                    .padding(horizontal = 12.dp, vertical = 5.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                if (dotColor != null) {
+                    Box(
+                        modifier = Modifier
+                            .size(7.dp)
+                            .clip(CircleShape)
+                            .background(dotColor)
+                    )
+                }
+                if (icon != null) {
+                    Icon(
+                        imageVector = icon,
+                        contentDescription = null,
+                        modifier = Modifier.size(14.dp),
+                        tint = color
+                    )
+                }
+                Text(
+                    text = text,
+                    style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
+                    fontWeight = FontWeight.SemiBold,
+                    color = color,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
             }
-            if (icon != null) {
-                Icon(
-                    imageVector = icon,
-                    contentDescription = null,
-                    modifier = Modifier.size(14.dp),
-                    tint = color
-                )
-            }
-            Text(
-                text = text,
-                style = MaterialTheme.typography.labelLarge,
-                color = color,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
         }
+    }
+    if (onClick != null) {
+        Box(
+            modifier = modifier
+                .minimumInteractiveComponentSize()
+                .pressableScale(interactionSource, reduceMotion, targetScale = 0.96f)
+                .clip(shape)
+                .clickable(
+                    interactionSource = interactionSource,
+                    indication = ripple(bounded = true, color = color.copy(alpha = 0.22f)),
+                    onClick = onClick
+                ),
+            contentAlignment = Alignment.Center
+        ) {
+            surfaceContent()
+        }
+    } else {
+        surfaceContent()
     }
 }
 
@@ -582,53 +595,62 @@ fun FocusSyncPill(
     val reduceMotion = LocalReduceMotion.current
     val interactionSource = remember { MutableInteractionSource() }
     val shape = CircleShape
-    val clickMod = if (onClick != null) {
-        Modifier
-            .minimumInteractiveComponentSize()
-            .pressableScale(interactionSource, reduceMotion, targetScale = 0.96f)
-            .clip(shape)
-            .clickable(
-                interactionSource = interactionSource,
-                indication = ripple(bounded = true, color = color.copy(alpha = 0.22f)),
-                onClick = onClick
-            )
-    } else {
-        Modifier.clip(shape)
-    }
-    Surface(
-        modifier = modifier.then(clickMod),
-        shape = shape,
-        color = color.copy(alpha = 0.13f),
-        border = BorderStroke(1.dp, color.copy(alpha = 0.22f))
-    ) {
-        Row(
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp)
+    val surfaceContent: @Composable () -> Unit = {
+        Surface(
+            modifier = if (onClick == null) modifier.clip(shape) else Modifier,
+            shape = shape,
+            color = color.copy(alpha = 0.13f),
+            border = BorderStroke(1.dp, color.copy(alpha = 0.22f))
         ) {
-            if (syncState == SyncState.SYNCING) {
-                CircularProgressIndicator(
-                    modifier = Modifier.size(11.dp),
-                    strokeWidth = 1.6.dp,
-                    color = color
-                )
-            } else {
-                Box(
-                    modifier = Modifier
-                        .size(7.dp)
-                        .clip(CircleShape)
-                        .background(color)
+            Row(
+                modifier = Modifier
+                    .heightIn(min = 30.dp)
+                    .padding(horizontal = 12.dp, vertical = 5.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                if (syncState == SyncState.SYNCING) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(11.dp),
+                        strokeWidth = 1.6.dp,
+                        color = color
+                    )
+                } else {
+                    Box(
+                        modifier = Modifier
+                            .size(7.dp)
+                            .clip(CircleShape)
+                            .background(color)
+                    )
+                }
+                Text(
+                    text = label,
+                    style = MaterialTheme.typography.labelMedium,
+                    color = color,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
             }
-            Text(
-                text = label,
-                style = MaterialTheme.typography.labelMedium,
-                color = color,
-                fontWeight = FontWeight.SemiBold,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
         }
+    }
+    if (onClick != null) {
+        Box(
+            modifier = modifier
+                .minimumInteractiveComponentSize()
+                .pressableScale(interactionSource, reduceMotion, targetScale = 0.96f)
+                .clip(shape)
+                .clickable(
+                    interactionSource = interactionSource,
+                    indication = ripple(bounded = true, color = color.copy(alpha = 0.22f)),
+                    onClick = onClick
+                ),
+            contentAlignment = Alignment.Center
+        ) {
+            surfaceContent()
+        }
+    } else {
+        surfaceContent()
     }
 }
 
@@ -917,13 +939,13 @@ private val MissingAppIcons = LruCache<String, Boolean>(256)
 private val CachedAppIconShape = RoundedCornerShape(FocusRadius.sm)
 
 private val IconFallbackBrushes = listOf(
-    Brush.linearGradient(listOf(Color(0xFF2563EB), Color(0xFF38BDF8))),
-    Brush.linearGradient(listOf(Color(0xFF4F46E5), Color(0xFF818CF8))),
-    Brush.linearGradient(listOf(Color(0xFF059669), Color(0xFF34D399))),
-    Brush.linearGradient(listOf(Color(0xFF0284C7), Color(0xFF38BDF8))),
-    Brush.linearGradient(listOf(Color(0xFF7C3AED), Color(0xFFA78BFA))),
-    Brush.linearGradient(listOf(Color(0xFFD97706), Color(0xFFFBBF24))),
-    Brush.linearGradient(listOf(Color(0xFF334155), Color(0xFF64748B)))
+    Brush.linearGradient(listOf(Color(0xFF5D8778), Color(0xFF8ABFAE))),
+    Brush.linearGradient(listOf(Color(0xFF5E717C), Color(0xFF8FA3AE))),
+    Brush.linearGradient(listOf(Color(0xFF6B8571), Color(0xFF98B19E))),
+    Brush.linearGradient(listOf(Color(0xFF7B766B), Color(0xFFA6A095))),
+    Brush.linearGradient(listOf(Color(0xFF8A7268), Color(0xFFB59D93))),
+    Brush.linearGradient(listOf(Color(0xFF9E8859), Color(0xFFC7B284))),
+    Brush.linearGradient(listOf(Color(0xFF4F5456), Color(0xFF757B7D)))
 )
 
 /**

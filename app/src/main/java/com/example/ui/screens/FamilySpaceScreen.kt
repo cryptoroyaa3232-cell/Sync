@@ -103,6 +103,12 @@ fun FamilySpaceScreen(
     onSyncChildNow: () -> Unit,
     onRequestRoleSwitch: () -> Unit,
     onClearTamperLog: () -> Unit,
+    discoveredPeers: List<com.example.network.LanDiscoveredPeer> = emptyList(),
+    lanRttMs: Long? = null,
+    sharedLanUsageCount: Int = 0,
+    onToggleServer: (Boolean) -> Unit = {},
+    onScanPeers: () -> Unit = {},
+    onPingNow: () -> Unit = {},
     onBack: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
@@ -114,6 +120,7 @@ fun FamilySpaceScreen(
 
     var showQrInvite by remember { mutableStateOf(false) }
     var showChildJoin by remember { mutableStateOf(false) }
+    var preselectedPeerHost by remember { mutableStateOf("") }
     var inspectedChild by remember { mutableStateOf<DeviceRecord?>(null) }
 
     Column(
@@ -236,9 +243,9 @@ fun FamilySpaceScreen(
                         Text(
                             text = when {
                                 isParent && lanServerRunning -> if (isFa) {
-                                    "سرور محلی فعال: ${lanServerAddress.orEmpty()}"
+                                    "سرور امن فعال: ${lanServerAddress.orEmpty()}"
                                 } else {
-                                    "LAN Hub active: ${lanServerAddress.orEmpty()}"
+                                    "Encrypted LAN Hub: ${lanServerAddress.orEmpty()}"
                                 }
                                 isChild && config.isPairedChild -> if (isFa) {
                                     "متصل به والد: ${config.lanParentHost}:${config.lanParentPort}"
@@ -248,10 +255,93 @@ fun FamilySpaceScreen(
                                 else -> if (isFa) "بدون حساب کاربری — اتصال مستقیم از طریق وای‌فای"
                                 else "Account-free local Wi-Fi sync"
                             },
-                            style = MaterialTheme.typography.labelMedium,
+                            style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
                             color = if (lanServerRunning || config.isPairedChild) tokens.online else tokens.textSecondary,
                             modifier = Modifier.weight(1f)
                         )
+                        FocusStatusBadge(
+                            text = "AES-256",
+                            color = tokens.primary
+                        )
+                    }
+
+                    if (lanRttMs != null || config.lastLanSyncEpochMs > 0L || sharedLanUsageCount > 0) {
+                        Spacer(Modifier.height(6.dp))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            if (lanRttMs != null) {
+                                Text(
+                                    text = if (isFa) "پینگ: ${lanRttMs}ms" else "RTT: ${lanRttMs}ms",
+                                    style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                                    color = tokens.textSecondary
+                                )
+                            }
+                            if (sharedLanUsageCount > 0) {
+                                Text(
+                                    text = if (isFa) "سهمیه مشترک: $sharedLanUsageCount اپ" else "Shared quotas: $sharedLanUsageCount apps",
+                                    style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                                    color = tokens.textSecondary
+                                )
+                            }
+                        }
+                    }
+
+                    Spacer(Modifier.height(10.dp))
+
+                    // Lightweight local Wi-Fi controls (server toggle / peer scan / ping)
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        if (isParent) {
+                            OutlinedButton(
+                                onClick = { onToggleServer(!lanServerRunning) },
+                                shape = CircleShape,
+                                modifier = Modifier.testTag("lan_toggle_server_btn")
+                            ) {
+                                Icon(
+                                    if (lanServerRunning) Icons.Rounded.Wifi else Icons.Rounded.Refresh,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(Modifier.width(6.dp))
+                                Text(
+                                    if (lanServerRunning) {
+                                        if (isFa) "توقف سرور" else "Stop Hub"
+                                    } else {
+                                        if (isFa) "روشن کردن سرور" else "Start Hub"
+                                    },
+                                    maxLines = 1
+                                )
+                            }
+                        }
+                        OutlinedButton(
+                            onClick = onScanPeers,
+                            shape = CircleShape,
+                            modifier = Modifier.testTag("lan_scan_peers_btn")
+                        ) {
+                            Icon(Icons.Rounded.Wifi, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text(
+                                if (isFa) "جستجوی وای‌فای (${discoveredPeers.size})"
+                                else "Scan Wi-Fi (${discoveredPeers.size})",
+                                maxLines = 1
+                            )
+                        }
+                        OutlinedButton(
+                            onClick = onPingNow,
+                            shape = CircleShape,
+                            modifier = Modifier.testTag("lan_ping_btn")
+                        ) {
+                            Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text(if (isFa) "تست پینگ" else "Ping", maxLines = 1)
+                        }
                     }
 
                     Spacer(Modifier.height(12.dp))
@@ -278,6 +368,7 @@ fun FamilySpaceScreen(
                             Button(
                                 onClick = {
                                     onClearError()
+                                    preselectedPeerHost = ""
                                     showChildJoin = true
                                 },
                                 shape = CircleShape,
@@ -288,6 +379,49 @@ fun FamilySpaceScreen(
                                 Spacer(Modifier.width(6.dp))
                                 Text(if (isFa) "اتصال به گوشی والد" else "Connect to Parent", fontWeight = FontWeight.Bold)
                             }
+                        }
+                    }
+                }
+            }
+
+            if (discoveredPeers.isNotEmpty() && !isParent) {
+                item {
+                    FocusSectionHeader(
+                        title = if (isFa) "دستگاه‌های کشف‌شده روی وای‌فای (${discoveredPeers.size})" else "Nearby Wi-Fi Devices (${discoveredPeers.size})",
+                        icon = Icons.Rounded.Wifi
+                    )
+                }
+                items(discoveredPeers, key = { "${it.host}:${it.port}" }) { peer ->
+                    FocusCard(
+                        onClick = {
+                            onClearError()
+                            preselectedPeerHost = "${peer.host}:${peer.port}"
+                            showChildJoin = true
+                        },
+                        modifier = Modifier.fillMaxWidth().testTag("lan_discovered_peer_card")
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth().padding(14.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            FocusIconBadge(icon = Icons.Rounded.PhoneAndroid, tint = tokens.primary, size = 38.dp)
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = peer.serviceName.ifBlank { "Focus Node" },
+                                    style = MaterialTheme.typography.titleSmall,
+                                    color = tokens.textPrimary
+                                )
+                                Text(
+                                    text = "${peer.host}:${peer.port}",
+                                    style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum"),
+                                    color = tokens.textSecondary
+                                )
+                            }
+                            FocusStatusBadge(
+                                text = if (isFa) "اتصال" else "Pair",
+                                color = tokens.primary
+                            )
                         }
                     }
                 }
@@ -494,8 +628,8 @@ fun FamilySpaceScreen(
     }
 
     if (showChildJoin) {
-        var useCamera by remember { mutableStateOf(true) }
-        var hostInput by remember { mutableStateOf("") }
+        var useCamera by remember(preselectedPeerHost) { mutableStateOf(preselectedPeerHost.isBlank()) }
+        var hostInput by remember(preselectedPeerHost) { mutableStateOf(preselectedPeerHost) }
         var codeInput by remember { mutableStateOf("") }
         var childName by remember { mutableStateOf(config.thisDeviceName) }
 
@@ -533,12 +667,41 @@ fun FamilySpaceScreen(
                             }
                         )
                     } else {
+                        if (discoveredPeers.isNotEmpty()) {
+                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Text(
+                                    text = if (isFa) "انتخاب سریع از دستگاه‌های کشف‌شده:" else "Quick pick nearby device:",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = tokens.textSecondary
+                                )
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .horizontalScroll(rememberScrollState()),
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    discoveredPeers.forEach { peer ->
+                                        OutlinedButton(
+                                            onClick = { hostInput = "${peer.host}:${peer.port}" },
+                                            shape = CircleShape,
+                                            modifier = Modifier.testTag("lan_quick_pick_peer_btn")
+                                        ) {
+                                            Text(
+                                                text = "${peer.host}:${peer.port}",
+                                                style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                                                maxLines = 1
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
                         OutlinedTextField(
                             value = hostInput,
                             onValueChange = { hostInput = it },
-                            label = { Text(if (isFa) "آدرس IP والد (مثلاً 192.168.1.5)" else "Parent IP") },
+                            label = { Text(if (isFa) "آدرس IP و پورت (مثلاً 192.168.1.5:47831)" else "Parent IP:Port") },
                             singleLine = true,
-                            modifier = Modifier.fillMaxWidth()
+                            modifier = Modifier.fillMaxWidth().testTag("lan_manual_host_input")
                         )
                         OutlinedTextField(
                             value = codeInput,
@@ -546,7 +709,7 @@ fun FamilySpaceScreen(
                             label = { Text(if (isFa) "کد ۶ رقمی" else "6-digit code") },
                             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                             singleLine = true,
-                            modifier = Modifier.fillMaxWidth()
+                            modifier = Modifier.fillMaxWidth().testTag("lan_manual_code_input")
                         )
                     }
                     if (!lanError.isNullOrBlank()) {

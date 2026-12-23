@@ -53,6 +53,7 @@ val LocalGlassTokens = compositionLocalOf { DarkGlassTokens }
 val LocalAppStrings = compositionLocalOf<AppStrings> { PersianStrings }
 val LocalAppLanguage = compositionLocalOf { AppLanguage.FA }
 val LocalReduceMotion = compositionLocalOf { false }
+val LocalPerformanceMode = compositionLocalOf { com.example.domain.PerformanceMode.BALANCED }
 val LocalHapticsEnabled = compositionLocalOf { true }
 val LocalBlurEnabled = compositionLocalOf { true }
 val LocalBackdropState = compositionLocalOf<FocusBackdropState?> { null }

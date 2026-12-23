@@ -74,7 +74,7 @@ fun StrictDelayGuardDialog(
     AlertDialog(
         onDismissRequest = onCancel,
         shape = RoundedCornerShape(FocusRadius.hero),
-        containerColor = if (tokens.isDark) Color(0xFF0E1218) else tokens.glassSurface,
+        containerColor = tokens.glassSurface,
         title = {
             Row(
                 verticalAlignment = Alignment.CenterVertically,

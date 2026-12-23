@@ -47,10 +47,7 @@ class AppUpdateManager(private val context: Context) {
         private const val KEY_DISMISSED_TAG = "dismissed_tag"
         private const val AUTO_CHECK_INTERVAL_MS = 24 * 60 * 60_000L
 
-        private val httpClient = OkHttpClient.Builder()
-            .connectTimeout(10, TimeUnit.SECONDS)
-            .readTimeout(12, TimeUnit.SECONDS)
-            .build()
+        private val httpClient get() = com.example.network.AppHttpClient.updater
 
         fun isNewerVersion(remoteTag: String, currentVersion: String): Boolean {
             val remoteParts = parseSemver(remoteTag)

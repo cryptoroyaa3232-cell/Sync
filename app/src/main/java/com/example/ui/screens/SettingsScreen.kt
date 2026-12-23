@@ -126,6 +126,7 @@ private enum class SettingsPage {
     WELLBEING,
     BATTERY_SYNC,
     PERMISSIONS,
+    EXTERNAL_TIME,
     PRIVACY
 }
 
@@ -225,6 +226,8 @@ fun SettingsScreen(
     onToggleDeviceAdmin: (Boolean) -> Unit = {},
     openAiKeyInitially: Boolean = false,
     openPerformanceInitially: Boolean = false,
+    openPermissionsInitially: Boolean = false,
+    openExternalTimeInitially: Boolean = false,
     appVersionName: String = "2.0.0",
     updateRepoSlug: String = "cryptoroyaa3232-cell/Sync",
     updateLastCheckMs: Long = 0L,
@@ -235,6 +238,7 @@ fun SettingsScreen(
     onOpenReleasesPage: () -> Unit = {},
     onBack: (() -> Unit)? = null,
     dataManagementSlot: (@Composable () -> Unit)? = null,
+    externalTimeSlot: (@Composable () -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val tokens = LocalGlassTokens.current
@@ -243,11 +247,13 @@ fun SettingsScreen(
     val layoutDirection = LocalLayoutDirection.current
     val dirSign = if (layoutDirection == LayoutDirection.Rtl) -1 else 1
 
-    var page by remember(openAiKeyInitially, openPerformanceInitially) {
+    var page by remember(openAiKeyInitially, openPerformanceInitially, openPermissionsInitially, openExternalTimeInitially) {
         mutableStateOf(
             when {
                 openAiKeyInitially -> SettingsPage.AI_ASSISTANT
                 openPerformanceInitially -> SettingsPage.BATTERY_SYNC
+                openPermissionsInitially -> SettingsPage.PERMISSIONS
+                openExternalTimeInitially -> SettingsPage.EXTERNAL_TIME
                 else -> SettingsPage.HUB
             }
         )
@@ -267,6 +273,7 @@ fun SettingsScreen(
         SettingsPage.WELLBEING -> strings.bedtimeTitle
         SettingsPage.BATTERY_SYNC -> if (isFa) "همگام‌سازی و باتری" else "Sync & battery"
         SettingsPage.PERMISSIONS -> if (isFa) "مجوزها و ضدتقلب" else strings.permissionsTitle
+        SettingsPage.EXTERNAL_TIME -> if (isFa) "اتصال به مدیریت زمان خارجی" else "External Time Management"
         SettingsPage.PRIVACY -> strings.privacySection
     }
 
@@ -514,6 +521,18 @@ fun SettingsScreen(
                                         },
                                         onClick = { page = SettingsPage.PERMISSIONS },
                                         tag = "settings_nav_permissions"
+                                    )
+                                    HorizontalDivider(color = tokens.divider, modifier = Modifier.padding(horizontal = 16.dp))
+                                    SettingsListRow(
+                                        icon = Icons.Rounded.OpenInNew,
+                                        title = if (isFa) "اتصال به مدیریت زمان خارجی" else "External Time Management",
+                                        subtitle = if (isFa) {
+                                            if (prefs.externalTimeEnabled) "فعال · SAF، اشتراک‌گذاری و HTTPS" else "اختیاری · خاموش"
+                                        } else {
+                                            if (prefs.externalTimeEnabled) "Enabled · SAF, Intent & HTTPS" else "Optional · Off"
+                                        },
+                                        onClick = { page = SettingsPage.EXTERNAL_TIME },
+                                        tag = "settings_nav_external_time"
                                     )
                                     HorizontalDivider(color = tokens.divider, modifier = Modifier.padding(horizontal = 16.dp))
                                     SettingsListRow(
@@ -1340,6 +1359,10 @@ fun SettingsScreen(
                             }
                         }
                     }
+                }
+
+                SettingsPage.EXTERNAL_TIME -> {
+                    externalTimeSlot?.invoke()
                 }
 
                 // Privacy Sub-page

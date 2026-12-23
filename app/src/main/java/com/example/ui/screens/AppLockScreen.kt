@@ -72,7 +72,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.security.BiometricLockHelper
 import com.example.security.ParentPinManager
-import com.example.ui.components.ambientBreathingGlow
 import com.example.ui.components.pressScaleFeedback
 import com.example.ui.components.rememberFocusHaptics
 import com.example.ui.theme.FocusRadius
@@ -209,7 +208,7 @@ fun AppLockScreen(
         }
     }
 
-    val bgColor = if (tokens.isDark) Color(0xFF000000) else tokens.glassSurface
+    val bgColor = tokens.background
 
     Box(
         modifier = modifier
@@ -251,14 +250,6 @@ fun AppLockScreen(
                 label = "crest_scale"
             )
             Box(
-                modifier = Modifier.ambientBreathingGlow(
-                    color = crestAccent,
-                    enabled = true,
-                    radiusFactor = 0.88f,
-                    minAlpha = 0.08f,
-                    maxAlpha = 0.24f,
-                    durationMs = 2600
-                ),
                 contentAlignment = Alignment.Center
             ) {
                 Surface(
@@ -543,7 +534,7 @@ private fun PinDigitKey(
         enabled = enabled,
         interactionSource = interactionSource,
         shape = CircleShape,
-        color = if (tokens.isDark) Color(0xFF141821) else tokens.tileSurface,
+        color = tokens.tileSurface,
         border = BorderStroke(1.dp, tokens.glassBorder),
         modifier = Modifier
             .size(72.dp)

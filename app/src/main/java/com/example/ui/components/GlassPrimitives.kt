@@ -203,8 +203,8 @@ fun GlassShimmerBox(
     val tokens = LocalGlassTokens.current
     val reduceMotion = LocalReduceMotion.current
     val tier = LocalMotionTier.current
-    val base = if (tokens.isDark) Color(0xFF1C2330) else Color(0xFFE5EAF0)
-    val highlight = if (tokens.isDark) Color(0xFF283244) else Color(0xFFF3F6FA)
+    val base = tokens.tileSurface
+    val highlight = if (tokens.isDark) tokens.glassBorder else tokens.glassSurface
     val shape = remember(cornerRadius) { RoundedCornerShape(cornerRadius) }
 
     if (reduceMotion || tier == MotionTier.LITE) {

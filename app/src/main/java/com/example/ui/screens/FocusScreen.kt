@@ -87,7 +87,6 @@ import com.example.ui.components.FocusScreenHeader
 import com.example.ui.components.FocusSectionHeader
 import com.example.ui.components.FocusStatusBadge
 import com.example.ui.components.FocusToggleRow
-import com.example.ui.components.ambientBreathingGlow
 import com.example.ui.components.livePulse
 import com.example.ui.components.rememberAnimatedCount
 import com.example.ui.components.rememberAnimatedProgress
@@ -113,6 +112,7 @@ fun FocusScreen(
     onStartSession: (title: String, durationMin: Long, blocked: List<String>, essentials: List<String>, strict: Boolean, crossDevice: Boolean, deviceIds: List<String>) -> Unit,
     onUpdateSessionStatus: (FocusSession, FocusSessionStatus) -> Unit,
     onLogOverride: (packageId: String, durationMinutes: Long, reason: String) -> Unit,
+    scrollToTopTrigger: Int = 0,
     modifier: Modifier = Modifier
 ) {
     val tokens = LocalGlassTokens.current
@@ -153,7 +153,15 @@ fun FocusScreen(
     var showStrictEndDialog by remember { mutableStateOf(false) }
     var showCustomDurationDialog by remember { mutableStateOf(false) }
 
+    val listState = androidx.compose.foundation.lazy.rememberLazyListState()
+    androidx.compose.runtime.LaunchedEffect(scrollToTopTrigger) {
+        if (scrollToTopTrigger > 0) {
+            listState.animateScrollToItem(0)
+        }
+    }
+
     LazyColumn(
+        state = listState,
         modifier = modifier
             .fillMaxSize()
             .widthIn(max = 720.dp),
@@ -195,14 +203,7 @@ fun FocusScreen(
                         tint = tokens.warning,
                         size = 48.dp,
                         iconSize = 24.dp,
-                        cornerRadius = 16.dp,
-                        modifier = Modifier.ambientBreathingGlow(
-                            color = tokens.warning,
-                            enabled = prefs.focusStreakDays > 0L,
-                            radiusFactor = 0.8f,
-                            minAlpha = 0.08f,
-                            maxAlpha = 0.22f
-                        )
+                        cornerRadius = 16.dp
                     )
                     Column(
                         modifier = Modifier.weight(1f),
@@ -335,22 +336,13 @@ fun FocusScreen(
                         )
                     }
 
-                    // Large clickable timer ring with soft ambient breathing glow while active
-                    val isTimerActivelyRunning = activeSession != null && activeSession.status == FocusSessionStatus.ACTIVE.name
+                    // Large clickable timer ring (calm zero-glow surface)
                     val ringAccent by animateColorAsState(
                         targetValue = if (activeSession?.status == FocusSessionStatus.PAUSED.name) tokens.warning else tokens.primary,
                         animationSpec = tween(320),
                         label = "focus_ring_color"
                     )
                     Box(
-                        modifier = Modifier.ambientBreathingGlow(
-                            color = ringAccent,
-                            enabled = isTimerActivelyRunning,
-                            radiusFactor = 0.65f,
-                            minAlpha = 0.08f,
-                            maxAlpha = 0.26f,
-                            durationMs = 2800
-                        ),
                         contentAlignment = Alignment.Center
                     ) {
                         FocusProgressRing(

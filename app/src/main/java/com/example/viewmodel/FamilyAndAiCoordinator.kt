@@ -102,6 +102,14 @@ class FamilyAndAiCoordinator(
     private val _lanError = MutableStateFlow<String?>(null)
     val lanError: StateFlow<String?> = _lanError.asStateFlow()
 
+    private val _lastLanRttMs = MutableStateFlow<Long?>(null)
+    val lastLanRttMs: StateFlow<Long?> = _lastLanRttMs.asStateFlow()
+
+    private val _sharedLanUsage = MutableStateFlow<Map<String, Long>>(emptyMap())
+    val sharedLanUsage: StateFlow<Map<String, Long>> = _sharedLanUsage.asStateFlow()
+
+    private val _isLanServerManuallyPaused = MutableStateFlow(false)
+
     private val _aiMessages = MutableStateFlow<List<AiChatMessage>>(emptyList())
     val aiMessages: StateFlow<List<AiChatMessage>> = _aiMessages.asStateFlow()
 
@@ -163,25 +171,77 @@ class FamilyAndAiCoordinator(
                 when (cfg.deviceMode) {
                     DeviceMode.PARENT -> {
                         stopChildSyncLoop()
-                        if (!_lanServerRunning.value) {
+                        if (!_lanServerRunning.value && !_isLanServerManuallyPaused.value) {
                             startParentLanServer()
                         }
                     }
                     DeviceMode.CHILD -> {
                         lanSyncEngine.stopParentServer()
                         _lanServerRunning.value = false
-                        lanSyncEngine.startDiscovery(scope, viewModel.currentDeviceId.value)
                         if (cfg.isPairedChild && childSyncJob?.isActive != true) {
                             startChildSyncLoop()
                         }
                     }
                     DeviceMode.PERSONAL -> {
-                        lanSyncEngine.stopParentServer()
-                        _lanServerRunning.value = false
-                        stopChildSyncLoop()
-                        lanSyncEngine.startDiscovery(scope, viewModel.currentDeviceId.value)
+                        if (!_lanServerRunning.value) {
+                            stopChildSyncLoop()
+                        }
                     }
                 }
+            }
+        }
+    }
+
+    fun toggleLanServer(enable: Boolean) {
+        _isLanServerManuallyPaused.value = !enable
+        val isFa = viewModel.preferences.value.language == AppLanguage.FA
+        if (enable) {
+            startParentLanServer()
+            _statusBanner.value = if (isFa) {
+                "سرور امن وای‌فای محلی (AES-256-GCM) روشن شد."
+            } else {
+                "Encrypted local Wi-Fi server started."
+            }
+        } else {
+            lanSyncEngine.stopParentServer()
+            _lanServerRunning.value = false
+            _lanServerAddress.value = null
+            _statusBanner.value = if (isFa) {
+                "سرور وای‌فای محلی برای ذخیره باتری متوقف شد."
+            } else {
+                "Local Wi-Fi server paused to save battery."
+            }
+        }
+    }
+
+    fun scanLanPeers() {
+        val isFa = viewModel.preferences.value.language == AppLanguage.FA
+        if (!LanSyncEngine.isWifiOrHotspotConnected(context)) {
+            _lanError.value = if (isFa) {
+                "ابتدا به یک شبکه وای‌فای یا هات‌اسپات متصل شوید."
+            } else {
+                "Connect to Wi-Fi or turn on hotspot first."
+            }
+            return
+        }
+        _lanError.value = null
+        lanSyncEngine.startDiscovery(scope, viewModel.currentDeviceId.value)
+        _statusBanner.value = if (isFa) {
+            "در حال جستجوی دستگاه‌ها روی وای‌فای محلی..."
+        } else {
+            "Scanning local Wi-Fi for Focus devices..."
+        }
+    }
+
+    fun pingLanNow() {
+        scope.launch {
+            val rtt = pingFirstReachableLanPeer()
+            _lastLanRttMs.value = rtt
+            val isFa = viewModel.preferences.value.language == AppLanguage.FA
+            _statusBanner.value = if (rtt != null) {
+                if (isFa) "پاسخ شبکه محلی: $rtt میلی‌ثانیه" else "LAN reply: ${rtt}ms"
+            } else {
+                if (isFa) "همتایی در شبکه محلی پاسخ نداد." else "No LAN peer responded."
             }
         }
     }
@@ -473,6 +533,14 @@ class FamilyAndAiCoordinator(
             },
             onIncomingAck = { ack ->
                 viewModel.recordLanAcks(listOf(ack))
+            },
+            onIncomingCommand = { cmd ->
+                scope.launch {
+                    executeLanCommand(cmd, viewModel.currentDeviceId.value, familyConfig.value)
+                }
+            },
+            onSharedUsageUpdated = { merged ->
+                _sharedLanUsage.value = merged
             }
         )
     }
@@ -586,28 +654,40 @@ class FamilyAndAiCoordinator(
             val seq = lanStore.nextCommandSeq()
             val now = System.currentTimeMillis()
             val expires = now + 24L * 60L * 60_000L
-            lanSyncEngine.enqueueCommand(
-                LanCommandPacket(
-                    seq = seq,
-                    targetDeviceId = if (deviceId == "ALL") "" else deviceId,
-                    type = type,
-                    payload = payload,
-                    issuedAtMs = now,
-                    expiresAtMs = expires
-                )
+            val cmd = LanCommandPacket(
+                seq = seq,
+                targetDeviceId = if (deviceId == "ALL") "" else deviceId,
+                type = type,
+                payload = payload,
+                issuedAtMs = now,
+                expiresAtMs = expires
             )
-            // Optimistically update local lock badge on parent UI
-            if (type == CommandType.LOCK_DEVICE || type == CommandType.UNLOCK_DEVICE) {
-                val targetList = familyConfig.value.managedDevices
-                targetList.filter { deviceId == "ALL" || it.id == deviceId }.forEach { dev ->
+            lanSyncEngine.enqueueCommand(cmd)
+            val cfg = familyConfig.value
+            var deliveredInstantly = 0
+            // Optimistically update local lock badge & push instantly via encrypted POST /api/command
+            val targets = cfg.managedDevices.filter { deviceId == "ALL" || it.id == deviceId }
+            targets.forEach { dev ->
+                if (type == CommandType.LOCK_DEVICE || type == CommandType.UNLOCK_DEVICE) {
                     lanStore.upsertManagedDevice(dev.copy(locked = (type == CommandType.LOCK_DEVICE)))
+                }
+                if (dev.lanAddress.isNotBlank() && cfg.lanSharedSecret.isNotBlank()) {
+                    val push = lanSyncEngine.sendInstantCommand(
+                        host = dev.lanAddress,
+                        port = LanSyncEngine.DEFAULT_PORT,
+                        sharedSecret = cfg.lanSharedSecret,
+                        cmd = cmd
+                    )
+                    if (push.getOrDefault(false)) deliveredInstantly += 1
                 }
             }
             val isFa = viewModel.preferences.value.language == AppLanguage.FA
-            _statusBanner.value = if (isFa) {
-                "فرمان در شبکه محلی ثبت شد و در اولین همگام‌سازی روی گوشی کودک اعمال می‌شود."
+            _statusBanner.value = if (deliveredInstantly > 0) {
+                if (isFa) "فرمان رمزنگاری‌شده فوراً روی $deliveredInstantly دستگاه ارسال شد."
+                else "Encrypted command delivered instantly to $deliveredInstantly device(s)."
             } else {
-                "Command queued for child device over local Wi-Fi."
+                if (isFa) "فرمان در صف امن وای‌فای ثبت شد و در اولین اتصال اعمال می‌شود."
+                else "Encrypted command queued for next local Wi-Fi sync."
             }
         }
     }
@@ -626,9 +706,22 @@ class FamilyAndAiCoordinator(
     private fun startChildSyncLoop() {
         childSyncJob?.cancel()
         childSyncJob = scope.launch {
+            var consecutiveFailures = 0
             while (isActive) {
-                runSingleChildSync()
-                delay(15_000L)
+                if (!LanSyncEngine.isWifiOrHotspotConnected(context)) {
+                    delay(45_000L)
+                    continue
+                }
+                val ok = runSingleChildSync()
+                consecutiveFailures = if (ok) 0 else (consecutiveFailures + 1).coerceAtMost(4)
+                val waitMs = when {
+                    ok -> 20_000L
+                    consecutiveFailures == 1 -> 20_000L
+                    consecutiveFailures == 2 -> 40_000L
+                    consecutiveFailures == 3 -> 80_000L
+                    else -> 120_000L
+                }
+                delay(waitMs)
             }
         }
     }
@@ -638,28 +731,49 @@ class FamilyAndAiCoordinator(
         childSyncJob = null
     }
 
-    private suspend fun runSingleChildSync() {
+    private suspend fun runSingleChildSync(): Boolean {
         val cfg = familyConfig.value
-        if (!cfg.isPairedChild) return
+        if (!cfg.isPairedChild) return false
         val battery = DeviceTelemetryHelper.readBattery(context)
         val devId = viewModel.currentDeviceId.value.ifBlank { prefsStore.getOrCreateDeviceId() }
         val newTampers = if (cfg.localTamperEvents.size > lastReportedTamperCount) {
             cfg.localTamperEvents.take(5).map { it.detail }
         } else emptyList()
+        val usage = viewModel.usageSummary.value
+        val policyLabels = currentPolicies().associate { it.packageId to it.appLabel }
+        val perAppEntries = usage.perAppMinutes.entries
+            .filter { it.value > 0L }
+            .sortedByDescending { it.value }
+            .take(20)
+            .map { (pkg, mins) ->
+                com.example.network.LanQuotaEntry(
+                    packageId = pkg,
+                    appLabel = policyLabels[pkg].orEmpty().ifBlank { pkg.substringAfterLast('.') },
+                    minutesToday = mins
+                )
+            }
+        val focusActive = (viewModel.focusSessionsState.value as? com.example.data.model.UiState.Success)
+            ?.data?.any { it.status == FocusSessionStatus.ACTIVE.name } == true
+        lanSyncEngine.updateLocalQuotaReport(devId, usage.perAppMinutes)
+
         val resp = lanSyncEngine.syncChildWithParent(
             host = cfg.lanParentHost,
             port = cfg.lanParentPort,
             sharedSecret = cfg.lanSharedSecret,
             deviceId = devId,
             deviceName = cfg.thisDeviceName.ifBlank { Build.MODEL ?: "Child" },
-            todayUsageMinutes = viewModel.usageSummary.value.totalMinutesToday,
+            todayUsageMinutes = usage.totalMinutesToday,
             batteryPct = battery.percentage,
             isCharging = battery.isCharging,
             lastSeq = cfg.lastExecutedSeq,
             tampers = newTampers,
-            localPolicies = currentPolicies()
+            localPolicies = currentPolicies(),
+            perAppUsage = perAppEntries,
+            focusActive = focusActive
         )
-        if (!resp.ok) return
+        if (!resp.ok) return false
+        if (resp.rttMs >= 0L) _lastLanRttMs.value = resp.rttMs
+        if (resp.sharedUsage.isNotEmpty()) _sharedLanUsage.value = resp.sharedUsage
         lastReportedTamperCount = cfg.localTamperEvents.size
         lanStore.setLastLanSyncEpochMs(System.currentTimeMillis())
 
@@ -685,53 +799,62 @@ class FamilyAndAiCoordinator(
         }
 
         // Execute replay-protected commands
-        val now = System.currentTimeMillis()
         resp.commands.sortedBy { it.seq }.forEach { cmd ->
-            if (AntiCheatGuard.isReplayOrExpiredCommand(cmd.seq, cfg.lastExecutedSeq, cmd.issuedAtMs, cmd.expiresAtMs, now)) {
-                return@forEach
+            executeLanCommand(cmd, devId, cfg)
+        }
+        return true
+    }
+
+    private suspend fun executeLanCommand(
+        cmd: LanCommandPacket,
+        devId: String,
+        cfg: LocalFamilyConfig
+    ) {
+        val now = System.currentTimeMillis()
+        if (AntiCheatGuard.isReplayOrExpiredCommand(cmd.seq, cfg.lastExecutedSeq, cmd.issuedAtMs, cmd.expiresAtMs, now)) {
+            return
+        }
+        when (cmd.type) {
+            CommandType.LOCK_DEVICE -> {
+                prefsStore.setRemoteDeviceLocked(true)
+                AppBlockingService.refreshIfRunning(context)
             }
-            when (cmd.type) {
-                CommandType.LOCK_DEVICE -> {
-                    prefsStore.setRemoteDeviceLocked(true)
-                    AppBlockingService.refreshIfRunning(context)
-                }
-                CommandType.UNLOCK_DEVICE -> {
-                    prefsStore.setRemoteDeviceLocked(false)
-                    AppBlockingService.refreshIfRunning(context)
-                }
-                CommandType.START_FOCUS -> {
-                    val mins = cmd.payload.toLongOrNull()?.coerceIn(5L, 240L) ?: 25L
-                    viewModel.startFocusSession(
-                        title = "Parent Focus",
-                        durationMinutes = mins,
-                        blockedPackages = currentPolicies().filter { it.enabled }.map { it.packageId },
-                        allowedEssentials = emptyList(),
-                        strictMode = true,
-                        crossDevice = false,
-                        participatingIds = listOf(devId)
-                    )
-                }
-                CommandType.END_FOCUS -> {
-                    val active = (viewModel.focusSessionsState.value as? com.example.data.model.UiState.Success)
-                        ?.data?.firstOrNull { it.status == FocusSessionStatus.ACTIVE.name }
-                    if (active != null) viewModel.updateFocusStatus(active, FocusSessionStatus.COMPLETED)
-                }
-                CommandType.UNBLOCK_APP -> {
-                    if (cmd.payload.startsWith("EXTRA_TIME:")) {
-                        val extraMins = cmd.payload.substringAfter(":").toLongOrNull()?.coerceIn(5L, 120L) ?: 15L
-                        currentPolicies().filter { it.enabled && it.dailyLimitMinutes > 0L }.forEach { p ->
-                            viewModel.savePolicy(p.copy(dailyLimitMinutes = p.dailyLimitMinutes + extraMins))
-                        }
+            CommandType.UNLOCK_DEVICE -> {
+                prefsStore.setRemoteDeviceLocked(false)
+                AppBlockingService.refreshIfRunning(context)
+            }
+            CommandType.START_FOCUS -> {
+                val mins = cmd.payload.toLongOrNull()?.coerceIn(5L, 240L) ?: 25L
+                viewModel.startFocusSession(
+                    title = "Parent Focus",
+                    durationMinutes = mins,
+                    blockedPackages = currentPolicies().filter { it.enabled }.map { it.packageId },
+                    allowedEssentials = emptyList(),
+                    strictMode = true,
+                    crossDevice = false,
+                    participatingIds = listOf(devId)
+                )
+            }
+            CommandType.END_FOCUS -> {
+                val active = (viewModel.focusSessionsState.value as? com.example.data.model.UiState.Success)
+                    ?.data?.firstOrNull { it.status == FocusSessionStatus.ACTIVE.name }
+                if (active != null) viewModel.updateFocusStatus(active, FocusSessionStatus.COMPLETED)
+            }
+            CommandType.UNBLOCK_APP -> {
+                if (cmd.payload.startsWith("EXTRA_TIME:")) {
+                    val extraMins = cmd.payload.substringAfter(":").toLongOrNull()?.coerceIn(5L, 120L) ?: 15L
+                    currentPolicies().filter { it.enabled && it.dailyLimitMinutes > 0L }.forEach { p ->
+                        viewModel.savePolicy(p.copy(dailyLimitMinutes = p.dailyLimitMinutes + extraMins))
                     }
                 }
-                CommandType.REVOKE_DEVICE -> {
-                    lanStore.unpairChild()
-                    stopChildSyncLoop()
-                }
-                else -> Unit
             }
-            lanStore.updateLastExecutedSeq(cmd.seq)
+            CommandType.REVOKE_DEVICE -> {
+                lanStore.unpairChild()
+                stopChildSyncLoop()
+            }
+            else -> Unit
         }
+        lanStore.updateLastExecutedSeq(cmd.seq)
     }
 
     // ---------- Gemini API Key & Full-Access AI Assistant ----------

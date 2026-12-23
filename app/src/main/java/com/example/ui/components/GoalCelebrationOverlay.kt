@@ -88,8 +88,8 @@ fun GoalCelebrationOverlay(
     val reduceMotion = LocalReduceMotion.current
     val haptics = rememberFocusHaptics()
 
-    val palette = remember(tokens.primary, tokens.online, tokens.warning, tokens.accent) {
-        listOf(tokens.primary, tokens.online, tokens.warning, tokens.accent, Color(0xFFFF7A90))
+    val palette = remember(tokens.primary, tokens.online, tokens.warning, tokens.accent, tokens.danger) {
+        listOf(tokens.primary, tokens.online, tokens.warning, tokens.accent, tokens.danger)
     }
 
     val particles = remember(event?.id) {
@@ -187,13 +187,6 @@ fun GoalCelebrationOverlay(
                     modifier = Modifier
                         .padding(horizontal = 28.dp)
                         .widthIn(max = 340.dp)
-                        .ambientBreathingGlow(
-                            color = if (event.isDailyGoalReached) tokens.warning else tokens.online,
-                            enabled = true,
-                            radiusFactor = 0.85f,
-                            minAlpha = 0.12f,
-                            maxAlpha = 0.28f
-                        )
                 ) {
                     Column(
                         modifier = Modifier.padding(horizontal = 24.dp, vertical = 24.dp),

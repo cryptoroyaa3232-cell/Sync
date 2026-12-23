@@ -1187,7 +1187,7 @@ private fun modeAccentColor(
     accent: Color,
     online: Color,
 ): Color = when (mode) {
-    PerformanceMode.MAXIMUM_ENFORCEMENT -> Color(0xFFE11D48)
+    PerformanceMode.MAXIMUM_ENFORCEMENT -> Color(0xFFC97A7E)
     PerformanceMode.BALANCED -> primary
     PerformanceMode.OPTIMIZED -> online
     PerformanceMode.ULTRA_BATTERY_SAVER -> accent

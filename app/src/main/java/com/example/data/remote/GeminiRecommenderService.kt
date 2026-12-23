@@ -24,10 +24,7 @@ data class RecommendationResult(
 )
 
 class GeminiRecommenderService {
-    private val client = OkHttpClient.Builder()
-        .connectTimeout(15, TimeUnit.SECONDS)
-        .readTimeout(25, TimeUnit.SECONDS)
-        .build()
+    private val client get() = com.example.network.AppHttpClient.aiFast
 
     private fun resolveApiKey(overrideApiKey: String?): String {
         val candidate = overrideApiKey?.takeIf { it.isNotBlank() } ?: BuildConfig.GEMINI_API_KEY

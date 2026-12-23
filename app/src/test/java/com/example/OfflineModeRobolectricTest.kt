@@ -149,7 +149,8 @@ class OfflineModeRobolectricTest {
             .addMigrations(
                 FocusSyncDatabase.MIGRATION_1_2,
                 FocusSyncDatabase.MIGRATION_2_3,
-                FocusSyncDatabase.MIGRATION_3_4
+                FocusSyncDatabase.MIGRATION_3_4,
+                FocusSyncDatabase.MIGRATION_4_5
             )
             .allowMainThreadQueries()
             .build()
@@ -570,7 +571,7 @@ class OfflineModeRobolectricTest {
         sqlite.close()
 
         val roomDb = Room.databaseBuilder(context, FocusSyncDatabase::class.java, dbName)
-            .addMigrations(FocusSyncDatabase.MIGRATION_3_4)
+            .addMigrations(FocusSyncDatabase.MIGRATION_3_4, FocusSyncDatabase.MIGRATION_4_5)
             .allowMainThreadQueries()
             .build()
 
@@ -583,6 +584,18 @@ class OfflineModeRobolectricTest {
             com.example.data.local.HealthAlertStateEntity("dev_1", "k1", 100L, "WARNING")
         )
         assertEquals("k1", roomDb.healthAlertStateDao().getByDevice("dev_1")?.lastAlertKey)
+
+        // Verify v4 -> v5 external time management tables migrated cleanly
+        assertEquals(0, roomDb.externalSourceDao().getAll().size)
+        assertEquals(0, roomDb.externalRuleDao().getAll().size)
+        roomDb.externalSourceDao().upsert(
+            com.example.externaltime.ExternalSourceEntity(
+                sourceId = "saf_file_default",
+                sourceType = com.example.externaltime.ExternalSourceType.SAF_FILE.name,
+                displayName = "SAF"
+            )
+        )
+        assertEquals(1, roomDb.externalSourceDao().getAll().size)
 
         roomDb.close()
         context.deleteDatabase(dbName)

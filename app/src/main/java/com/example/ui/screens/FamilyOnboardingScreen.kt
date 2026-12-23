@@ -35,7 +35,7 @@ import androidx.compose.material.icons.rounded.AdminPanelSettings
 import androidx.compose.material.icons.rounded.ChildCare
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Person
-import androidx.compose.material.icons.rounded.Shield
+import com.example.ui.components.SyncBrandMark
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -142,17 +142,13 @@ fun FamilyOnboardingScreen(
 
             Box(
                 modifier = Modifier
-                    .heroPopEntrance(initialScale = 0.82f)
-                    .size(64.dp)
-                    .clip(RoundedCornerShape(FocusRadius.xl))
-                    .background(tokens.primarySoft),
+                    .heroPopEntrance(initialScale = 0.88f)
+                    .size(64.dp),
                 contentAlignment = Alignment.Center
             ) {
-                Icon(
-                    imageVector = Icons.Rounded.Shield,
-                    contentDescription = strings.appName,
-                    tint = tokens.primary,
-                    modifier = Modifier.size(32.dp)
+                SyncBrandMark(
+                    size = 56.dp,
+                    contentDescription = strings.appName
                 )
             }
 

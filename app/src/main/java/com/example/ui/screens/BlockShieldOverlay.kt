@@ -54,7 +54,6 @@ import com.example.data.model.AppPolicy
 import com.example.data.model.ExtensionQuotaManager
 import com.example.data.model.ExtensionQuotaState
 import com.example.data.model.ExtensionTier
-import com.example.ui.components.ambientBreathingGlow
 import com.example.ui.components.heroPopEntrance
 import com.example.ui.components.rememberFocusHaptics
 import com.example.ui.theme.FocusRadius
@@ -91,12 +90,12 @@ fun BlockShieldDialog(
     var selectedTier by remember { mutableStateOf(ExtensionTier.MIN_5) }
     var reason by remember { mutableStateOf("") }
 
-    val amoledCard = Color(0xFF0A0A0C)
-    val amoledSubtle = Color(0xFF141418)
-    val amoledHairline = Color.White.copy(alpha = 0.14f)
-    val amoledTextPrimary = Color.White
-    val amoledTextSecondary = Color(0xFFA1A1AA)
-    val amoledTextMuted = Color(0xFF71717A)
+    val amoledCard = com.example.ui.theme.DarkBgAlt
+    val amoledSubtle = com.example.ui.theme.DarkTileBg
+    val amoledHairline = com.example.ui.theme.DarkSubtleDivider
+    val amoledTextPrimary = com.example.ui.theme.DarkTextPrimary
+    val amoledTextSecondary = com.example.ui.theme.DarkTextSecondary
+    val amoledTextMuted = com.example.ui.theme.DarkTextMuted
 
     Dialog(
         onDismissRequest = onDismiss,
@@ -128,14 +127,6 @@ fun BlockShieldDialog(
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
                     Box(
-                        modifier = Modifier.ambientBreathingGlow(
-                            color = Color.White,
-                            enabled = true,
-                            radiusFactor = 0.92f,
-                            minAlpha = 0.04f,
-                            maxAlpha = 0.14f,
-                            durationMs = 3200
-                        ),
                         contentAlignment = Alignment.Center
                     ) {
                         Surface(
@@ -278,7 +269,7 @@ fun BlockShieldDialog(
                             colors = ButtonDefaults.buttonColors(
                                 containerColor = Color.White,
                                 contentColor = Color.Black,
-                                disabledContainerColor = Color(0xFF27272A),
+                                disabledContainerColor = com.example.ui.theme.DarkSubtleDivider,
                                 disabledContentColor = amoledTextMuted
                             ),
                             modifier = Modifier

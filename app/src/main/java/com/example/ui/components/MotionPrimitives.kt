@@ -42,6 +42,7 @@ import androidx.compose.ui.unit.dp
 import com.example.ui.theme.FocusMotion
 import com.example.ui.theme.LocalGlassTokens
 import com.example.ui.theme.LocalMotionTier
+import com.example.ui.theme.LocalPerformanceMode
 import com.example.ui.theme.LocalReduceMotion
 import com.example.ui.theme.MotionTier
 import kotlinx.coroutines.delay
@@ -56,19 +57,20 @@ fun Modifier.staggeredEntrance(
 ): Modifier = composed {
     val reduceMotion = LocalReduceMotion.current
     val tier = LocalMotionTier.current
+    val mode = LocalPerformanceMode.current
     if (reduceMotion || !tier.allowsEntrances) return@composed this
 
     val progress = remember(index) { Animatable(0f) }
-    LaunchedEffect(index, tier) {
+    LaunchedEffect(index, tier, mode) {
         val staggerStep = if (tier == MotionTier.FULL) 34L else 20L
-        val staggerMs = (index.coerceIn(0, 8) * staggerStep)
+        val staggerMs = FocusMotion.durationFor((index.coerceIn(0, 8) * staggerStep).toInt(), mode, reduceMotion = false).toLong()
         if (staggerMs > 0L) delay(staggerMs)
         progress.animateTo(
             targetValue = 1f,
-            animationSpec = if (tier.allowsSpringBounce) {
+            animationSpec = if (tier.allowsSpringBounce && mode == com.example.domain.PerformanceMode.MAXIMUM_ENFORCEMENT) {
                 FocusMotion.expressiveSpring(reduceMotion = false)
             } else {
-                tween(durationMillis = FocusMotion.STANDARD_MS, easing = FocusMotion.liquidEase)
+                FocusMotion.dataTween(mode, reduceMotion = false)
             }
         )
     }
@@ -89,16 +91,17 @@ fun Modifier.heroPopEntrance(
 ): Modifier = composed {
     val reduceMotion = LocalReduceMotion.current
     val tier = LocalMotionTier.current
+    val mode = LocalPerformanceMode.current
     if (reduceMotion || !tier.allowsEntrances) return@composed this
 
     val progress = remember(key) { Animatable(0f) }
-    LaunchedEffect(key, tier) {
+    LaunchedEffect(key, tier, mode) {
         progress.animateTo(
             targetValue = 1f,
-            animationSpec = if (tier.allowsSpringBounce) {
+            animationSpec = if (tier.allowsSpringBounce && mode == com.example.domain.PerformanceMode.MAXIMUM_ENFORCEMENT) {
                 FocusMotion.expressiveSpring(reduceMotion = false)
             } else {
-                tween(durationMillis = FocusMotion.STANDARD_MS, easing = FocusMotion.liquidEase)
+                FocusMotion.dataTween(mode, reduceMotion = false)
             }
         )
     }
@@ -113,7 +116,7 @@ fun Modifier.heroPopEntrance(
 }
 
 /**
- * Subtle fade + slide transition respecting LocalMotionTier.
+ * Subtle fade + slide transition respecting LocalMotionTier and LocalPerformanceMode.
  */
 fun Modifier.fadeSlideTransition(
     visible: Boolean,
@@ -121,14 +124,15 @@ fun Modifier.fadeSlideTransition(
 ): Modifier = composed {
     val reduceMotion = LocalReduceMotion.current
     val tier = LocalMotionTier.current
+    val mode = LocalPerformanceMode.current
     val progress = remember { Animatable(if (visible) 1f else 0f) }
-    LaunchedEffect(visible, reduceMotion, tier) {
+    LaunchedEffect(visible, reduceMotion, tier, mode) {
         if (reduceMotion || !tier.allowsEntrances) {
             progress.snapTo(if (visible) 1f else 0f)
         } else {
             progress.animateTo(
                 targetValue = if (visible) 1f else 0f,
-                animationSpec = tween(durationMillis = FocusMotion.CAPSULE_MS, easing = FocusMotion.liquidEase)
+                animationSpec = FocusMotion.navTween(mode, reduceMotion = false)
             )
         }
     }
@@ -181,15 +185,16 @@ fun Modifier.pressScaleFeedback(
 ): Modifier = composed {
     val reduceMotion = LocalReduceMotion.current
     val tier = LocalMotionTier.current
+    val mode = LocalPerformanceMode.current
     if (reduceMotion || !tier.allowsEntrances) return@composed this
 
     val pressed by interactionSource.collectIsPressedAsState()
     val scale by animateFloatAsState(
         targetValue = if (pressed) pressedScale else 1f,
-        animationSpec = if (tier.allowsSpringBounce) {
+        animationSpec = if (tier.allowsSpringBounce && mode == com.example.domain.PerformanceMode.MAXIMUM_ENFORCEMENT) {
             FocusMotion.pressSpring(reduceMotion = false)
         } else {
-            tween(durationMillis = FocusMotion.FAST_MS, easing = FocusMotion.liquidEase)
+            FocusMotion.microTween(mode, reduceMotion = false)
         },
         label = "press_scale"
     )
@@ -206,11 +211,14 @@ fun Modifier.pressScaleFeedback(
 fun rememberAnimatedCount(target: Int, durationMs: Int = 550): Int {
     val reduceMotion = LocalReduceMotion.current
     val tier = LocalMotionTier.current
+    val mode = LocalPerformanceMode.current
     if (reduceMotion || !tier.allowsCounters) return target
+    val effectiveMs = FocusMotion.durationFor(durationMs, mode, reduceMotion = false)
+    if (effectiveMs <= 0) return target
     val value by animateIntAsState(
         targetValue = target,
         animationSpec = tween(
-            durationMillis = if (tier == MotionTier.FULL) durationMs else (durationMs * 0.65f).toInt(),
+            durationMillis = if (tier == MotionTier.FULL) effectiveMs else (effectiveMs * 0.7f).toInt().coerceAtLeast(80),
             easing = FastOutSlowInEasing
         ),
         label = "animated_count"
@@ -225,15 +233,14 @@ fun rememberAnimatedCount(target: Int, durationMs: Int = 550): Int {
 fun rememberAnimatedProgress(target: Float, durationMs: Int = 620): Float {
     val reduceMotion = LocalReduceMotion.current
     val tier = LocalMotionTier.current
+    val mode = LocalPerformanceMode.current
     val clamped = target.coerceIn(0f, 1f)
     if (reduceMotion || !tier.allowsCounters) return clamped
+    val effectiveMs = FocusMotion.durationFor(durationMs, mode, reduceMotion = false)
+    if (effectiveMs <= 0) return clamped
     val value by animateFloatAsState(
         targetValue = clamped,
-        animationSpec = if (tier.allowsSpringBounce) {
-            spring(dampingRatio = 0.84f, stiffness = 210f)
-        } else {
-            tween(durationMillis = durationMs, easing = FastOutSlowInEasing)
-        },
+        animationSpec = tween(durationMillis = effectiveMs, easing = FocusMotion.liquidEase),
         label = "animated_progress"
     )
     return value
@@ -303,65 +310,6 @@ fun rememberFocusHaptics(): FocusHaptics {
 }
 
 /**
- * Soft GPU-only radial breathing glow drawn behind hero rings, lock crests, and shields.
- * Uses drawWithCache so the RadialGradient shader is allocated ONCE per size/color change,
- * NEVER per animation frame. Infinite animation runs strictly on MotionTier.FULL.
- */
-fun Modifier.ambientBreathingGlow(
-    color: Color,
-    enabled: Boolean = true,
-    radiusFactor: Float = 0.72f,
-    minAlpha: Float = 0.08f,
-    maxAlpha: Float = 0.24f,
-    durationMs: Int = 2600
-): Modifier = composed {
-    if (!enabled) return@composed this
-    val reduceMotion = LocalReduceMotion.current
-    val tier = LocalMotionTier.current
-    if (reduceMotion || tier == MotionTier.LITE) return@composed this
-
-    val phaseState = if (tier.allowsContinuousPulse) {
-        val inf = rememberInfiniteTransition(label = "ambient_glow")
-        inf.animateFloat(
-            initialValue = 0f,
-            targetValue = 1f,
-            animationSpec = infiniteRepeatable(
-                animation = tween(durationMillis = durationMs, easing = FastOutSlowInEasing),
-                repeatMode = RepeatMode.Reverse
-            ),
-            label = "glow_phase"
-        )
-    } else {
-        null
-    }
-
-    drawWithCache {
-        val maxRadius = (size.minDimension * radiusFactor * 1.04f).coerceAtLeast(1f)
-        val cachedBrush = Brush.radialGradient(
-            colors = listOf(color.copy(alpha = maxAlpha), Color.Transparent),
-            center = Offset(size.width * 0.5f, size.height * 0.5f),
-            radius = maxRadius
-        )
-        onDrawBehind {
-            val phase = phaseState?.value ?: 0.45f
-            val alpha = ((minAlpha + (maxAlpha - minAlpha) * phase) / maxAlpha.coerceAtLeast(0.01f))
-                .coerceIn(0f, 1f)
-            val s = 0.90f + 0.14f * phase
-            withTransform({
-                scale(scaleX = s, scaleY = s, pivot = center)
-            }) {
-                drawCircle(
-                    brush = cachedBrush,
-                    radius = maxRadius,
-                    center = center,
-                    alpha = alpha
-                )
-            }
-        }
-    }
-}
-
-/**
  * Soft horizontal shimmer loading sweep using drawWithCache + canvas translation so the
  * LinearGradient brush is allocated ONCE per layout size instead of every frame.
  */
@@ -420,19 +368,20 @@ fun SyncStatusAnimatedIndicator(
         pendingCount > 0 -> tokens.accent
         else -> tokens.online
     }
+    val mode = LocalPerformanceMode.current
     val dotColor by androidx.compose.animation.animateColorAsState(
         targetValue = targetColor,
-        animationSpec = tween(durationMillis = FocusMotion.STANDARD_MS),
+        animationSpec = FocusMotion.dataTween(mode, LocalReduceMotion.current),
         label = "sync_dot_color"
     )
     Box(
         modifier = modifier
             .size(10.dp)
             .livePulse(
-                enabled = isSyncing || (isOnline && pendingCount == 0),
-                minScale = if (isSyncing) 0.85f else 0.94f,
-                maxScale = if (isSyncing) 1.32f else 1.15f,
-                durationMs = if (isSyncing) 700 else 1500
+                enabled = isSyncing,
+                minScale = 0.88f,
+                maxScale = 1.24f,
+                durationMs = 760
             )
             .clip(CircleShape)
             .background(dotColor)

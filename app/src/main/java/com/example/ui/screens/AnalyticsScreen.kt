@@ -95,6 +95,7 @@ fun AnalyticsScreen(
     usageSummary: LocalAppUsageSummary,
     prefs: AppPreferences = AppPreferences(),
     onOpenSettings: () -> Unit = {},
+    scrollToTopTrigger: Int = 0,
     modifier: Modifier = Modifier
 ) {
     val tokens = LocalGlassTokens.current
@@ -172,7 +173,15 @@ fun AnalyticsScreen(
         map.entries.sortedByDescending { it.value }.take(6)
     }
 
+    val listState = androidx.compose.foundation.lazy.rememberLazyListState()
+    androidx.compose.runtime.LaunchedEffect(scrollToTopTrigger) {
+        if (scrollToTopTrigger > 0) {
+            listState.animateScrollToItem(0)
+        }
+    }
+
     LazyColumn(
+        state = listState,
         modifier = modifier
             .fillMaxSize()
             .widthIn(max = 840.dp),
@@ -363,7 +372,7 @@ fun AnalyticsScreen(
                     Spacer(modifier = Modifier.height(6.dp))
                     Text(
                         text = formatDuration(displayTotal, strings),
-                        style = MaterialTheme.typography.titleLarge,
+                        style = MaterialTheme.typography.titleLarge.copy(fontFeatureSettings = "tnum"),
                         fontWeight = FontWeight.Bold,
                         color = tokens.textPrimary,
                         maxLines = 1,
@@ -405,7 +414,7 @@ fun AnalyticsScreen(
                     Spacer(modifier = Modifier.height(6.dp))
                     Text(
                         text = formatDuration(avgDaily, strings),
-                        style = MaterialTheme.typography.titleLarge,
+                        style = MaterialTheme.typography.titleLarge.copy(fontFeatureSettings = "tnum"),
                         fontWeight = FontWeight.Bold,
                         color = tokens.textPrimary,
                         maxLines = 1,

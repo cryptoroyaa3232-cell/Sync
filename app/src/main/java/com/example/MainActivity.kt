@@ -62,6 +62,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -171,9 +172,64 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
         requestHighRefreshRate()
         NotificationHelper.ensureChannels(this)
+        handleExternalShareIntent(intent)
         setContent {
             FocusSyncAppRoot()
         }
+    }
+
+    override fun onNewIntent(intent: android.content.Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleExternalShareIntent(intent)
+    }
+
+    private fun handleExternalShareIntent(incoming: android.content.Intent?) {
+        if (incoming == null) return
+        val action = incoming.action ?: return
+        if (action != android.content.Intent.ACTION_SEND && action != android.content.Intent.ACTION_VIEW) return
+        runCatching {
+            val maxBytes = com.example.externaltime.ExternalTimeSyncEngine.MAX_PAYLOAD_BYTES
+            val rawText = when (action) {
+                android.content.Intent.ACTION_SEND -> {
+                    val textExtra = incoming.getStringExtra(android.content.Intent.EXTRA_TEXT)
+                    if (!textExtra.isNullOrBlank()) {
+                        textExtra
+                    } else {
+                        val streamUri: android.net.Uri? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                            incoming.getParcelableExtra(android.content.Intent.EXTRA_STREAM, android.net.Uri::class.java)
+                        } else {
+                            @Suppress("DEPRECATION")
+                            incoming.getParcelableExtra(android.content.Intent.EXTRA_STREAM)
+                        }
+                        streamUri?.let { readLimitedUriText(it, maxBytes) }
+                    }
+                }
+                android.content.Intent.ACTION_VIEW -> {
+                    incoming.data?.let { readLimitedUriText(it, maxBytes) }
+                }
+                else -> null
+            } ?: return
+            val label = incoming.data?.lastPathSegment?.substringAfterLast('/') ?: "shared_rules.json"
+            pendingExternalIntentPayload.value = label to rawText
+        }
+    }
+
+    private fun readLimitedUriText(uri: android.net.Uri, maxBytes: Int): String? {
+        return contentResolver.openInputStream(uri)?.use { stream ->
+            val buf = ByteArray(maxBytes + 1)
+            var total = 0
+            while (total < buf.size) {
+                val read = stream.read(buf, total, buf.size - total)
+                if (read <= 0) break
+                total += read
+            }
+            buf.copyOf(total).toString(Charsets.UTF_8)
+        }
+    }
+
+    companion object {
+        val pendingExternalIntentPayload = kotlinx.coroutines.flow.MutableStateFlow<Pair<String, String>?>(null)
     }
 
     private fun requestHighRefreshRate() {
@@ -319,7 +375,8 @@ private fun FocusSyncAppRoot() {
         com.example.ui.haptics.ProvideHapticManager(settings = rootHapticSettings) {
         androidx.compose.runtime.CompositionLocalProvider(
             com.example.ui.theme.LocalMotionTier provides resolvedMotionTier,
-            com.example.ui.theme.LocalGlassRenderingMode provides resolvedGlassMode
+            com.example.ui.theme.LocalGlassRenderingMode provides resolvedGlassMode,
+            com.example.ui.theme.LocalPerformanceMode provides prefs.performanceMode
         ) {
         val loadedPrefs = prefsOrNull
         val loadedFamily = familyCfgOrNull
@@ -424,6 +481,7 @@ private fun FocusSyncAppRoot() {
             if (showSplash) {
                 LaunchSplashOverlay(
                     readyToDismiss = loadedPrefs != null && loadedFamily != null,
+                    performanceMode = prefs.performanceMode,
                     onFinished = { showSplash = false }
                 )
             }
@@ -479,6 +537,7 @@ private fun FocusSyncMainShell(
 
     var openSettingsToAiKey by rememberSaveable { mutableStateOf(false) }
     var openSettingsToPerformance by rememberSaveable { mutableStateOf(false) }
+    var openSettingsToPermissions by rememberSaveable { mutableStateOf(false) }
     var showPinGateForRole by remember { mutableStateOf(false) }
     var showRoleChooser by remember { mutableStateOf(false) }
     var showSetPinDialog by remember { mutableStateOf(false) }
@@ -677,6 +736,9 @@ private fun FocusSyncMainShell(
                 Lifecycle.Event.ON_RESUME -> {
                     isDeviceAdminActive = FocusDeviceAdminReceiver.isActive(context)
                     viewModel.refreshLocalUsageAndPermissions()
+                    if (prefs.externalTimeEnabled) {
+                        viewModel.externalTimeCoordinator?.maybeRunBatteryAwareAutoSync()
+                    }
                 }
                 Lifecycle.Event.ON_STOP -> {
                     com.example.ui.haptics.HapticFeedbackManager.getInstance(context).isAppForeground = false
@@ -688,6 +750,13 @@ private fun FocusSyncMainShell(
         }
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    val pendingExternalIntent by MainActivity.pendingExternalIntentPayload.collectAsStateWithLifecycle()
+    LaunchedEffect(pendingExternalIntent) {
+        val item = pendingExternalIntent ?: return@LaunchedEffect
+        MainActivity.pendingExternalIntentPayload.value = null
+        viewModel.externalTimeCoordinator?.importFromShareIntent(item.first, item.second)
     }
 
     // Meaningful sync state transitions ONLY (never every Firebase snapshot)
@@ -737,20 +806,51 @@ private fun FocusSyncMainShell(
         }
     }
 
+    var pagerNavJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
+    var activeScrubJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
+    var scrubFractionOverride by remember { mutableFloatStateOf(-1f) }
+    var dashboardScrollTop by remember { mutableIntStateOf(0) }
+    var limitsScrollTop by remember { mutableIntStateOf(0) }
+    var focusScrollTop by remember { mutableIntStateOf(0) }
+    var analyticsScrollTop by remember { mutableIntStateOf(0) }
+
     val navigateToPage: (Int) -> Unit = remember(pagerState, effectiveReduceMotion) {
-        { page ->
+        { rawPage ->
+            val page = rawPage.coerceIn(0, 3)
             secondaryRoute = SecondaryRoute.NONE
-            if (pagerState.currentPage != page) {
-                scope.launch {
-                    if (effectiveReduceMotion) {
-                        pagerState.scrollToPage(page)
-                    } else {
-                        pagerState.animateScrollToPage(
-                            page = page,
-                            animationSpec = tween(durationMillis = 180, easing = FastOutSlowInEasing)
-                        )
+            scrubFractionOverride = -1f
+            activeScrubJob?.cancel()
+            activeScrubJob = null
+            pagerNavJob?.cancel()
+            val alreadySettled = pagerState.currentPage == page &&
+                kotlin.math.abs(pagerState.currentPageOffsetFraction) < 0.001f
+            if (!alreadySettled) {
+                pagerNavJob = scope.launch {
+                    try {
+                        if (effectiveReduceMotion) {
+                            pagerState.scrollToPage(page, 0f)
+                        } else {
+                            pagerState.animateScrollToPage(
+                                page = page,
+                                pageOffsetFraction = 0f,
+                                animationSpec = tween(durationMillis = 220, easing = FastOutSlowInEasing)
+                            )
+                        }
+                    } catch (_: kotlinx.coroutines.CancellationException) {
+                        // Cancelled by newer tab selection or scrub gesture
                     }
                 }
+            }
+        }
+    }
+
+    val handleReselectPage: (Int) -> Unit = remember {
+        { page ->
+            when (page) {
+                0 -> dashboardScrollTop += 1
+                1 -> limitsScrollTop += 1
+                2 -> focusScrollTop += 1
+                3 -> analyticsScrollTop += 1
             }
         }
     }
@@ -775,7 +875,6 @@ private fun FocusSyncMainShell(
     val directionSign = if (layoutDirection == LayoutDirection.Rtl) -1 else 1
     val tokens = LocalGlassTokens.current
     val systemDark = isSystemInDarkTheme()
-    var scrubFractionOverride by remember { mutableFloatStateOf(-1f) }
 
     val density = LocalDensity.current
     val isImeVisible = WindowInsets.ime.getBottom(density) > 0
@@ -807,6 +906,7 @@ private fun FocusSyncMainShell(
             LocalBlurEnabled provides (shellGlassMode == com.example.ui.theme.GlassRenderingMode.ADAPTIVE_TINT),
             com.example.ui.theme.LocalMotionTier provides shellMotionTier,
             com.example.ui.theme.LocalGlassRenderingMode provides shellGlassMode,
+            com.example.ui.theme.LocalPerformanceMode provides resolvedPerfState.activeMode,
             LocalReduceMotion provides effectiveReduceMotion,
             LocalHapticsEnabled provides prefs.hapticsEnabled,
             LocalBackdropState provides null
@@ -979,14 +1079,28 @@ private fun FocusSyncMainShell(
                                                         requirePinThen(if (isFaNow) "ورود به تنظیمات" else "Open Settings") {
                                                             openSettingsToAiKey = false
                                                             openSettingsToPerformance = false
+                                                            openSettingsToPermissions = false
                                                             secondaryRoute = SecondaryRoute.SETTINGS
                                                         }
+                                                    },
+                                                    onOpenPermissions = {
+                                                        requirePinThen(if (isFaNow) "مجوزها و حفاظت" else "Permissions & Protection") {
+                                                            openSettingsToAiKey = false
+                                                            openSettingsToPerformance = false
+                                                            openSettingsToPermissions = true
+                                                            secondaryRoute = SecondaryRoute.SETTINGS
+                                                        }
+                                                    },
+                                                    onDismissPermissionBanner = viewModel::dismissPermissionBanner,
+                                                    pendingTimeRequestsCount = govRequests.count {
+                                                        it.status == com.example.data.model.TimeRequestStatus.PENDING.name
                                                     },
                                                     resolvedPerformanceState = resolvedPerfState,
                                                     onOpenPerformanceModes = {
                                                         requirePinThen(if (isFaNow) "تنظیمات عملکرد و باتری" else "Performance & battery modes") {
                                                             openSettingsToAiKey = false
                                                             openSettingsToPerformance = true
+                                                            openSettingsToPermissions = false
                                                             secondaryRoute = SecondaryRoute.SETTINGS
                                                         }
                                                     },
@@ -1026,7 +1140,8 @@ private fun FocusSyncMainShell(
                                                     },
                                                     userName = userName,
                                                     userPhotoUrl = userPhotoUrl,
-                                                    isSignedIn = isSignedIn
+                                                    isSignedIn = isSignedIn,
+                                                    scrollToTopTrigger = dashboardScrollTop
                                                 )
                                             }
 
@@ -1129,7 +1244,8 @@ private fun FocusSyncMainShell(
                                                             viewModel.updateExtensionWeeklyQuotas(quotas)
                                                         }
                                                     },
-                                                    onSubScreenChanged = { inSub -> inLimitsSubScreen = inSub }
+                                                    onSubScreenChanged = { inSub -> inLimitsSubScreen = inSub },
+                                                    scrollToTopTrigger = limitsScrollTop
                                                 )
                                             }
 
@@ -1149,7 +1265,8 @@ private fun FocusSyncMainShell(
                                                     prefs = prefs,
                                                     onStartSession = viewModel::startFocusSession,
                                                     onUpdateSessionStatus = viewModel::updateFocusStatus,
-                                                    onLogOverride = viewModel::logEmergencyOverride
+                                                    onLogOverride = viewModel::logEmergencyOverride,
+                                                    scrollToTopTrigger = focusScrollTop
                                                 )
                                             }
 
@@ -1173,7 +1290,8 @@ private fun FocusSyncMainShell(
                                                         requirePinThen(if (isFaNow) "ورود به تنظیمات" else "Open Settings") {
                                                             secondaryRoute = SecondaryRoute.SETTINGS
                                                         }
-                                                    }
+                                                    },
+                                                    scrollToTopTrigger = analyticsScrollTop
                                                 )
                                             }
                                         }
@@ -1309,6 +1427,9 @@ private fun FocusSyncMainShell(
                                             )
                                         },
                                         localFamilyContent = {
+                                            val discoveredPeers by coordinator.discoveredLanPeers.collectAsStateWithLifecycle()
+                                            val lanRttMs by coordinator.lastLanRttMs.collectAsStateWithLifecycle()
+                                            val sharedLanUsage by coordinator.sharedLanUsage.collectAsStateWithLifecycle()
                                             FamilySpaceScreen(
                                                 config = familyConfig,
                                                 lanServerRunning = lanServerRunning,
@@ -1316,6 +1437,12 @@ private fun FocusSyncMainShell(
                                                 lanQrPayload = qrPayload,
                                                 isLanBusy = isLanBusy,
                                                 lanError = lanError,
+                                                discoveredPeers = discoveredPeers,
+                                                lanRttMs = lanRttMs,
+                                                sharedLanUsageCount = sharedLanUsage.size,
+                                                onToggleServer = coordinator::toggleLanServer,
+                                                onScanPeers = coordinator::scanLanPeers,
+                                                onPingNow = coordinator::pingLanNow,
                                                 onGenerateInvite = coordinator::generateLanPairingOffer,
                                                 onPairChild = coordinator::pairChildViaLan,
                                                 onClearError = coordinator::clearLanError,
@@ -1565,6 +1692,15 @@ private fun FocusSyncMainShell(
                                                 onDismissRestore = governance::dismissRestorePreview
                                             )
                                         },
+                                        externalTimeSlot = {
+                                            val extCurrentDeviceId by viewModel.currentDeviceId.collectAsStateWithLifecycle()
+                                            com.example.ui.components.ExternalTimeSettingsSection(
+                                                coordinator = viewModel.externalTimeCoordinator,
+                                                prefs = prefs,
+                                                connectedDevices = (liveDevicesState as? UiState.Success)?.data.orEmpty(),
+                                                currentDeviceId = extCurrentDeviceId
+                                            )
+                                        },
                                         onRequestRoleSwitch = {
                                             if (familyConfig.deviceMode == DeviceMode.CHILD && familyConfig.hasParentPin) {
                                                 pinGateError = null
@@ -1637,6 +1773,7 @@ private fun FocusSyncMainShell(
                                         },
                                         openAiKeyInitially = openSettingsToAiKey,
                                         openPerformanceInitially = openSettingsToPerformance,
+                                        openPermissionsInitially = openSettingsToPermissions,
                                         appVersionName = updateManager.currentVersionName,
                                         updateRepoSlug = updateRepoSlug,
                                         updateLastCheckMs = updateLastCheckMs,
@@ -1650,6 +1787,7 @@ private fun FocusSyncMainShell(
                                         onBack = {
                                             openSettingsToAiKey = false
                                             openSettingsToPerformance = false
+                                            openSettingsToPermissions = false
                                             secondaryRoute = SecondaryRoute.NONE
                                         }
                                     )
@@ -1672,21 +1810,27 @@ private fun FocusSyncMainShell(
                         },
                         onScrubPage = if (isInSettings) null else { f ->
                             scrubFractionOverride = f
+                            pagerNavJob?.cancel()
+                            activeScrubJob?.cancel()
                             val pageIdx = kotlin.math.round(f).toInt().coerceIn(0, 3)
                             val offsetFrac = (f - pageIdx).coerceIn(-0.5f, 0.5f)
-                            scope.launch {
+                            activeScrubJob = scope.launch {
                                 try {
                                     pagerState.scrollToPage(pageIdx, offsetFrac)
                                 } catch (_: Throwable) { }
                             }
                         },
+                        onScrubEnd = { target ->
+                            navigateToPage(target)
+                        },
                         onScrubCancel = {
-                            scrubFractionOverride = -1f
+                            // Always settle cleanly back to the current page with offset 0f
+                            navigateToPage(pagerState.currentPage)
                         },
                         onSelectPage = { page ->
-                            scrubFractionOverride = -1f
                             navigateToPage(page)
                         },
+                        onReselectPage = handleReselectPage,
                         reduceMotion = effectiveReduceMotion,
                         blurEnabled = shellGlassMode == com.example.ui.theme.GlassRenderingMode.ADAPTIVE_TINT,
                         modifier = Modifier.align(Alignment.BottomCenter)
@@ -1694,14 +1838,6 @@ private fun FocusSyncMainShell(
                 }
                 }
             }
-            }
-
-            var showLaunchReveal by rememberSaveable { mutableStateOf(true) }
-            if (showLaunchReveal) {
-                com.example.ui.components.SyncLaunchRevealOverlay(
-                    performanceMode = resolvedPerfState.activeMode,
-                    onFinished = { showLaunchReveal = false }
-                )
             }
         }
     }

@@ -1251,12 +1251,15 @@ class FocusSyncViewModel(
         val now = System.currentTimeMillis()
         val myDevId = _currentDeviceId.value.ifBlank { prefsStore.getOrCreateDeviceId() }
         val docId = policy.id.ifBlank { FocusSyncRepository.sanitizeDocId(policy.packageId) }
+        val preservedOrigin = policy.updatedByDeviceId.takeIf {
+            it.startsWith(com.example.externaltime.ExternalTimeRuleMapper.EXTERNAL_ORIGIN_PREFIX)
+        } ?: myDevId
         val stamped = policy.copy(
             id = docId,
-            updatedByDeviceId = myDevId,
+            updatedByDeviceId = preservedOrigin,
             mutationId = "mut_${myDevId.take(6)}_${now}_${java.util.UUID.randomUUID().toString().take(6)}",
             clientUpdatedAtEpochMs = now,
-            isDeleted = false
+            isDeleted = policy.isDeleted
         )
         val localRes = repository.upsertPolicy(stamped, isOnline = online)
         var cloudOk = !online
@@ -2053,6 +2056,12 @@ class FocusSyncViewModel(
         }
     }
 
+    fun dismissPermissionBanner(signature: String) {
+        viewModelScope.launch {
+            prefsStore.setDismissedPermBannerSignature(signature)
+        }
+    }
+
     fun setPerfAutoConsent(granted: Boolean) {
         viewModelScope.launch {
             _minuteOfDay.value = currentMinuteOfDay()
@@ -2422,6 +2431,30 @@ class FocusSyncViewModel(
                 "Group limit applied and synced for ${category.labelEn}."
             }
         }
+    }
+
+    val externalTimeCoordinator: com.example.externaltime.ExternalTimeCoordinator? by lazy {
+        val ctx = appContext ?: return@lazy null
+        com.example.externaltime.ExternalTimeCoordinator(
+            db = com.example.data.local.FocusSyncDatabase.getInstance(ctx),
+            prefsStore = prefsStore,
+            scope = viewModelScope,
+            existingPoliciesProvider = {
+                (policiesState.value as? UiState.Success)?.data.orEmpty()
+            },
+            currentDeviceIdProvider = { _currentDeviceId.value },
+            onPushPolicyToTargets = { policy ->
+                syncPolicyToAllTransports(policy)
+                AppBlockingService.refreshIfRunning(ctx)
+            },
+            isScreenOnProvider = {
+                val pm = ctx.getSystemService(Context.POWER_SERVICE) as? android.os.PowerManager
+                pm?.isInteractive ?: true
+            },
+            isOnlineProvider = { networkMonitor.isCurrentlyOnline() },
+            performanceModeProvider = { resolvedPerformanceState.value.activeMode },
+            onStatusMessage = { msg -> _bannerMessage.value = msg }
+        )
     }
 
     fun deleteReports() {

@@ -70,6 +70,7 @@ fun LimitsScreen(
     availableDevices: List<com.example.data.model.DeviceRecord> = emptyList(),
     currentDeviceId: String = "",
     onSubScreenChanged: (Boolean) -> Unit = {},
+    scrollToTopTrigger: Int = 0,
     modifier: Modifier = Modifier
 ) {
     val layoutDirection = LocalLayoutDirection.current
@@ -171,7 +172,8 @@ fun LimitsScreen(
                 onOpenActiveLimits = { route = LimitsRoute.ACTIVE_LIMITS },
                 onOpenAppSelectionForNew = { startNewRule(openAppPickerFirst = true, fromRoute = LimitsRoute.DASHBOARD) },
                 extensionQuotaState = extensionQuotaState,
-                onSaveExtensionQuotas = onSaveExtensionQuotas
+                onSaveExtensionQuotas = onSaveExtensionQuotas,
+                scrollToTopTrigger = scrollToTopTrigger
             )
 
             LimitsRoute.APP_SELECTION -> AppSelectionView(

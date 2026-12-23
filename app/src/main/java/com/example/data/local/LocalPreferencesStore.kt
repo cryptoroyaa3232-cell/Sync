@@ -106,7 +106,10 @@ data class AppPreferences(
     val migratedToHousehold: Boolean = false,
     val lastSyncedAppsHash: String = "",
     val lastUploadedPerAppDateKey: String = "",
-    val lastUploadedPerAppJson: String = ""
+    val lastUploadedPerAppJson: String = "",
+    val dismissedPermBannerSignature: String = "",
+    val externalTimeEnabled: Boolean = false,
+    val externalApplyOnSourceDevice: Boolean = false
 ) {
     fun toPerformanceAutomationSettings(): PerformanceAutomationSettings =
         PerformanceAutomationSettings(
@@ -183,6 +186,9 @@ class LocalPreferencesStore(private val context: Context) {
         val LAST_SYNCED_APPS_HASH = stringPreferencesKey("last_synced_apps_hash")
         val LAST_UPLOADED_PER_APP_DATE = stringPreferencesKey("last_uploaded_per_app_date")
         val LAST_UPLOADED_PER_APP_JSON = stringPreferencesKey("last_uploaded_per_app_json")
+        val DISMISSED_PERM_BANNER_SIG = stringPreferencesKey("dismissed_perm_banner_sig")
+        val EXTERNAL_TIME_ENABLED = booleanPreferencesKey("external_time_enabled")
+        val EXTERNAL_APPLY_ON_SOURCE = booleanPreferencesKey("external_apply_on_source")
     }
 
     val preferencesFlow: Flow<AppPreferences> = context.focusSyncDataStore.data.map { prefs ->
@@ -258,7 +264,10 @@ class LocalPreferencesStore(private val context: Context) {
             migratedToHousehold = prefs[Keys.MIGRATED_TO_HOUSEHOLD] ?: false,
             lastSyncedAppsHash = prefs[Keys.LAST_SYNCED_APPS_HASH] ?: "",
             lastUploadedPerAppDateKey = prefs[Keys.LAST_UPLOADED_PER_APP_DATE] ?: "",
-            lastUploadedPerAppJson = prefs[Keys.LAST_UPLOADED_PER_APP_JSON] ?: ""
+            lastUploadedPerAppJson = prefs[Keys.LAST_UPLOADED_PER_APP_JSON] ?: "",
+            dismissedPermBannerSignature = prefs[Keys.DISMISSED_PERM_BANNER_SIG] ?: "",
+            externalTimeEnabled = prefs[Keys.EXTERNAL_TIME_ENABLED] ?: false,
+            externalApplyOnSourceDevice = prefs[Keys.EXTERNAL_APPLY_ON_SOURCE] ?: false
         )
     }
 
@@ -467,6 +476,18 @@ class LocalPreferencesStore(private val context: Context) {
 
     suspend fun setOnboardingDismissed(dismissed: Boolean) {
         context.focusSyncDataStore.edit { it[Keys.ONBOARDING_DISMISSED] = dismissed }
+    }
+
+    suspend fun setDismissedPermBannerSignature(signature: String) {
+        context.focusSyncDataStore.edit { it[Keys.DISMISSED_PERM_BANNER_SIG] = signature }
+    }
+
+    suspend fun setExternalTimeEnabled(enabled: Boolean) {
+        context.focusSyncDataStore.edit { it[Keys.EXTERNAL_TIME_ENABLED] = enabled }
+    }
+
+    suspend fun setExternalApplyOnSourceDevice(enabled: Boolean) {
+        context.focusSyncDataStore.edit { it[Keys.EXTERNAL_APPLY_ON_SOURCE] = enabled }
     }
 
     suspend fun recordClockAnchor(wallMs: Long, elapsedMs: Long) {

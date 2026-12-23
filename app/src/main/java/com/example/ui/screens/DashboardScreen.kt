@@ -14,12 +14,15 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -39,8 +42,10 @@ import androidx.compose.material.icons.rounded.Devices
 import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Shield
+import androidx.compose.material.icons.rounded.Speed
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -55,6 +60,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -87,13 +93,18 @@ import com.example.data.model.RecommendationStatus
 import com.example.data.model.SharedQuota
 import com.example.data.model.SmartRecommendation
 import com.example.data.model.SyncState
-import com.example.ui.components.ProtectionStatusCard
+import com.example.domain.DashboardActionType
+import com.example.domain.DashboardScenarioId
+import com.example.domain.DashboardSignals
+import com.example.domain.DynamicDashboardEngine
+import com.example.ui.components.DashboardScenariosSheet
+import com.example.ui.components.DynamicDashboardHeroCard
 import com.example.ui.components.FocusAppIcon
+import com.example.ui.components.SlimPermissionNoticeBar
 import com.example.ui.components.FocusCard
 import com.example.ui.components.FocusEmptyState
 import com.example.ui.components.FocusGroupCard
 import com.example.ui.components.FocusIconBadge
-import com.example.ui.components.FocusProgressRing
 import com.example.ui.components.FocusRowDivider
 import com.example.ui.components.FocusScreenHeader
 import com.example.ui.components.FocusSectionHeader
@@ -101,7 +112,6 @@ import com.example.ui.components.FocusStatusBadge
 import com.example.ui.components.FocusSyncPill
 import com.example.ui.components.DailyTipsCard
 import com.example.ui.components.UpdateAvailableBanner
-import com.example.ui.components.ambientBreathingGlow
 import com.example.ui.components.livePulse
 import com.example.ui.components.pressScaleFeedback
 import com.example.ui.components.rememberAnimatedCount
@@ -145,6 +155,9 @@ fun DashboardScreen(
     onOpenLimits: () -> Unit,
     onOpenDevices: () -> Unit,
     onOpenSettings: () -> Unit = {},
+    onOpenPermissions: () -> Unit = onOpenSettings,
+    onDismissPermissionBanner: (String) -> Unit = {},
+    pendingTimeRequestsCount: Int = 0,
     resolvedPerformanceState: com.example.domain.ResolvedPerformanceState? = null,
     onOpenPerformanceModes: () -> Unit = onOpenSettings,
     onOpenAnalytics: () -> Unit = {},
@@ -163,6 +176,7 @@ fun DashboardScreen(
     userName: String = "",
     userPhotoUrl: String = "",
     isSignedIn: Boolean = false,
+    scrollToTopTrigger: Int = 0,
     modifier: Modifier = Modifier
 ) {
     val tokens = LocalGlassTokens.current
@@ -205,7 +219,132 @@ fun DashboardScreen(
         idx to usageSummary.hourlyMinutes.getOrElse(idx) { 0L }
     }
 
+    var previewScenarioId by remember { mutableStateOf<DashboardScenarioId?>(null) }
+    var showScenariosSheet by remember { mutableStateOf(false) }
+
+    val permSignature = remember(permissionStatuses) {
+        "${permissionStatuses.accessibilityService}-${permissionStatuses.usageAccess}-${permissionStatuses.overlay}-${permissionStatuses.notifications}-${permissionStatuses.batteryUnrestricted}-${permissionStatuses.dndAccess}-${permissionStatuses.exactAlarms}"
+    }
+    val hasMissingPerms = permissionStatuses.grantedCount < permissionStatuses.totalCount
+    val showSlimPermBar = hasMissingPerms && prefs.dismissedPermBannerSignature != permSignature
+
+    val currentHour = remember { java.util.Calendar.getInstance().get(java.util.Calendar.HOUR_OF_DAY) }
+    val currentMinuteOfDay = remember {
+        val c = java.util.Calendar.getInstance()
+        c.get(java.util.Calendar.HOUR_OF_DAY) * 60 + c.get(java.util.Calendar.MINUTE)
+    }
+    val inBedtimeWindow = remember(prefs.bedtimeEnabled, prefs.bedtimeStartMin, prefs.bedtimeEndMin, currentMinuteOfDay) {
+        if (!prefs.bedtimeEnabled) false
+        else if (prefs.bedtimeStartMin <= prefs.bedtimeEndMin) {
+            currentMinuteOfDay in prefs.bedtimeStartMin until prefs.bedtimeEndMin
+        } else {
+            currentMinuteOfDay >= prefs.bedtimeStartMin || currentMinuteOfDay < prefs.bedtimeEndMin
+        }
+    }
+
+    val topAppsList = remember(usageSummary.perAppMinutes, todayQuotas, policies) {
+        val labelMap = policies.associate { it.packageId to it.appLabel }
+        val merged = mutableMapOf<String, Long>()
+        usageSummary.perAppMinutes.forEach { (pkg, mins) -> if (mins > 0L) merged[pkg] = mins }
+        todayQuotas.forEach { q ->
+            if (q.consumedMinutes > 0L) merged[q.packageId] = maxOf(merged[q.packageId] ?: 0L, q.consumedMinutes)
+        }
+        merged.entries.sortedByDescending { it.value }.take(5).map { (pkg, mins) ->
+            (labelMap[pkg] ?: pkg.substringAfterLast('.').ifBlank { pkg }) to mins
+        }
+    }
+    val topAppShareRatio = remember(topAppsList, totalConsumedMin) {
+        val topMin = topAppsList.firstOrNull()?.second ?: 0L
+        if (totalConsumedMin <= 0L) 0f else (topMin.toFloat() / totalConsumedMin.toFloat()).coerceIn(0f, 1f)
+    }
+
+    val dashboardSignals = remember(
+        usedRatio, usedPercent, totalConsumedMin, totalDailyQuotaMin, remainingMin,
+        activeFocus, focusSecondsLeft, prefs.focusCompletedMinutesToday, prefs.dailyFocusGoalMinutes,
+        prefs.focusStreakDays, currentHour, prefs.bedtimeEnabled, inBedtimeWindow,
+        peakHourIndex, peakHourMin, usageSummary, topAppsList, topAppShareRatio,
+        enabledPolicies, devices, onlineCount, pendingQueueCount, syncState,
+        totalReservedMin, resolvedPerformanceState, prefs.performanceMode,
+        permissionStatuses, pendingTimeRequestsCount, prefs.activeProfile
+    ) {
+        val activeTotalSec = ((activeFocus?.durationMinutes ?: 25L) * 60L).coerceAtLeast(60L)
+        val elapsedRatio = if (activeFocus != null && focusSecondsLeft >= 0L) {
+            (1f - (focusSecondsLeft.toFloat() / activeTotalSec.toFloat())).coerceIn(0f, 1f)
+        } else 0f
+        DashboardSignals(
+            usedRatio = usedRatio,
+            usedPercent = usedPercent,
+            totalConsumedMin = totalConsumedMin,
+            totalDailyQuotaMin = totalDailyQuotaMin,
+            remainingMin = remainingMin,
+            activeFocusStrict = activeFocus != null && activeFocus.status == FocusSessionStatus.ACTIVE.name && activeFocus.strictMode,
+            activeFocusFlexible = activeFocus != null && activeFocus.status == FocusSessionStatus.ACTIVE.name && !activeFocus.strictMode,
+            activeFocusPaused = activeFocus != null && activeFocus.status == FocusSessionStatus.PAUSED.name,
+            activeFocusElapsedRatio = elapsedRatio,
+            activeFocusMinutesLeft = (focusSecondsLeft / 60L).coerceAtLeast(0L),
+            focusCompletedMinutesToday = prefs.focusCompletedMinutesToday,
+            dailyFocusGoalMinutes = prefs.dailyFocusGoalMinutes,
+            focusStreakDays = prefs.focusStreakDays,
+            currentHour = currentHour,
+            bedtimeEnabled = prefs.bedtimeEnabled,
+            isBedtimeWindow = inBedtimeWindow,
+            peakHourIndex = peakHourIndex,
+            peakHourMin = peakHourMin,
+            hourlyMinutes = usageSummary.hourlyMinutes,
+            weeklyMinutes = usageSummary.weeklyDailyMinutes,
+            yesterdayTotalMin = usageSummary.yesterdayTotalMinutes,
+            lastWeekTotalMin = usageSummary.lastWeekTotalMinutes,
+            unlockCountToday = usageSummary.unlockCountToday,
+            totalLaunchesToday = usageSummary.totalLaunchesToday,
+            topAppShareRatio = topAppShareRatio,
+            topAppLabel = topAppsList.firstOrNull()?.first.orEmpty(),
+            distinctAppsUsedToday = topAppsList.size,
+            enabledPolicyCount = enabledPolicies.size,
+            zeroBlockPolicyCount = enabledPolicies.count { it.dailyLimitMinutes == 0L },
+            devicesCount = devices.size,
+            onlineCount = onlineCount,
+            pendingQueueCount = pendingQueueCount,
+            isOffline = syncState == SyncState.OFFLINE,
+            reservedTotalMin = totalReservedMin,
+            performanceMode = resolvedPerformanceState?.activeMode ?: prefs.performanceMode,
+            perfSuggestionActive = resolvedPerformanceState?.suggestedMode != null,
+            permissionsGranted = permissionStatuses.grantedCount,
+            permissionsTotal = permissionStatuses.totalCount,
+            pendingTimeRequestsCount = pendingTimeRequestsCount,
+            hasActiveRuleProfile = prefs.activeProfile != FocusProfile.NONE,
+        )
+    }
+
+    val autoScenarioSpec = remember(dashboardSignals) { DynamicDashboardEngine.resolve(dashboardSignals) }
+    val displayedSpec = remember(previewScenarioId, autoScenarioSpec) {
+        previewScenarioId?.let { DynamicDashboardEngine.specFor(it) } ?: autoScenarioSpec
+    }
+    val isPreviewMode = previewScenarioId != null && previewScenarioId != autoScenarioSpec.id
+    val dynamicChartModel = remember(displayedSpec, dashboardSignals, isPreviewMode, topAppsList, devices) {
+        val deviceShares = devices.take(4).map { d ->
+            val label = d.deviceName.ifBlank { d.model.ifBlank { d.id.take(6) } }
+            val value = if (d.todayUsageMinutes > 0L) d.todayUsageMinutes
+            else if (d.status == DeviceStatus.ONLINE.name) 1L else 0L
+            label to value
+        }
+        DynamicDashboardEngine.buildChartModel(
+            spec = displayedSpec,
+            signals = dashboardSignals,
+            isPreview = isPreviewMode,
+            topApps = topAppsList,
+            deviceShares = deviceShares,
+        )
+    }
+
+    val listState = androidx.compose.foundation.lazy.rememberLazyListState()
+    LaunchedEffect(scrollToTopTrigger) {
+        if (scrollToTopTrigger > 0) {
+            listState.animateScrollToItem(0)
+        }
+    }
+
     LazyColumn(
+        state = listState,
         modifier = modifier
             .fillMaxSize()
             .widthIn(max = 840.dp),
@@ -238,7 +377,6 @@ fun DashboardScreen(
                             )
                         }
                     }
-                    Spacer(modifier = Modifier.width(6.dp))
                     Surface(
                         shape = RoundedCornerShape(FocusRadius.pill),
                         color = MaterialTheme.colorScheme.surfaceContainerLow,
@@ -256,7 +394,6 @@ fun DashboardScreen(
                             )
                         }
                     }
-                    Spacer(modifier = Modifier.width(6.dp))
                     Surface(
                         shape = RoundedCornerShape(FocusRadius.pill),
                         color = MaterialTheme.colorScheme.surfaceContainerLow,
@@ -269,7 +406,7 @@ fun DashboardScreen(
                             com.example.ui.components.UserAvatar(
                                 displayName = userName.ifBlank { if (isSignedIn) strings.appName else strings.localOfflineAccountLabel },
                                 photoUrl = userPhotoUrl,
-                                size = 32.dp,
+                                size = 30.dp,
                                 borderColor = if (isSignedIn) tokens.online.copy(alpha = 0.65f) else tokens.primary.copy(alpha = 0.30f),
                                 contentDescription = strings.navSettings
                             )
@@ -279,93 +416,248 @@ fun DashboardScreen(
             )
         }
 
-        // Organized 2-tier Status Hierarchy (no duplicate sync action, predictable order)
+        // Calm, unified 2-row top bar: 1 hairline-divided status bar + 2 equal quick actions
         item {
             Column(
                 modifier = Modifier.fillMaxWidth(),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                // Tier 1: Essential live status (single sync trigger + devices + active mode)
-                FlowRow(
+                val (syncLabel, syncDotColor) = when (syncState) {
+                    SyncState.ONLINE -> strings.syncOnline to tokens.online
+                    SyncState.OFFLINE -> strings.syncOffline to tokens.textSecondary
+                    SyncState.SYNCING -> strings.syncSyncing to tokens.primary
+                    SyncState.SYNC_PENDING -> strings.syncPendingFmt.format(pendingQueueCount) to tokens.warning
+                    SyncState.SYNC_FAILED -> strings.syncFailed to tokens.danger
+                }
+                val modeLabel = resolvedPerformanceState?.activeMode?.let { m ->
+                    if (isFa) m.shortTitleFa else m.shortTitleEn
+                } ?: if (isFa) "متعادل" else "Balanced"
+
+                // Row 1: Single calm hairline-divided status bar (exact 48dp height, zero vertical jitter)
+                Surface(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                    shape = RoundedCornerShape(FocusRadius.lg),
+                    color = MaterialTheme.colorScheme.surfaceContainerLow,
+                    border = BorderStroke(1.dp, tokens.divider)
                 ) {
-                    FocusSyncPill(
-                        syncState = syncState,
-                        pendingCount = pendingQueueCount,
-                        onClick = onForceSync,
-                        modifier = Modifier.testTag("dashboard_sync_pill")
-                    )
-                    Surface(
-                        shape = RoundedCornerShape(FocusRadius.pill),
-                        color = MaterialTheme.colorScheme.surfaceContainerLow,
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                    Row(
                         modifier = Modifier
-                            .clip(RoundedCornerShape(FocusRadius.pill))
-                            .clickable(onClick = onOpenDevices)
-                            .testTag("dashboard_devices_pill")
+                            .fillMaxWidth()
+                            .height(48.dp),
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
+                        // Segment 1: Sync status
                         Row(
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(5.dp)
+                            modifier = Modifier
+                                .weight(1f)
+                                .fillMaxHeight()
+                                .clickable(onClick = onForceSync)
+                                .padding(horizontal = 8.dp)
+                                .testTag("dashboard_sync_pill"),
+                            horizontalArrangement = Arrangement.Center,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            if (syncState == SyncState.SYNCING) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(11.dp),
+                                    strokeWidth = 1.6.dp,
+                                    color = syncDotColor
+                                )
+                            } else {
+                                Box(
+                                    modifier = Modifier
+                                        .size(7.dp)
+                                        .clip(CircleShape)
+                                        .background(syncDotColor)
+                                )
+                            }
+                            Spacer(Modifier.width(6.dp))
+                            Text(
+                                text = syncLabel,
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.Medium,
+                                color = tokens.textPrimary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        Box(
+                            modifier = Modifier
+                                .width(1.dp)
+                                .height(20.dp)
+                                .background(tokens.divider)
+                        )
+                        // Segment 2: Online devices
+                        Row(
+                            modifier = Modifier
+                                .weight(1f)
+                                .fillMaxHeight()
+                                .clickable(onClick = onOpenDevices)
+                                .padding(horizontal = 8.dp)
+                                .testTag("dashboard_devices_pill"),
+                            horizontalArrangement = Arrangement.Center,
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
                             Icon(
                                 Icons.Rounded.Devices,
                                 contentDescription = null,
-                                tint = tokens.textPrimary,
+                                tint = tokens.textSecondary,
                                 modifier = Modifier.size(14.dp)
                             )
+                            Spacer(Modifier.width(5.dp))
                             Text(
                                 text = if (isFa) "$onlineCount/${devices.size.coerceAtLeast(onlineCount)} دستگاه"
-                                else "$onlineCount/${devices.size.coerceAtLeast(onlineCount)} online",
+                                else "$onlineCount/${devices.size.coerceAtLeast(onlineCount)} devices",
+                                style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
+                                fontWeight = FontWeight.Medium,
+                                color = tokens.textPrimary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        Box(
+                            modifier = Modifier
+                                .width(1.dp)
+                                .height(20.dp)
+                                .background(tokens.divider)
+                        )
+                        // Segment 3: Performance mode
+                        Row(
+                            modifier = Modifier
+                                .weight(1f)
+                                .fillMaxHeight()
+                                .clickable(onClick = onOpenPerformanceModes)
+                                .padding(horizontal = 8.dp)
+                                .testTag("dashboard_perf_mode_pill"),
+                            horizontalArrangement = Arrangement.Center,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                Icons.Rounded.Speed,
+                                contentDescription = null,
+                                tint = tokens.primary,
+                                modifier = Modifier.size(14.dp)
+                            )
+                            Spacer(Modifier.width(5.dp))
+                            Text(
+                                text = modeLabel,
                                 style = MaterialTheme.typography.labelMedium,
                                 fontWeight = FontWeight.Medium,
                                 color = tokens.textPrimary,
-                                maxLines = 1
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
                         }
                     }
-                    if (resolvedPerformanceState != null) {
-                        com.example.ui.components.ActivePerformanceModePill(
-                            resolvedState = resolvedPerformanceState,
-                            onClick = onOpenPerformanceModes
-                        )
+                }
+
+                // Row 2: Two clean equal-width 48dp quick actions (no floating pill clutter)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Surface(
+                        shape = RoundedCornerShape(FocusRadius.lg),
+                        color = MaterialTheme.colorScheme.surfaceContainerLow,
+                        border = BorderStroke(1.dp, tokens.divider),
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(48.dp)
+                            .clip(RoundedCornerShape(FocusRadius.lg))
+                            .clickable(onClick = onOpenTimeGovernance)
+                            .testTag("dashboard_time_governance_pill")
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .padding(horizontal = 12.dp),
+                            horizontalArrangement = Arrangement.Center,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                Icons.Rounded.Schedule,
+                                contentDescription = null,
+                                tint = tokens.primary,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(Modifier.width(6.dp))
+                            Text(
+                                text = if (isFa) "درخواست زمان" else "Time Requests",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.Medium,
+                                color = tokens.textPrimary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            if (pendingTimeRequestsCount > 0) {
+                                Spacer(Modifier.width(6.dp))
+                                Box(
+                                    modifier = Modifier
+                                        .size(6.dp)
+                                        .clip(CircleShape)
+                                        .background(tokens.warning)
+                                )
+                            }
+                        }
                     }
-                    if (totalReservedMin > 0L) {
-                        FocusStatusBadge(
-                            text = "${strings.reservedPoolLabel}: ${formatDuration(totalReservedMin, strings)}",
-                            color = tokens.warning
-                        )
+                    Surface(
+                        shape = RoundedCornerShape(FocusRadius.lg),
+                        color = MaterialTheme.colorScheme.surfaceContainerLow,
+                        border = BorderStroke(1.dp, tokens.divider),
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(48.dp)
+                            .clip(RoundedCornerShape(FocusRadius.lg))
+                            .clickable(onClick = onOpenRuleProfiles)
+                            .testTag("dashboard_rule_profiles_pill")
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .padding(horizontal = 12.dp),
+                            horizontalArrangement = Arrangement.Center,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                Icons.Rounded.Shield,
+                                contentDescription = null,
+                                tint = tokens.accent,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(Modifier.width(6.dp))
+                            Text(
+                                text = if (isFa) "پروفایل قوانین" else "Rule Profiles",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.Medium,
+                                color = tokens.textPrimary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
                     }
                 }
 
-                // Tier 2: Secondary quick-access actions (organized separately from live status)
-                FlowRow(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    FocusStatusBadge(
-                        text = if (isFa) "درخواست زمان و تاریخچه" else "Time Requests",
-                        color = tokens.primary,
-                        onClick = onOpenTimeGovernance,
-                        modifier = Modifier.testTag("dashboard_time_governance_pill")
-                    )
-                    FocusStatusBadge(
-                        text = if (isFa) "پروفایل‌های قوانین" else "Rule Profiles",
-                        color = tokens.accent,
-                        onClick = onOpenRuleProfiles,
-                        modifier = Modifier.testTag("dashboard_rule_profiles_pill")
-                    )
-                    if (prefs.focusStreakDays > 0L) {
-                        FocusStatusBadge(
-                            text = if (isFa) "${prefs.focusStreakDays} روز پیوستگی" else "${prefs.focusStreakDays}d streak",
-                            color = tokens.online,
-                            onClick = onOpenFocus,
-                            modifier = Modifier.testTag("dashboard_streak_pill")
-                        )
+                // Rare contextual chips strictly when active
+                if (totalReservedMin > 0L || prefs.focusStreakDays > 0L) {
+                    FlowRow(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        if (totalReservedMin > 0L) {
+                            FocusStatusBadge(
+                                text = "${strings.reservedPoolLabel}: ${formatDuration(totalReservedMin, strings)}",
+                                color = tokens.warning
+                            )
+                        }
+                        if (prefs.focusStreakDays > 0L) {
+                            FocusStatusBadge(
+                                text = if (isFa) "${prefs.focusStreakDays} روز پیوستگی" else "${prefs.focusStreakDays}d streak",
+                                color = tokens.online,
+                                onClick = onOpenFocus,
+                                modifier = Modifier.testTag("dashboard_streak_pill")
+                            )
+                        }
                     }
                 }
             }
@@ -383,31 +675,22 @@ fun DashboardScreen(
             }
         }
 
-        // Live Real-Protection Status Card
-        item {
-            ProtectionStatusCard(
-                isProtectionActive = isProtectionActive,
-                permissionStatuses = permissionStatuses,
-                onOpenSettings = onOpenSettings,
-                modifier = Modifier.staggeredEntrance(1)
-            )
-        }
-
-        // Offline notice
-        item {
-            AnimatedVisibility(visible = syncState == SyncState.OFFLINE) {
-                FocusCard(
-                    modifier = Modifier.fillMaxWidth(),
-                    cornerRadius = FocusRadius.lg,
-                    contentPadding = 12.dp,
-                    containerColor = MaterialTheme.colorScheme.surfaceContainer
-                ) {
-                    Text(
-                        text = strings.offlineModeActiveHint,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = tokens.textSecondary
-                    )
-                }
+        // Slim Dismissible Permission Notice Bar (replaces bulky 0/7 card & duplicate Usage banner)
+        if (showSlimPermBar) {
+            item(key = "slim_permission_bar") {
+                SlimPermissionNoticeBar(
+                    grantedCount = permissionStatuses.grantedCount,
+                    totalCount = permissionStatuses.totalCount,
+                    isFa = isFa,
+                    onSetup = {
+                        haptics.tap()
+                        onOpenPermissions()
+                    },
+                    onDismiss = {
+                        haptics.tap()
+                        onDismissPermissionBanner(permSignature)
+                    },
+                )
             }
         }
 
@@ -438,171 +721,37 @@ fun DashboardScreen(
             }
         }
 
-        // Usage access permission banner
-        if (!hasUsagePermission) {
-            item {
-                FocusCard(
-                    modifier = Modifier.fillMaxWidth(),
-                    accentBorderColor = tokens.warning.copy(alpha = 0.45f),
-                    contentPadding = FocusSpacing.lg
-                ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp)
-                    ) {
-                        FocusIconBadge(icon = Icons.Rounded.NotificationsActive, tint = tokens.warning, size = 44.dp)
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = strings.usagePermBannerTitle,
-                                style = MaterialTheme.typography.titleSmall,
-                                fontWeight = FontWeight.SemiBold,
-                                color = tokens.textPrimary
-                            )
-                            Text(
-                                text = strings.usagePermBannerBody,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = tokens.textSecondary
-                            )
-                        }
+        // Dynamic 40-State Home Hero Dashboard (above the fold with 1–2 calm native Canvas charts)
+        item(key = "dynamic_dashboard_hero") {
+            DynamicDashboardHeroCard(
+                spec = displayedSpec,
+                model = dynamicChartModel,
+                isPreview = isPreviewMode,
+                isFa = isFa,
+                onOpenScenarioBrowser = {
+                    haptics.tap()
+                    showScenariosSheet = true
+                },
+                onResetToAuto = {
+                    haptics.tap()
+                    previewScenarioId = null
+                },
+                onPrimaryAction = {
+                    haptics.tap()
+                    when (displayedSpec.actionType) {
+                        DashboardActionType.OPEN_ANALYTICS -> onOpenAnalytics()
+                        DashboardActionType.OPEN_LIMITS -> onOpenLimits()
+                        DashboardActionType.OPEN_FOCUS -> onOpenFocus()
+                        DashboardActionType.OPEN_DEVICES -> onOpenDevices()
+                        DashboardActionType.OPEN_SETTINGS_PERMISSIONS -> onOpenPermissions()
+                        DashboardActionType.OPEN_SETTINGS_PERFORMANCE -> onOpenPerformanceModes()
+                        DashboardActionType.OPEN_TIME_GOVERNANCE -> onOpenTimeGovernance()
+                        DashboardActionType.OPEN_RULE_PROFILES -> onOpenRuleProfiles()
+                        DashboardActionType.FORCE_SYNC -> onForceSync()
                     }
-                    Spacer(modifier = Modifier.height(12.dp))
-                    Button(
-                        onClick = onGrantUsageAccess,
-                        shape = RoundedCornerShape(FocusRadius.pill),
-                        colors = ButtonDefaults.buttonColors(containerColor = tokens.warning),
-                        modifier = Modifier.testTag("grant_usage_access_button")
-                    ) {
-                        Text(strings.grantAccess, color = MaterialTheme.colorScheme.onPrimary)
-                    }
-                }
-            }
-        }
-
-        // EXACT Hero Screen Time Card (Centered big ring + Remaining text + 3 soft metric tiles)
-        item {
-            val ringColor = when {
-                usedRatio >= 0.85f -> tokens.warning
-                else -> tokens.primary
-            }
-            FocusCard(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .staggeredEntrance(2),
-                cornerRadius = FocusRadius.hero,
-                contentPadding = FocusSpacing.xl,
-                glassTier = GlassTier.MEDIUM,
-                onClick = onOpenAnalytics
-            ) {
-                val animatedUsedPercent = rememberAnimatedCount(usedPercent)
-                val animatedConsumedMin = rememberAnimatedCount(totalConsumedMin.toInt()).toLong()
-                val animatedRemainingMin = rememberAnimatedCount(remainingMin.toInt()).toLong()
-                val animatedUnlocks = rememberAnimatedCount(usageSummary.unlockCountToday.toInt())
-                val animatedLaunches = rememberAnimatedCount(usageSummary.totalLaunchesToday.toInt())
-
-                Column(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalAlignment = Alignment.CenterHorizontally
-                ) {
-                    com.example.ui.components.LivingBalanceRing(
-                        progress = usedRatio,
-                        color = ringColor,
-                        trackColor = tokens.trackColor,
-                        performanceMode = resolvedPerformanceState?.activeMode ?: prefs.performanceMode,
-                        strokeWidth = 10.dp,
-                        modifier = Modifier.size(186.dp)
-                    ) {
-                        Column(
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.Center
-                        ) {
-                            Text(
-                                text = "$animatedUsedPercent%",
-                                style = MaterialTheme.typography.labelMedium,
-                                fontWeight = FontWeight.Medium,
-                                color = tokens.textSecondary
-                            )
-                            Text(
-                                text = formatDuration(animatedConsumedMin, strings),
-                                style = MaterialTheme.typography.headlineMedium,
-                                fontWeight = FontWeight.Bold,
-                                color = tokens.textPrimary
-                            )
-                            Text(
-                                text = strings.usedToday,
-                                style = MaterialTheme.typography.labelSmall,
-                                color = tokens.textMuted
-                            )
-                        }
-                    }
-
-                    Spacer(modifier = Modifier.height(22.dp))
-
-                    Column(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalArrangement = Arrangement.spacedBy(2.dp)
-                    ) {
-                        Text(
-                            text = strings.dashboardHeroTitle,
-                            style = MaterialTheme.typography.labelLarge,
-                            color = tokens.textSecondary
-                        )
-                        Row(
-                            verticalAlignment = Alignment.Bottom,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            Text(
-                                text = formatDuration(animatedRemainingMin, strings),
-                                style = MaterialTheme.typography.headlineLarge,
-                                fontWeight = FontWeight.Bold,
-                                color = tokens.textPrimary
-                            )
-                            Text(
-                                text = strings.remaining,
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = tokens.textSecondary,
-                                modifier = Modifier.padding(bottom = 4.dp)
-                            )
-                        }
-                    }
-
-                    Spacer(modifier = Modifier.height(14.dp))
-
-                    // 3 soft gray stat tiles inside the Hero card
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        HeroMiniTile(
-                            label = strings.sharedQuotaPool,
-                            value = formatDuration(totalDailyQuotaMin, strings),
-                            onClick = {
-                                haptics.tap()
-                                onOpenLimits()
-                            },
-                            modifier = Modifier.weight(1f)
-                        )
-                        HeroMiniTile(
-                            label = strings.unlocksTodayLabel,
-                            value = "$animatedUnlocks",
-                            onClick = {
-                                haptics.tap()
-                                onOpenAnalytics()
-                            },
-                            modifier = Modifier.weight(1f)
-                        )
-                        HeroMiniTile(
-                            label = strings.launchesTodayLabel,
-                            value = "$animatedLaunches",
-                            onClick = {
-                                haptics.tap()
-                                onOpenAnalytics()
-                            },
-                            modifier = Modifier.weight(1f)
-                        )
-                    }
-                }
-            }
+                },
+                modifier = Modifier.staggeredEntrance(1)
+            )
         }
 
         // EXACT Combined Quick Start + Bedtime Card
@@ -664,7 +813,9 @@ fun DashboardScreen(
                     if (!isRunning) {
                         Spacer(modifier = Modifier.height(14.dp))
                         Row(
-                            modifier = Modifier.fillMaxWidth(),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(IntrinsicSize.Max),
                             horizontalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
                             listOf(15L, 30L, 60L).forEach { mins ->
@@ -675,6 +826,8 @@ fun DashboardScreen(
                                     border = BorderStroke(1.dp, tokens.primary.copy(alpha = 0.18f)),
                                     modifier = Modifier
                                         .weight(1f)
+                                        .fillMaxHeight()
+                                        .heightIn(min = 58.dp)
                                         .pressScaleFeedback(chipInteraction, pressedScale = 0.94f)
                                         .clip(RoundedCornerShape(FocusRadius.md))
                                         .clickable(
@@ -805,42 +958,46 @@ fun DashboardScreen(
             }
         }
 
-        // EXACT Hourly Usage Trend Card with Peak Highlight Badge
-        item {
-            FocusCard(
-                modifier = Modifier.fillMaxWidth(),
-                cornerRadius = FocusRadius.hero,
-                contentPadding = 18.dp,
-                onClick = onOpenAnalytics
-            ) {
-                Row(
+        // Hourly usage trend card (shown cleanly when not already rendered inside Dynamic Hero)
+        if (displayedSpec.primaryChart != com.example.domain.DashboardChartType.HOURLY_PEAK_BARS &&
+            displayedSpec.secondaryChart != com.example.domain.DashboardChartType.HOURLY_PEAK_BARS
+        ) {
+            item {
+                FocusCard(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
+                    cornerRadius = FocusRadius.hero,
+                    contentPadding = 18.dp,
+                    onClick = onOpenAnalytics
                 ) {
-                    Text(
-                        text = strings.hourlyUsageTitle,
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.Bold,
-                        color = tokens.textPrimary
-                    )
-                    if (peakHourMin > 0L) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
                         Text(
-                            text = "%02d:00 • ${formatDuration(peakHourMin, strings)}".format(peakHourIndex),
-                            style = MaterialTheme.typography.labelMedium,
-                            fontWeight = FontWeight.SemiBold,
-                            color = tokens.primary
+                            text = strings.hourlyUsageTitle,
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = tokens.textPrimary
                         )
+                        if (peakHourMin > 0L) {
+                            Text(
+                                text = "%02d:00 • ${formatDuration(peakHourMin, strings)}".format(peakHourIndex),
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = tokens.primary
+                            )
+                        }
                     }
+                    Spacer(modifier = Modifier.height(14.dp))
+                    com.example.ui.components.DynamicDashboardChart(
+                        chartType = com.example.domain.DashboardChartType.HOURLY_PEAK_BARS,
+                        model = dynamicChartModel,
+                        accent = tokens.primary,
+                        isFa = isFa,
+                        compact = false,
+                    )
                 }
-                Spacer(modifier = Modifier.height(16.dp))
-                HourlyPeakBarChart(
-                    hourlyMinutes = usageSummary.hourlyMinutes,
-                    peakIndex = peakHourIndex,
-                    primaryColor = tokens.primary,
-                    mutedColor = tokens.primary.copy(alpha = 0.24f),
-                    gridColor = MaterialTheme.colorScheme.outlineVariant
-                )
             }
         }
 
@@ -1050,6 +1207,19 @@ fun DashboardScreen(
         item { Spacer(modifier = Modifier.height(FocusSpacing.bottomBarClearance)) }
     }
 
+    if (showScenariosSheet) {
+        DashboardScenariosSheet(
+            activeAutoId = autoScenarioSpec.id,
+            selectedPreviewId = previewScenarioId,
+            isFa = isFa,
+            onSelectPreview = { chosen ->
+                haptics.tick()
+                previewScenarioId = chosen
+            },
+            onDismiss = { showScenariosSheet = false },
+        )
+    }
+
     mindfulTarget?.let { policy ->
         AlertDialog(
             onDismissRequest = { mindfulTarget = null },
@@ -1070,110 +1240,6 @@ fun DashboardScreen(
                 TextButton(onClick = { mindfulTarget = null }) { Text(strings.cancel) }
             }
         )
-    }
-}
-
-@Composable
-private fun HeroMiniTile(
-    label: String,
-    value: String,
-    onClick: () -> Unit = {},
-    modifier: Modifier = Modifier
-) {
-    val tokens = LocalGlassTokens.current
-    Column(
-        modifier = modifier
-            .clip(RoundedCornerShape(FocusRadius.md))
-            .background(MaterialTheme.colorScheme.surfaceContainer)
-            .clickable(onClick = onClick)
-            .padding(horizontal = 10.dp, vertical = 12.dp),
-        verticalArrangement = Arrangement.spacedBy(4.dp)
-    ) {
-        Text(
-            text = label,
-            style = MaterialTheme.typography.labelSmall,
-            color = tokens.textSecondary,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis
-        )
-        Text(
-            text = value,
-            style = MaterialTheme.typography.titleSmall,
-            fontWeight = FontWeight.Bold,
-            color = tokens.textPrimary,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis
-        )
-    }
-}
-
-@Composable
-private fun HourlyPeakBarChart(
-    hourlyMinutes: List<Long>,
-    peakIndex: Int,
-    primaryColor: Color,
-    mutedColor: Color,
-    gridColor: Color
-) {
-    val data = if (hourlyMinutes.size >= 24) hourlyMinutes.take(24)
-    else List(24) { i -> hourlyMinutes.getOrElse(i) { 0L } }
-    val maxVal = (data.maxOrNull() ?: 0L).coerceAtLeast(1L)
-
-    Column(modifier = Modifier.fillMaxWidth()) {
-        Canvas(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(124.dp)
-        ) {
-            val dash = PathEffect.dashPathEffect(floatArrayOf(6f, 6f), 0f)
-            // 2 subtle horizontal guide lines
-            listOf(0.25f, 0.62f).forEach { frac ->
-                drawLine(
-                    color = gridColor,
-                    start = Offset(0f, size.height * frac),
-                    end = Offset(size.width, size.height * frac),
-                    strokeWidth = 1.5f,
-                    pathEffect = dash
-                )
-            }
-            // Baseline
-            drawLine(
-                color = gridColor,
-                start = Offset(0f, size.height),
-                end = Offset(size.width, size.height),
-                strokeWidth = 1.8f
-            )
-            val slotW = size.width / 24f
-            val barW = (slotW * 0.56f).coerceIn(4f, 16f)
-            data.forEachIndexed { i, value ->
-                val ratio = (value.toFloat() / maxVal.toFloat()).coerceIn(0f, 1f)
-                val barH = if (value == 0L) 6f else (ratio * (size.height - 8f)).coerceAtLeast(8f)
-                val left = i * slotW + (slotW - barW) / 2f
-                drawRoundRect(
-                    color = when {
-                        i == peakIndex && value > 0L -> primaryColor
-                        value == 0L -> gridColor
-                        else -> mutedColor
-                    },
-                    topLeft = Offset(left, size.height - barH),
-                    size = Size(barW, barH),
-                    cornerRadius = CornerRadius(barW / 2f, barW / 2f)
-                )
-            }
-        }
-        Spacer(modifier = Modifier.height(6.dp))
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween
-        ) {
-            listOf("00", "04", "08", "12", "16", "20", "23").forEach { lbl ->
-                Text(
-                    text = lbl,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
-        }
     }
 }
 

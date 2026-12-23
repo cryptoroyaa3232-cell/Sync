@@ -10,17 +10,11 @@ import android.net.nsd.NsdServiceInfo
 import android.net.wifi.WifiManager
 import android.os.Build
 import android.util.Log
-import com.example.data.model.AppCategory
 import com.example.data.model.AppPolicy
 import com.example.data.model.CommandType
 import com.example.data.model.DeviceRecord
-import com.example.data.model.DeviceRole
-import com.example.data.model.DeviceStatus
 import com.example.data.model.PolicyAckRecord
 import com.example.data.model.PolicyAckState
-import com.example.data.model.PolicyListType
-import com.example.enforcement.AntiCheatGuard
-import com.example.security.ParentPinManager
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -31,14 +25,10 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import okhttp3.MediaType.Companion.toMediaType
-import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONObject
-import java.io.BufferedReader
-import java.io.InputStreamReader
-import java.io.OutputStreamWriter
 import java.net.Inet4Address
 import java.net.NetworkInterface
 import java.net.ServerSocket
@@ -48,8 +38,8 @@ import java.net.URLEncoder
 import java.util.Collections
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.ConcurrentLinkedQueue
+import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
-import java.util.concurrent.TimeUnit
 
 data class LanCommandPacket(
     val seq: Long,
@@ -81,26 +71,26 @@ data class LanSyncResponse(
     val error: String? = null,
     val policies: List<AppPolicy> = emptyList(),
     val commands: List<LanCommandPacket> = emptyList(),
+    val sharedUsage: Map<String, Long> = emptyMap(),
     val remoteLocked: Boolean? = null,
     val bedtimeEnabled: Boolean? = null,
     val bedtimeStartMin: Int? = null,
     val bedtimeEndMin: Int? = null,
     val serverTimeMs: Long = 0L,
-    val rttMs: Long = -1L
+    val rttMs: Long = -1L,
+    val encrypted: Boolean = true
 )
 
 /**
- * Hybrid embedded HTTP LAN server + mDNS/NSD auto-discovery + HMAC-signed push/sync client
- * for instant (<500ms) bidirectional Parent <-> Child & Peer <-> Peer lock synchronization
- * over home Wi-Fi or mobile Hotspot.
+ * Lightweight embedded HTTP LAN server + mDNS/NSD auto-discovery + AES-256-GCM encrypted client
+ * for offline Parent <-> Child & Peer <-> Peer sync over home Wi-Fi or mobile Hotspot.
  */
 class LanSyncEngine(private val context: Context) {
-    private val httpClient = OkHttpClient.Builder()
-        .connectTimeout(3, TimeUnit.SECONDS)
-        .readTimeout(5, TimeUnit.SECONDS)
-        .build()
+    private val httpClient get() = AppHttpClient.lan
+    private val jsonMediaType = "application/json; charset=utf-8".toMediaType()
 
-    private val nsdExecutor = Executors.newSingleThreadExecutor()
+    @Volatile
+    private var nsdExecutor: ExecutorService? = null
     private var serverSocket: ServerSocket? = null
     private var serverJob: Job? = null
     private var nsdManager: NsdManager? = null
@@ -109,11 +99,15 @@ class LanSyncEngine(private val context: Context) {
     private var multicastLock: WifiManager.MulticastLock? = null
     private var multicastReleaseJob: Job? = null
     private var networkCallback: ConnectivityManager.NetworkCallback? = null
-    private var activeCallbackScope: CoroutineScope? = null
 
     private val pendingCommands = ConcurrentLinkedQueue<LanCommandPacket>()
     private val seenMutations = Collections.newSetFromMap(ConcurrentHashMap<String, Boolean>())
+    private val nonceCache = LanCrypto.NonceCache()
+    private val pairRateLimiter = LanCrypto.PairRateLimiter()
     private val peersMap = ConcurrentHashMap<String, LanDiscoveredPeer>()
+
+    // Per-device today usage snapshot (deviceId -> (packageId -> minutesToday)) for offline shared quotas
+    private val deviceQuotaReports = ConcurrentHashMap<String, Map<String, Long>>()
 
     private val _discoveredPeers = MutableStateFlow<List<LanDiscoveredPeer>>(emptyList())
     val discoveredPeers: StateFlow<List<LanDiscoveredPeer>> = _discoveredPeers.asStateFlow()
@@ -129,6 +123,30 @@ class LanSyncEngine(private val context: Context) {
         while (pendingCommands.size > 100) pendingCommands.poll()
     }
 
+    fun updateLocalQuotaReport(deviceId: String, perAppMinutes: Map<String, Long>) {
+        if (deviceId.isNotBlank()) {
+            deviceQuotaReports[deviceId] = perAppMinutes
+        }
+    }
+
+    fun aggregatedSharedUsage(): Map<String, Long> {
+        val merged = HashMap<String, Long>()
+        deviceQuotaReports.values.forEach { perPkg ->
+            perPkg.forEach { (pkg, mins) ->
+                merged[pkg] = (merged[pkg] ?: 0L) + mins.coerceAtLeast(0L)
+            }
+        }
+        return merged
+    }
+
+    private fun ensureNsdExecutor(): ExecutorService {
+        val existing = nsdExecutor
+        if (existing != null && !existing.isShutdown) return existing
+        return Executors.newSingleThreadExecutor { r ->
+            Thread(r, "focus-nsd").apply { isDaemon = true }
+        }.also { nsdExecutor = it }
+    }
+
     fun startParentServer(
         scope: CoroutineScope,
         port: Int = DEFAULT_PORT,
@@ -140,17 +158,18 @@ class LanSyncEngine(private val context: Context) {
         onChildHeartbeat: (deviceId: String, name: String, usageMin: Long, battery: Int, charging: Boolean, address: String, tamperDetails: List<String>) -> Unit,
         onServerState: (Boolean, String?) -> Unit,
         onIncomingPolicies: (List<AppPolicy>, String) -> Unit = { _, _ -> },
-        onIncomingAck: (PolicyAckRecord) -> Unit = {}
+        onIncomingAck: (PolicyAckRecord) -> Unit = {},
+        onIncomingCommand: (LanCommandPacket) -> Unit = {},
+        onSharedUsageUpdated: (Map<String, Long>) -> Unit = {}
     ) {
         stopParentServer()
-        activeCallbackScope = scope
         serverJob = scope.launch(Dispatchers.IO) {
             try {
                 val ss = runCatching { ServerSocket(port) }.getOrElse { ServerSocket(0) }
                 serverSocket = ss
                 activePort = ss.localPort
-                val devTag = android.os.Build.MODEL.replace(Regex("[^A-Za-z0-9]"), "").take(10).ifBlank { "Node" }
-                lastOwnServiceName = "Focus-$devTag-${activePort}"
+                val devTag = Build.MODEL.replace(Regex("[^A-Za-z0-9]"), "").take(10).ifBlank { "Node" }
+                lastOwnServiceName = "Focus-$devTag-$activePort"
                 registerNsdService(activePort, lastOwnServiceName)
                 startDiscovery(scope)
                 registerNetworkWatcher(scope)
@@ -168,7 +187,9 @@ class LanSyncEngine(private val context: Context) {
                             onChildPaired = onChildPaired,
                             onChildHeartbeat = onChildHeartbeat,
                             onIncomingPolicies = onIncomingPolicies,
-                            onIncomingAck = onIncomingAck
+                            onIncomingAck = onIncomingAck,
+                            onIncomingCommand = onIncomingCommand,
+                            onSharedUsageUpdated = onSharedUsageUpdated
                         )
                     }
                 }
@@ -187,11 +208,14 @@ class LanSyncEngine(private val context: Context) {
         unregisterNsdService()
         stopDiscovery()
         unregisterNetworkWatcher()
+        runCatching { nsdExecutor?.shutdownNow() }
+        nsdExecutor = null
     }
 
     fun startDiscovery(scope: CoroutineScope, ownDeviceId: String = "") {
         if (ownDeviceId.isNotBlank()) lastOwnDeviceId = ownDeviceId
         stopDiscovery()
+        if (!isWifiOrHotspotConnected(context)) return
         scope.launch(Dispatchers.IO) {
             runCatching {
                 val wifi = context.applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
@@ -200,7 +224,7 @@ class LanSyncEngine(private val context: Context) {
                         setReferenceCounted(false)
                         acquire()
                     }
-                    // Release MulticastLock after a bounded burst so Wi-Fi can return to DTIM sleep
+                    // Release MulticastLock after a bounded burst so Wi-Fi returns to low-power DTIM sleep
                     multicastReleaseJob?.cancel()
                     multicastReleaseJob = scope.launch(Dispatchers.IO) {
                         delay(MULTICAST_BURST_MS)
@@ -283,7 +307,7 @@ class LanSyncEngine(private val context: Context) {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
                 mgr.registerServiceInfoCallback(
                     info,
-                    nsdExecutor,
+                    ensureNsdExecutor(),
                     object : NsdManager.ServiceInfoCallback {
                         override fun onServiceInfoCallbackRegistrationFailed(errorCode: Int) {}
                         override fun onServiceUpdated(serviceInfo: NsdServiceInfo) {
@@ -351,262 +375,95 @@ class LanSyncEngine(private val context: Context) {
         onChildPaired: (DeviceRecord) -> Unit,
         onChildHeartbeat: (String, String, Long, Int, Boolean, String, List<String>) -> Unit,
         onIncomingPolicies: (List<AppPolicy>, String) -> Unit,
-        onIncomingAck: (PolicyAckRecord) -> Unit
+        onIncomingAck: (PolicyAckRecord) -> Unit,
+        onIncomingCommand: (LanCommandPacket) -> Unit,
+        onSharedUsageUpdated: (Map<String, Long>) -> Unit
     ) {
         socket.use { s ->
             s.soTimeout = 5000
-            val reader = BufferedReader(InputStreamReader(s.getInputStream(), Charsets.UTF_8))
-            val requestLine = reader.readLine() ?: return
-            val parts = requestLine.split(" ")
-            if (parts.size < 2) return
-            val method = parts[0]
-            val path = parts[1].substringBefore("?")
-
-            var contentLength = 0
-            while (true) {
-                val line = reader.readLine() ?: break
-                if (line.isBlank()) break
-                if (line.startsWith("Content-Length:", ignoreCase = true)) {
-                    contentLength = line.substringAfter(":").trim().toIntOrNull() ?: 0
-                }
+            val req = LanProtocol.readHttpRequest(s.getInputStream()) ?: return
+            if (req.errorStatus != null) {
+                LanProtocol.writeHttpResponse(s.getOutputStream(), req.errorStatus, """{"ok":false,"error":"invalid_request"}""")
+                return
             }
-            val bodyChars = if (contentLength in 1..131_072) {
-                val buf = CharArray(contentLength)
-                var read = 0
-                while (read < contentLength) {
-                    val r = reader.read(buf, read, contentLength - read)
-                    if (r <= 0) break
-                    read += r
-                }
-                String(buf, 0, read)
-            } else ""
-
             val remoteIp = s.inetAddress?.hostAddress.orEmpty()
+            val a11yOk = com.example.enforcement.FocusAccessibilityService.isConnected.value
             val (status, jsonResp) = when {
-                method == "GET" && path == "/api/ping" -> 200 to JSONObject().apply {
+                req.method == "GET" && req.path == LanProtocol.PATH_PING -> 200 to JSONObject().apply {
                     put("ok", true)
                     put("family", familyNameProvider())
                     put("time", System.currentTimeMillis())
+                    put("enc", "AES-256-GCM")
+                    put("v", LanCrypto.PROTOCOL_VERSION)
                 }.toString()
 
-                method == "POST" && path == "/api/pair" -> handlePairRequest(
-                    bodyChars, remoteIp, familyNameProvider(), activeCodeProvider(), sharedSecretProvider(), policiesProvider(), onChildPaired
+                req.method == "POST" && req.path == LanProtocol.PATH_PAIR -> LanProtocol.handlePair(
+                    body = req.body,
+                    remoteIp = remoteIp,
+                    familyName = familyNameProvider(),
+                    activeCodePair = activeCodeProvider(),
+                    sharedSecret = sharedSecretProvider(),
+                    policies = policiesProvider(),
+                    rateLimiter = pairRateLimiter,
+                    nonceCache = nonceCache,
+                    onChildPaired = onChildPaired
                 )
 
-                method == "POST" && path == "/api/sync" -> handleSyncRequest(
-                    bodyChars, remoteIp, sharedSecretProvider(), policiesProvider(), onChildHeartbeat, onIncomingPolicies
+                req.method == "POST" && req.path == LanProtocol.PATH_SYNC -> LanProtocol.handleSync(
+                    body = req.body,
+                    remoteIp = remoteIp,
+                    sharedSecret = sharedSecretProvider(),
+                    policies = policiesProvider(),
+                    pendingCommands = pendingCommands,
+                    sharedUsageProvider = { aggregatedSharedUsage() },
+                    seenMutations = seenMutations,
+                    nonceCache = nonceCache,
+                    onHeartbeat = { hb ->
+                        if (hb.deviceId.isNotBlank() && hb.perAppUsage.isNotEmpty()) {
+                            deviceQuotaReports[hb.deviceId] = hb.perAppUsage.associate { it.packageId to it.minutesToday }
+                            onSharedUsageUpdated(aggregatedSharedUsage())
+                        }
+                        onChildHeartbeat(
+                            hb.deviceId,
+                            hb.deviceName,
+                            hb.todayUsageMinutes,
+                            hb.batteryPct,
+                            hb.isCharging,
+                            hb.remoteIp,
+                            hb.tampers
+                        )
+                    },
+                    onIncomingPolicies = onIncomingPolicies
                 )
 
-                method == "POST" && path == "/api/push" -> handlePushRequest(
-                    bodyChars, remoteIp, sharedSecretProvider(), onIncomingPolicies
+                req.method == "POST" && req.path == LanProtocol.PATH_PUSH -> LanProtocol.handlePush(
+                    body = req.body,
+                    remoteIp = remoteIp,
+                    sharedSecret = sharedSecretProvider(),
+                    accessibilityEnabled = a11yOk,
+                    seenMutations = seenMutations,
+                    nonceCache = nonceCache,
+                    onIncomingPolicies = onIncomingPolicies
                 )
 
-                method == "POST" && path == "/api/ack" -> handleAckRequest(
-                    bodyChars, sharedSecretProvider(), onIncomingAck
+                req.method == "POST" && req.path == LanProtocol.PATH_ACK -> LanProtocol.handleAck(
+                    body = req.body,
+                    sharedSecret = sharedSecretProvider(),
+                    nonceCache = nonceCache,
+                    onIncomingAck = onIncomingAck
+                )
+
+                req.method == "POST" && req.path == LanProtocol.PATH_COMMAND -> LanProtocol.handleCommand(
+                    body = req.body,
+                    sharedSecret = sharedSecretProvider(),
+                    nonceCache = nonceCache,
+                    onIncomingCommand = onIncomingCommand
                 )
 
                 else -> 404 to """{"ok":false,"error":"not_found"}"""
             }
 
-            val bytes = jsonResp.toByteArray(Charsets.UTF_8)
-            val writer = OutputStreamWriter(s.getOutputStream(), Charsets.UTF_8)
-            writer.write("HTTP/1.1 $status OK\r\n")
-            writer.write("Content-Type: application/json; charset=utf-8\r\n")
-            writer.write("Content-Length: ${bytes.size}\r\n")
-            writer.write("Connection: close\r\n\r\n")
-            writer.write(jsonResp)
-            writer.flush()
-        }
-    }
-
-    private fun handlePairRequest(
-        body: String,
-        remoteIp: String,
-        familyName: String,
-        activeCodePair: Pair<String, Long>,
-        sharedSecret: String,
-        policies: List<AppPolicy>,
-        onChildPaired: (DeviceRecord) -> Unit
-    ): Pair<Int, String> {
-        val obj = runCatching { JSONObject(body) }.getOrNull()
-            ?: return 400 to """{"ok":false,"error":"bad_json"}"""
-        val providedCode = obj.optString("code").filter { it.isDigit() }
-        val (expectedCode, expiresAt) = activeCodePair
-        val now = System.currentTimeMillis()
-        if (expectedCode.isBlank() || expiresAt <= now || !ParentPinManager.constantTimeEquals(providedCode, expectedCode)) {
-            return 403 to """{"ok":false,"error":"invalid_or_expired_code"}"""
-        }
-        val devId = obj.optString("deviceId").take(64).ifBlank { return 400 to """{"ok":false,"error":"missing_device_id"}""" }
-        val devName = obj.optString("deviceName").ifBlank { "Child Phone" }.take(60)
-        val model = obj.optString("model").ifBlank { "Android" }.take(60)
-        val device = DeviceRecord(
-            id = devId,
-            deviceName = devName,
-            model = model,
-            role = DeviceRole.MEMBER.name,
-            status = DeviceStatus.ONLINE.name,
-            lastSyncEpochMs = now,
-            lanAddress = remoteIp,
-            batteryPct = obj.optInt("batteryPct", -1),
-            isCharging = obj.optBoolean("isCharging", false)
-        )
-        onChildPaired(device)
-        val resp = JSONObject().apply {
-            put("ok", true)
-            put("familyName", familyName)
-            put("secret", sharedSecret)
-            put("serverTimeMs", now)
-            put("policies", encodePolicies(policies))
-        }
-        return 200 to resp.toString()
-    }
-
-    private fun handleSyncRequest(
-        body: String,
-        remoteIp: String,
-        sharedSecret: String,
-        policies: List<AppPolicy>,
-        onChildHeartbeat: (String, String, Long, Int, Boolean, String, List<String>) -> Unit,
-        onIncomingPolicies: (List<AppPolicy>, String) -> Unit
-    ): Pair<Int, String> {
-        val obj = runCatching { JSONObject(body) }.getOrNull()
-            ?: return 400 to """{"ok":false,"error":"bad_json"}"""
-        val payload = obj.optString("payload")
-        val sig = obj.optString("sig")
-        if (!ParentPinManager.verifyHmac(sharedSecret, payload, sig)) {
-            return 403 to """{"ok":false,"error":"invalid_signature"}"""
-        }
-        val inner = runCatching { JSONObject(payload) }.getOrNull()
-            ?: return 400 to """{"ok":false,"error":"bad_payload"}"""
-        val now = System.currentTimeMillis()
-        val devId = inner.optString("deviceId").take(64)
-        val lastSeq = inner.optLong("lastSeq", 0L)
-        val tamperArr = inner.optJSONArray("tampers")
-        val tampers = buildList {
-            if (tamperArr != null) {
-                for (i in 0 until tamperArr.length().coerceAtMost(20)) {
-                    add(tamperArr.optString(i))
-                }
-            }
-        }
-        onChildHeartbeat(
-            devId,
-            inner.optString("deviceName").ifBlank { "Peer Phone" }.take(60),
-            inner.optLong("todayUsageMinutes", 0L),
-            inner.optInt("batteryPct", -1),
-            inner.optBoolean("isCharging", false),
-            remoteIp,
-            tampers
-        )
-        // Bidirectional sync: ingest peer's newer policies (HLC-checked downstream)
-        val incomingPolicies = decodePolicies(inner.optJSONArray("policies"))
-            .filter { p -> p.mutationId.isBlank() || seenMutations.add(p.mutationId) }
-        if (incomingPolicies.isNotEmpty()) {
-            trimSeenMutations()
-            onIncomingPolicies(incomingPolicies, remoteIp)
-        }
-        val outCmds = JSONArray()
-        pendingCommands.filter {
-            (it.targetDeviceId == devId || it.targetDeviceId.isBlank()) &&
-                !AntiCheatGuard.isReplayOrExpiredCommand(it.seq, lastSeq, it.issuedAtMs, it.expiresAtMs, now)
-        }.forEach { cmd ->
-            outCmds.put(JSONObject().apply {
-                put("seq", cmd.seq)
-                put("targetDeviceId", cmd.targetDeviceId)
-                put("type", cmd.type.name)
-                put("payload", cmd.payload)
-                put("issuedAtMs", cmd.issuedAtMs)
-                put("expiresAtMs", cmd.expiresAtMs)
-            })
-        }
-        val respPayload = JSONObject().apply {
-            put("ok", true)
-            put("serverTimeMs", now)
-            put("policies", encodePolicies(policies))
-            put("commands", outCmds)
-        }.toString()
-        val respSig = ParentPinManager.hmacSha256Hex(sharedSecret, respPayload)
-        return 200 to JSONObject().apply {
-            put("payload", respPayload)
-            put("sig", respSig)
-        }.toString()
-    }
-
-    private fun handlePushRequest(
-        body: String,
-        remoteIp: String,
-        sharedSecret: String,
-        onIncomingPolicies: (List<AppPolicy>, String) -> Unit
-    ): Pair<Int, String> {
-        val obj = runCatching { JSONObject(body) }.getOrNull()
-            ?: return 400 to """{"ok":false,"error":"bad_json"}"""
-        val payload = obj.optString("payload")
-        val sig = obj.optString("sig")
-        if (sharedSecret.isNotBlank() && !ParentPinManager.verifyHmac(sharedSecret, payload, sig)) {
-            return 403 to """{"ok":false,"error":"invalid_signature"}"""
-        }
-        val inner = runCatching { JSONObject(payload) }.getOrNull()
-            ?: return 400 to """{"ok":false,"error":"bad_payload"}"""
-        val incoming = decodePolicies(inner.optJSONArray("policies"))
-            .filter { p -> p.mutationId.isBlank() || seenMutations.add(p.mutationId) }
-        if (incoming.isNotEmpty()) {
-            trimSeenMutations()
-            onIncomingPolicies(incoming, remoteIp)
-        }
-        val ackArr = JSONArray()
-        val a11yOk = com.example.enforcement.FocusAccessibilityService.isConnected.value
-        incoming.forEach { p ->
-            ackArr.put(JSONObject().apply {
-                put("policyId", p.id)
-                put("packageId", p.packageId)
-                put("version", p.version)
-                put("state", if (a11yOk) PolicyAckState.ENFORCED else PolicyAckState.DELIVERED)
-                put("transport", "LAN")
-                put("accessibilityEnabled", a11yOk)
-                put("ackAtEpochMs", System.currentTimeMillis())
-            })
-        }
-        return 200 to JSONObject().apply {
-            put("ok", true)
-            put("received", incoming.size)
-            put("acks", ackArr)
-            put("serverTimeMs", System.currentTimeMillis())
-        }.toString()
-    }
-
-    private fun handleAckRequest(
-        body: String,
-        sharedSecret: String,
-        onIncomingAck: (PolicyAckRecord) -> Unit
-    ): Pair<Int, String> {
-        val obj = runCatching { JSONObject(body) }.getOrNull()
-            ?: return 400 to """{"ok":false,"error":"bad_json"}"""
-        val payload = obj.optString("payload")
-        val sig = obj.optString("sig")
-        if (sharedSecret.isNotBlank() && !ParentPinManager.verifyHmac(sharedSecret, payload, sig)) {
-            return 403 to """{"ok":false,"error":"invalid_signature"}"""
-        }
-        val inner = runCatching { JSONObject(payload) }.getOrNull()
-            ?: return 400 to """{"ok":false,"error":"bad_payload"}"""
-        val ack = PolicyAckRecord(
-            policyId = inner.optString("policyId"),
-            packageId = inner.optString("packageId"),
-            deviceId = inner.optString("deviceId"),
-            deviceName = inner.optString("deviceName"),
-            version = inner.optLong("version", 0L),
-            state = inner.optString("state", PolicyAckState.DELIVERED),
-            transport = "LAN",
-            reason = inner.optString("reason"),
-            accessibilityEnabled = inner.optBoolean("accessibilityEnabled", false),
-            updatedAtEpochMs = inner.optLong("ackAtEpochMs", System.currentTimeMillis())
-        )
-        if (ack.policyId.isNotBlank()) onIncomingAck(ack)
-        return 200 to """{"ok":true}"""
-    }
-
-    private fun trimSeenMutations() {
-        if (seenMutations.size > 500) {
-            seenMutations.clear()
+            LanProtocol.writeHttpResponse(s.getOutputStream(), status, jsonResp)
         }
     }
 
@@ -614,7 +471,7 @@ class LanSyncEngine(private val context: Context) {
         runCatching {
             val start = System.nanoTime()
             val req = Request.Builder()
-                .url("http://$host:$port/api/ping")
+                .url("http://$host:$port${LanProtocol.PATH_PING}")
                 .get()
                 .build()
             httpClient.newCall(req).execute().use { resp ->
@@ -625,6 +482,19 @@ class LanSyncEngine(private val context: Context) {
         }
     }
 
+    private suspend fun fetchServerTime(host: String, port: Int): Long = withContext(Dispatchers.IO) {
+        runCatching {
+            val req = Request.Builder()
+                .url("http://$host:$port${LanProtocol.PATH_PING}")
+                .get()
+                .build()
+            httpClient.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return@use System.currentTimeMillis()
+                JSONObject(resp.body?.string().orEmpty()).optLong("time", System.currentTimeMillis())
+            }
+        }.getOrDefault(System.currentTimeMillis())
+    }
+
     suspend fun sendInstantPush(
         host: String,
         port: Int,
@@ -632,25 +502,23 @@ class LanSyncEngine(private val context: Context) {
         policies: List<AppPolicy>
     ): Result<List<PolicyAckRecord>> = withContext(Dispatchers.IO) {
         runCatching {
+            if (sharedSecret.isBlank()) error("not_paired")
+            val key = LanCrypto.deriveSessionKey(sharedSecret)
             val innerPayload = JSONObject().apply {
                 put("sentAtMs", System.currentTimeMillis())
-                put("policies", encodePolicies(policies))
+                put("policies", LanProtocol.encodePolicies(policies))
             }.toString()
-            val sig = if (sharedSecret.isNotBlank()) {
-                ParentPinManager.hmacSha256Hex(sharedSecret, innerPayload)
-            } else ""
-            val envelope = JSONObject().apply {
-                put("payload", innerPayload)
-                put("sig", sig)
-            }.toString()
+            val encBody = LanProtocol.buildEncryptedRequest(LanProtocol.PATH_PUSH, key, innerPayload)
             val req = Request.Builder()
-                .url("http://$host:$port/api/push")
-                .post(envelope.toRequestBody("application/json".toMediaType()))
+                .url("http://$host:$port${LanProtocol.PATH_PUSH}")
+                .post(encBody.toRequestBody(jsonMediaType))
                 .build()
             httpClient.newCall(req).execute().use { resp ->
                 if (!resp.isSuccessful) error("HTTP ${resp.code}")
                 val raw = resp.body?.string().orEmpty()
-                val obj = JSONObject(raw)
+                val dec = LanProtocol.decryptResponse(LanProtocol.PATH_PUSH, key, raw)
+                    ?: error("decrypt_failed")
+                val obj = JSONObject(dec.plaintext)
                 val arr = obj.optJSONArray("acks") ?: JSONArray()
                 buildList {
                     for (i in 0 until arr.length()) {
@@ -663,13 +531,45 @@ class LanSyncEngine(private val context: Context) {
                                 deviceName = host,
                                 version = a.optLong("version", 0L),
                                 state = a.optString("state", PolicyAckState.DELIVERED),
-                                transport = "LAN",
+                                transport = "LAN_ENC",
                                 accessibilityEnabled = a.optBoolean("accessibilityEnabled", false),
                                 updatedAtEpochMs = a.optLong("ackAtEpochMs", System.currentTimeMillis())
                             )
                         )
                     }
                 }
+            }
+        }
+    }
+
+    suspend fun sendInstantCommand(
+        host: String,
+        port: Int,
+        sharedSecret: String,
+        cmd: LanCommandPacket
+    ): Result<Boolean> = withContext(Dispatchers.IO) {
+        runCatching {
+            if (sharedSecret.isBlank()) error("not_paired")
+            val key = LanCrypto.deriveSessionKey(sharedSecret)
+            val innerPayload = JSONObject().apply {
+                put("seq", cmd.seq)
+                put("targetDeviceId", cmd.targetDeviceId)
+                put("type", cmd.type.name)
+                put("payload", cmd.payload)
+                put("issuedAtMs", cmd.issuedAtMs)
+                put("expiresAtMs", cmd.expiresAtMs)
+            }.toString()
+            val encBody = LanProtocol.buildEncryptedRequest(LanProtocol.PATH_COMMAND, key, innerPayload)
+            val req = Request.Builder()
+                .url("http://$host:$port${LanProtocol.PATH_COMMAND}")
+                .post(encBody.toRequestBody(jsonMediaType))
+                .build()
+            httpClient.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) error("HTTP ${resp.code}")
+                val raw = resp.body?.string().orEmpty()
+                val dec = LanProtocol.decryptResponse(LanProtocol.PATH_COMMAND, key, raw)
+                    ?: error("decrypt_failed")
+                JSONObject(dec.plaintext).optBoolean("ok", false)
             }
         }
     }
@@ -685,22 +585,40 @@ class LanSyncEngine(private val context: Context) {
         isCharging: Boolean
     ): Result<Pair<String, String>> = withContext(Dispatchers.IO) {
         runCatching {
+            val digits = code.filter { it.isDigit() }
+            if (digits.length != 6) error("invalid_code")
+            val serverTimeMs = fetchServerTime(host, port)
+            val salt = LanCrypto.randomBytes(LanCrypto.PAIR_SALT_BYTES)
+            val saltB64 = LanCrypto.base64Encode(salt)
+            val pairKey = LanCrypto.derivePairingKey(digits, salt)
             val bodyJson = JSONObject().apply {
-                put("code", code.filter { it.isDigit() })
                 put("deviceId", deviceId)
                 put("deviceName", deviceName)
                 put("model", model)
                 put("batteryPct", batteryPct)
                 put("isCharging", isCharging)
             }.toString()
+            val encBody = LanProtocol.buildEncryptedRequest(
+                path = LanProtocol.PATH_PAIR,
+                keyBytes = pairKey,
+                plaintextJson = bodyJson,
+                ts = serverTimeMs,
+                saltB64 = saltB64
+            )
             val req = Request.Builder()
-                .url("http://$host:$port/api/pair")
-                .post(bodyJson.toRequestBody("application/json".toMediaType()))
+                .url("http://$host:$port${LanProtocol.PATH_PAIR}")
+                .post(encBody.toRequestBody(jsonMediaType))
                 .build()
             httpClient.newCall(req).execute().use { resp ->
                 val raw = resp.body?.string().orEmpty()
                 if (!resp.isSuccessful) error("HTTP ${resp.code}: $raw")
-                val obj = JSONObject(raw)
+                val respObj = JSONObject(raw)
+                val respSaltB64 = respObj.optString("salt")
+                val respSalt = LanCrypto.base64Decode(respSaltB64)
+                val respKey = LanCrypto.derivePairingKey(digits, respSalt)
+                val dec = LanProtocol.decryptResponse(LanProtocol.PATH_PAIR, respKey, raw)
+                    ?: error("pair_decrypt_failed")
+                val obj = JSONObject(dec.plaintext)
                 if (!obj.optBoolean("ok")) error(obj.optString("error", "pair_failed"))
                 obj.optString("secret") to obj.optString("familyName", "Family")
             }
@@ -718,10 +636,14 @@ class LanSyncEngine(private val context: Context) {
         isCharging: Boolean,
         lastSeq: Long,
         tampers: List<String>,
-        localPolicies: List<AppPolicy> = emptyList()
+        localPolicies: List<AppPolicy> = emptyList(),
+        perAppUsage: List<LanQuotaEntry> = emptyList(),
+        focusActive: Boolean = false
     ): LanSyncResponse = withContext(Dispatchers.IO) {
+        if (sharedSecret.isBlank()) return@withContext LanSyncResponse(ok = false, error = "not_paired")
         runCatching {
             val start = System.nanoTime()
+            val key = LanCrypto.deriveSessionKey(sharedSecret)
             val innerPayload = JSONObject().apply {
                 put("deviceId", deviceId)
                 put("deviceName", deviceName)
@@ -729,31 +651,28 @@ class LanSyncEngine(private val context: Context) {
                 put("batteryPct", batteryPct)
                 put("isCharging", isCharging)
                 put("lastSeq", lastSeq)
+                put("focusActive", focusActive)
                 put("sentAtMs", System.currentTimeMillis())
                 put("tampers", JSONArray(tampers))
                 if (localPolicies.isNotEmpty()) {
-                    put("policies", encodePolicies(localPolicies))
+                    put("policies", LanProtocol.encodePolicies(localPolicies))
+                }
+                if (perAppUsage.isNotEmpty()) {
+                    put("perAppUsage", LanProtocol.encodeQuotaEntries(perAppUsage))
                 }
             }.toString()
-            val sig = ParentPinManager.hmacSha256Hex(sharedSecret, innerPayload)
-            val envelope = JSONObject().apply {
-                put("payload", innerPayload)
-                put("sig", sig)
-            }.toString()
+            val encBody = LanProtocol.buildEncryptedRequest(LanProtocol.PATH_SYNC, key, innerPayload)
             val req = Request.Builder()
-                .url("http://$host:$port/api/sync")
-                .post(envelope.toRequestBody("application/json".toMediaType()))
+                .url("http://$host:$port${LanProtocol.PATH_SYNC}")
+                .post(encBody.toRequestBody(jsonMediaType))
                 .build()
             httpClient.newCall(req).execute().use { resp ->
                 if (!resp.isSuccessful) return@withContext LanSyncResponse(ok = false, error = "HTTP ${resp.code}")
-                val env = JSONObject(resp.body?.string().orEmpty())
-                val respPayload = env.optString("payload")
-                val respSig = env.optString("sig")
-                if (!ParentPinManager.verifyHmac(sharedSecret, respPayload, respSig)) {
-                    return@withContext LanSyncResponse(ok = false, error = "signature_mismatch")
-                }
+                val raw = resp.body?.string().orEmpty()
+                val dec = LanProtocol.decryptResponse(LanProtocol.PATH_SYNC, key, raw)
+                    ?: return@withContext LanSyncResponse(ok = false, error = "decrypt_failed")
                 val rtt = ((System.nanoTime() - start) / 1_000_000L).coerceAtLeast(1L)
-                val obj = JSONObject(respPayload)
+                val obj = JSONObject(dec.plaintext)
                 val cmdArr = obj.optJSONArray("commands") ?: JSONArray()
                 val cmds = buildList {
                     for (i in 0 until cmdArr.length()) {
@@ -772,93 +691,16 @@ class LanSyncEngine(private val context: Context) {
                 }
                 LanSyncResponse(
                     ok = obj.optBoolean("ok"),
-                    policies = decodePolicies(obj.optJSONArray("policies")),
+                    policies = LanProtocol.decodePolicies(obj.optJSONArray("policies")),
                     commands = cmds,
+                    sharedUsage = LanProtocol.decodeSharedUsageMap(obj.optJSONObject("sharedUsage")),
                     serverTimeMs = obj.optLong("serverTimeMs"),
-                    rttMs = rtt
+                    rttMs = rtt,
+                    encrypted = true
                 )
             }
         }.getOrElse { e ->
             LanSyncResponse(ok = false, error = e.message ?: "lan_unreachable")
-        }
-    }
-
-    private fun encodePolicies(policies: List<AppPolicy>): JSONArray {
-        val arr = JSONArray()
-        policies.forEach { p ->
-            arr.put(JSONObject().apply {
-                put("id", p.id)
-                put("packageId", p.packageId)
-                put("appLabel", p.appLabel)
-                put("category", p.category)
-                put("listType", p.listType)
-                put("dailyLimitMinutes", p.dailyLimitMinutes)
-                put("weeklyLimitMinutes", p.weeklyLimitMinutes)
-                put("sharedQuota", p.sharedQuota)
-                put("targetDeviceIds", JSONArray(p.targetDeviceIds))
-                put("targetGroupId", p.targetGroupId)
-                put("maxLaunchesPerDay", p.maxLaunchesPerDay)
-                put("minCooldownMinutes", p.minCooldownMinutes)
-                put("breakIntervalMinutes", p.breakIntervalMinutes)
-                put("breakDurationMinutes", p.breakDurationMinutes)
-                put("holidayExempt", p.holidayExempt)
-                put("strictLocked", p.strictLocked)
-                put("enabled", p.enabled)
-                put("scheduleStartMin", p.scheduleStartMin)
-                put("scheduleEndMin", p.scheduleEndMin)
-                put("scheduleDaysMask", p.scheduleDaysMask)
-                put("version", p.version)
-                put("updatedByDeviceId", p.updatedByDeviceId)
-                put("mutationId", p.mutationId)
-                put("isDeleted", p.isDeleted)
-                put("clientUpdatedAtEpochMs", p.clientUpdatedAtEpochMs)
-            })
-        }
-        return arr
-    }
-
-    private fun decodePolicies(arr: JSONArray?): List<AppPolicy> {
-        if (arr == null) return emptyList()
-        return buildList {
-            for (i in 0 until arr.length()) {
-                val o = arr.optJSONObject(i) ?: continue
-                val tArr = o.optJSONArray("targetDeviceIds") ?: JSONArray()
-                val targets = buildList {
-                    for (j in 0 until tArr.length()) {
-                        val v = tArr.optString(j)
-                        if (v.isNotBlank()) add(v)
-                    }
-                }
-                add(
-                    AppPolicy(
-                        id = o.optString("id"),
-                        packageId = o.optString("packageId"),
-                        appLabel = o.optString("appLabel"),
-                        category = AppCategory.fromRaw(o.optString("category")).name,
-                        listType = PolicyListType.fromRaw(o.optString("listType")).name,
-                        dailyLimitMinutes = o.optLong("dailyLimitMinutes", 60L),
-                        weeklyLimitMinutes = o.optLong("weeklyLimitMinutes", 420L),
-                        sharedQuota = o.optBoolean("sharedQuota", true),
-                        targetDeviceIds = targets,
-                        targetGroupId = o.optString("targetGroupId"),
-                        maxLaunchesPerDay = o.optLong("maxLaunchesPerDay", 0L),
-                        minCooldownMinutes = o.optLong("minCooldownMinutes", 0L),
-                        breakIntervalMinutes = o.optLong("breakIntervalMinutes", 0L),
-                        breakDurationMinutes = o.optLong("breakDurationMinutes", 0L),
-                        holidayExempt = o.optBoolean("holidayExempt", false),
-                        strictLocked = o.optBoolean("strictLocked", false),
-                        enabled = o.optBoolean("enabled", true),
-                        scheduleStartMin = o.optLong("scheduleStartMin", 0L),
-                        scheduleEndMin = o.optLong("scheduleEndMin", 1439L),
-                        scheduleDaysMask = o.optLong("scheduleDaysMask", 127L),
-                        version = o.optLong("version", 1L),
-                        updatedByDeviceId = o.optString("updatedByDeviceId"),
-                        mutationId = o.optString("mutationId"),
-                        isDeleted = o.optBoolean("isDeleted", false),
-                        clientUpdatedAtEpochMs = o.optLong("clientUpdatedAtEpochMs", 0L)
-                    )
-                )
-            }
         }
     }
 
@@ -899,9 +741,22 @@ class LanSyncEngine(private val context: Context) {
         const val DEFAULT_PORT = 47831
         const val SERVICE_TYPE = "_focussync._tcp."
 
+        fun isWifiOrHotspotConnected(context: Context): Boolean {
+            return runCatching {
+                val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+                val active = cm?.activeNetwork
+                val caps = if (active != null) cm.getNetworkCapabilities(active) else null
+                if (caps?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true) return@runCatching true
+                if (caps?.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) == true) return@runCatching true
+                // Hotspot (SoftAP) devices have a local ap/wlan IPv4 even when activeNetwork is cellular or null
+                getLocalIpv4Address().isNotBlank()
+            }.getOrDefault(false)
+        }
+
         fun buildLanQrUri(host: String, port: Int, code: String, secretHex: String, familyName: String): String {
             val encFamily = URLEncoder.encode(familyName.ifBlank { "Family" }, "UTF-8")
-            return "focuslan://pair?host=$host&port=$port&code=$code&secret=$secretHex&family=$encFamily"
+            // Omit raw sharedSecret from QR URI — secret is exchanged exclusively inside the AES-256-GCM /api/pair response
+            return "focuslan://pair?host=$host&port=$port&code=$code&v=2&family=$encFamily"
         }
 
         fun parseLanPairingInput(raw: String): LanPairingPayload? {

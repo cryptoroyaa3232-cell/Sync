@@ -15,6 +15,12 @@ import androidx.sqlite.db.SupportSQLiteDatabase
 import com.example.data.model.AppPolicy
 import com.example.data.model.FocusSession
 import com.example.data.model.OverrideLog
+import com.example.externaltime.ExternalRuleDao
+import com.example.externaltime.ExternalRuleEntity
+import com.example.externaltime.ExternalSourceDao
+import com.example.externaltime.ExternalSourceEntity
+import com.example.externaltime.ExternalSyncLogDao
+import com.example.externaltime.ExternalSyncLogEntity
 import kotlinx.coroutines.flow.Flow
 
 object PolicySyncStatus {
@@ -531,9 +537,12 @@ interface HealthAlertStateDao {
         CachedTimeRequestEntity::class,
         CachedTimeLedgerEntity::class,
         CachedRuleProfileEntity::class,
-        HealthAlertStateEntity::class
+        HealthAlertStateEntity::class,
+        ExternalSourceEntity::class,
+        ExternalRuleEntity::class,
+        ExternalSyncLogEntity::class
     ],
-    version = 4,
+    version = 5,
     exportSchema = false
 )
 abstract class FocusSyncDatabase : RoomDatabase() {
@@ -549,6 +558,9 @@ abstract class FocusSyncDatabase : RoomDatabase() {
     abstract fun timeLedgerDao(): TimeLedgerCacheDao
     abstract fun ruleProfileDao(): RuleProfileCacheDao
     abstract fun healthAlertStateDao(): HealthAlertStateDao
+    abstract fun externalSourceDao(): ExternalSourceDao
+    abstract fun externalRuleDao(): ExternalRuleDao
+    abstract fun externalSyncLogDao(): ExternalSyncLogDao
 
     companion object {
         val MIGRATION_1_2 = object : Migration(1, 2) {
@@ -729,6 +741,80 @@ abstract class FocusSyncDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_4_5 = object : Migration(4, 5) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS external_time_sources (
+                        sourceId TEXT NOT NULL PRIMARY KEY,
+                        sourceType TEXT NOT NULL,
+                        displayName TEXT NOT NULL,
+                        connected INTEGER NOT NULL,
+                        status TEXT NOT NULL,
+                        endpointUrl TEXT NOT NULL,
+                        encryptedToken TEXT NOT NULL,
+                        tokenIv TEXT NOT NULL,
+                        lastFileName TEXT NOT NULL,
+                        lastEtag TEXT NOT NULL,
+                        lastPayloadHash TEXT NOT NULL,
+                        autoSyncEnabled INTEGER NOT NULL,
+                        autoSyncIntervalMinutes INTEGER NOT NULL,
+                        lastSyncEpochMs INTEGER NOT NULL,
+                        lastSyncError TEXT,
+                        importedRulesCount INTEGER NOT NULL
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS external_time_rules (
+                        ruleKey TEXT NOT NULL PRIMARY KEY,
+                        externalRuleId TEXT NOT NULL,
+                        sourceId TEXT NOT NULL,
+                        sourceType TEXT NOT NULL,
+                        packageId TEXT NOT NULL,
+                        appLabel TEXT NOT NULL,
+                        dailyLimitMinutes INTEGER,
+                        weeklyLimitMinutes INTEGER,
+                        scheduleStartMinute INTEGER,
+                        scheduleEndMinute INTEGER,
+                        activeDaysMask INTEGER,
+                        customSchedulesJson TEXT NOT NULL,
+                        breakIntervalMinutes INTEGER,
+                        breakDurationMinutes INTEGER,
+                        sourceUpdatedAtEpochMs INTEGER,
+                        sourceTimeZoneId TEXT,
+                        sourceVersion INTEGER NOT NULL,
+                        contentHash TEXT NOT NULL,
+                        enabledInSource INTEGER NOT NULL,
+                        syncState TEXT NOT NULL,
+                        previousDailyLimitMinutes INTEGER,
+                        conflictingManualPolicyId TEXT,
+                        conflictingManualDailyLimitMinutes INTEGER,
+                        targetDeviceIdsCsv TEXT NOT NULL,
+                        lastSyncedPolicyId TEXT,
+                        softDisabledAtEpochMs INTEGER,
+                        localUpdatedAtEpochMs INTEGER NOT NULL
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS external_sync_logs (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        sourceId TEXT NOT NULL,
+                        sourceType TEXT NOT NULL,
+                        status TEXT NOT NULL,
+                        message TEXT NOT NULL,
+                        isError INTEGER NOT NULL,
+                        rulesCount INTEGER NOT NULL,
+                        timestampEpochMs INTEGER NOT NULL
+                    )
+                    """.trimIndent()
+                )
+            }
+        }
+
         @Volatile
         private var INSTANCE: FocusSyncDatabase? = null
 
@@ -738,7 +824,7 @@ abstract class FocusSyncDatabase : RoomDatabase() {
                     context.applicationContext,
                     FocusSyncDatabase::class.java,
                     "focussync_offline.db"
-                ).addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
+                ).addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
                     .build()
                     .also { INSTANCE = it }
             }

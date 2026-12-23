@@ -97,6 +97,7 @@ fun LimitsDashboardView(
     onOpenAppSelectionForNew: () -> Unit,
     extensionQuotaState: ExtensionQuotaState = ExtensionQuotaState(),
     onSaveExtensionQuotas: (Map<ExtensionTier, Int>) -> Unit = {},
+    scrollToTopTrigger: Int = 0,
     modifier: Modifier = Modifier
 ) {
     val lang = LocalAppLanguage.current
@@ -148,7 +149,15 @@ fun LimitsDashboardView(
     val activeRules = remember(limitRules) { limitRules.filter { it.enabled } }
     val scheduledRulesCount = remember(activeRules) { activeRules.count { it.schedules.isNotEmpty() } }
 
+    val listState = androidx.compose.foundation.lazy.rememberLazyListState()
+    androidx.compose.runtime.LaunchedEffect(scrollToTopTrigger) {
+        if (scrollToTopTrigger > 0) {
+            listState.animateScrollToItem(0)
+        }
+    }
+
     LazyColumn(
+        state = listState,
         modifier = modifier
             .fillMaxSize()
             .widthIn(max = 840.dp),
