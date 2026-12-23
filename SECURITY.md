@@ -32,9 +32,16 @@ As inspected on 23 December 2026, App Check dependencies are commented out in th
 
 ## Household invitation security
 
-The current release candidate uses short 6-digit Firestore pairing document IDs. The Firestore rules permit authenticated users to read a document by an exact six-digit ID, and the current manual-code redemption path does not require the separate QR secret. This creates a guessing/enumeration risk for active invitations; App Check alone is not a substitute for rate limiting or high-entropy invite credentials.
+The earlier client-side flow exposed short six-digit invitation documents to any authenticated account and accepted manual redemption without the separate QR secret. The release-preparation branch replaces that flow:
 
-Until this is redesigned and tested, do not enable public cross-account household pairing for production users. Use a server-side redemption endpoint with per-account/device/IP throttling and one-time atomic redemption, or require a high-entropy secret for every redemption path. Add emulator/integration tests proving invalid attempts are throttled and secrets cannot be omitted.
+- Firestore clients are denied all direct reads and writes to `pairingTokens` and `pairingRateLimits`.
+- Invite creation, revocation, and redemption use trusted callable Cloud Functions with Firebase Authentication and App Check enforcement.
+- The backend stores only a SHA-256 hash of a randomly generated 256-bit secret, never the raw secret.
+- Both QR and manual redemption require the full secret. A six-digit code alone is rejected.
+- Redemption uses a Firestore transaction to mark the token used and add the member/manager role atomically.
+- Failed redemption attempts are rate-limited per account and, when available, per request IP. Only hashes of those identifiers are stored.
+
+These controls are **implemented in the branch**, but must not be considered active in production until the updated Firestore rules and Cloud Functions are deployed to the correct Firebase project and tested there. App Check enforcement for callable functions is configured in source; console registration and Play Integrity rollout remain deployment steps.
 
 ## Client-side security limits
 
