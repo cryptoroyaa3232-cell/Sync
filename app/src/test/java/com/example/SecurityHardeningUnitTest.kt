@@ -1,11 +1,15 @@
 package com.example
 
+import android.content.Context
+import androidx.test.core.app.ApplicationProvider
+import com.example.data.local.LocalLanStore
 import com.example.data.model.BackupEnvelope
 import com.example.data.model.BackupSection
 import com.example.network.AppHttpClient
 import com.example.network.LanCrypto
 import com.example.network.LanSyncEngine
 import com.example.security.CryptoBackupEngine
+import com.example.externaltime.ExternalTokenCipher
 import com.example.security.ParentPinManager
 import okhttp3.ConnectionSpec
 import org.json.JSONArray
@@ -13,7 +17,9 @@ import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
+import org.junit.Assert.assertNotNull
 import org.junit.Test
+import kotlinx.coroutines.runBlocking
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
@@ -152,6 +158,29 @@ class SecurityHardeningUnitTest {
         val (host3, port3) = LanSyncEngine.parseHostPort("192.168.1.10:99999", LanSyncEngine.DEFAULT_PORT)
         assertEquals("192.168.1.10", host3)
         assertEquals(LanSyncEngine.DEFAULT_PORT, port3)
+    }
+
+    @Test
+    fun localSecretStore_failsClosedWhenKeystoreEncryptionFails(): Unit = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val failingProvider = object : CryptoBackupEngine.KeystoreCipherProvider {
+            override fun wrapOrEncrypt(plaintext: ByteArray): Pair<ByteArray, ByteArray> {
+                throw IllegalStateException("keystore_unavailable")
+            }
+
+            override fun decrypt(iv: ByteArray, ciphertext: ByteArray): ByteArray {
+                throw IllegalStateException("keystore_unavailable")
+            }
+        }
+        val store = LocalLanStore(context, ExternalTokenCipher(failingProvider))
+        val failure = runCatching {
+            store.setGeminiConfig("AIzaSyExampleSecretKeyForTestOnly1234567890")
+        }.exceptionOrNull()
+
+        assertNotNull("Secret persistence must fail when Keystore encryption fails.", failure)
+        val snapshot = store.getSnapshot()
+        assertTrue(snapshot.geminiApiKey.isBlank())
+        assertTrue(snapshot.geminiApiKeys.isEmpty())
     }
 
     @Test
