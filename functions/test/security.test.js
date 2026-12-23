@@ -48,7 +48,7 @@ test("rate limit allows the configured number of attempts then blocks", () => {
   assert.equal(blocked.attempts, 5);
 });
 
-test("rate limit resets after the window and when the clock anchor is invalid", () => {
+test("rate limit resets after the window but never resets on clock rollback", () => {
   const now = 1_800_000_000_000;
   const previous = { windowStartedAtMs: now - 600_000, attempts: 99 };
   const reset = nextRateLimitState(previous, now, 5, 600_000);
@@ -62,6 +62,7 @@ test("rate limit resets after the window and when the clock anchor is invalid", 
     5,
     600_000
   );
-  assert.equal(rollback.allowed, true);
-  assert.equal(rollback.attempts, 1);
+  assert.equal(rollback.allowed, false);
+  assert.equal(rollback.attempts, 5);
+  assert.equal(rollback.windowStartedAtMs, now + 10_000);
 });
