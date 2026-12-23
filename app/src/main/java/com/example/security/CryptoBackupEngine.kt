@@ -269,8 +269,10 @@ object CryptoBackupEngine {
         val plaintextBytes = when (env.kdf) {
             BackupKdfMode.PBKDF2_HMAC_SHA256.name -> {
                 require(password != null && password.isNotEmpty()) { "Password required to decrypt portable backup" }
-                require(env.saltB64.isNotBlank() && env.iterations >= 10_000) { "Invalid KDF parameters" }
+                require(env.saltB64.isNotBlank() && env.iterations in 10_000..1_000_000) { "Invalid KDF parameters" }
                 val salt = dec.decode(env.saltB64)
+                require(salt.size == SALT_BYTES) { "Invalid KDF salt size" }
+                require(iv.size == GCM_IV_BYTES && ciphertext.size >= GCM_TAG_BITS / 8) { "Invalid GCM envelope" }
                 val key = deriveAesKey(password, salt, env.iterations)
                 val cipher = Cipher.getInstance(AES_GCM)
                 cipher.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(GCM_TAG_BITS, iv))
