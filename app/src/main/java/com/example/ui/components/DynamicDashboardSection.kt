@@ -182,6 +182,7 @@ fun DynamicDashboardHeroCard(
     val mode = LocalPerformanceMode.current
     val reduceMotion = LocalReduceMotion.current
     val accent = resolveDashboardAccent(spec.accentKind)
+    val currentModel = remember(spec, modelForScenario) { modelForScenario(spec) }
 
     FocusCard(
         modifier = modifier
@@ -237,7 +238,7 @@ fun DynamicDashboardHeroCard(
                     color = tokens.warning.copy(alpha = 0.14f),
                 ) {
                     Text(
-                        text = if (model.isSampleData) {
+                        text = if (currentModel.isSampleData) {
                             if (isFa) "پیش‌نمایش نمونه" else "Sample preview"
                         } else {
                             if (isFa) "پیش‌نمایش" else "Preview"
