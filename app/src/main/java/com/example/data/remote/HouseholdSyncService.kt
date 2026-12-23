@@ -1209,6 +1209,51 @@ class HouseholdSyncService(
         )
     }
 
+    /**
+     * Requests a server-authoritative extension grant. The backend verifies household
+     * membership, device ownership, weekly allowance and one-time-per-app use, then
+     * computes and persists the expiry; clients never write shared grant JSON directly.
+     */
+    suspend fun grantHouseholdExtension(
+        householdId: String,
+        deviceId: String,
+        packageId: String,
+        tier: ExtensionTier,
+        reason: String,
+        timeZoneId: String
+    ): Result<Unit> {
+        return try {
+            requireUserId()
+            if (householdId.isBlank() || deviceId.isBlank()) {
+                return Result.failure(IllegalArgumentException("Household or device not ready."))
+            }
+            val response = requireFunctions()
+                .getHttpsCallable("grantHouseholdExtension")
+                .call(
+                    mapOf(
+                        "householdId" to householdId,
+                        "deviceId" to deviceId,
+                        "packageId" to packageId,
+                        "tier" to tier.name,
+                        "reason" to reason.take(200),
+                        "timeZone" to timeZoneId
+                    )
+                )
+                .await()
+            val payload = response.data as? Map<*, *>
+                ?: throw IllegalStateException("Invalid extension response.")
+            if (payload["success"] != true) {
+                throw IllegalStateException("Server did not confirm the extension.")
+            }
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, "households/$householdId/extensionState/current")
+            Result.failure(e)
+        }
+    }
+
     suspend fun pushExtensionState(householdId: String, state: ExtensionQuotaState): Result<Unit> {
         if (householdId.isBlank()) return Result.success(Unit)
         return pushMergedExtensionDoc(
