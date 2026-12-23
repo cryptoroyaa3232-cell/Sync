@@ -1134,6 +1134,7 @@ class FocusSyncRepository(
                             "consumedMinutes" to deltaMinutes,
                             "consumedLaunches" to safeLaunches,
                             "deviceUsageMap" to mapOf(deviceId to deltaMinutes),
+                            "writerDeviceId" to deviceId,
                             "createdAt" to FieldValue.serverTimestamp(),
                             "updatedAt" to FieldValue.serverTimestamp()
                         )
@@ -1153,6 +1154,7 @@ class FocusSyncRepository(
                             "consumedMinutes" to (prevMinutes + deltaMinutes).coerceAtMost(10000L),
                             "consumedLaunches" to (prevLaunches + safeLaunches).coerceAtMost(2000L),
                             "deviceUsageMap" to nextMap,
+                            "writerDeviceId" to deviceId,
                             "updatedAt" to FieldValue.serverTimestamp()
                         )
                     )
